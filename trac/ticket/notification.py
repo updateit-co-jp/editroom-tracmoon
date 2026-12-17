@@ -16,6 +16,8 @@
 # Author: Daniel Lundin <daniel@edgewall.com>
 #
 
+from copy import deepcopy
+from datetime import datetime
 import re
 
 from trac.api import IEnvironmentSetupParticipant
@@ -85,12 +87,28 @@ class BatchTicketChangeEvent(NotificationEvent):
         self.comment = comment
         self.new_values = new_values
         self.action = action
+        self._events_env = None
+        self._ticket_events = {}
 
     def get_ticket_change_events(self, env):
-        for id in self.target:
-            model = Ticket(env, id)
-            yield TicketChangeEvent('changed', model, self.time, self.author,
-                                    self.comment)
+        if env is not self._events_env:
+            self._events_env = env
+            self._ticket_events.clear()
+        for ticket_id in self.target:
+            if ticket_id not in self._ticket_events:
+                model = Ticket(env, ticket_id)
+                event = TicketChangeEvent('changed', model, self.time,
+                                          self.author, self.comment)
+                self._ticket_events[ticket_id] = event
+            # Subscribers receive independent mutable event and ticket data.
+            event = self._ticket_events[ticket_id]
+            # FixedOffset cannot be deep-copied. Share the immutable datetimes
+            # and memoize any new datetime fields if the snapshot changes.
+            memo = {id(env): env, id(event.time): event.time}
+            for value in event.target.values.values():
+                if isinstance(value, datetime):
+                    memo[id(value)] = value
+            yield deepcopy(event, memo)
 
 
 class TicketFormatter(Component):
@@ -733,7 +751,10 @@ class TicketAttachmentNotifier(Component):
         if resource.realm != 'ticket':
             return
         ticket = Ticket(self.env, resource.id)
-        event = TicketChangeEvent(category, ticket, time, ticket['reporter'],
+        # The listener is not told who deleted the attachment.
+        author = (attachment.author if category == 'attachment added'
+                  else ticket['reporter'])
+        event = TicketChangeEvent(category, ticket, time, author,
                                   attachment=attachment)
         try:
             NotificationSystem(self.env).notify(event)

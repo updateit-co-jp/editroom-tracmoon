@@ -16,7 +16,10 @@
 # Author: Jonas Borgström <jonas@edgewall.com>
 #         Christian Boos <cboos@edgewall.org>
 
+import re
+from shutil import copyfileobj
 from tempfile import TemporaryFile
+from unicodedata import category
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from trac.resource import ResourceNotFound
@@ -26,11 +29,46 @@ from trac.util.html import tag
 from trac.util.translation import tag_, _
 from trac.versioncontrol.api import EmptyChangeset, NoSuchChangeset, \
                                     NoSuchNode
+from trac.versioncontrol.cache import CachedRepository
 from trac.web.api import RequestDone
 
 __all__ = ['content_closing', 'get_changes', 'get_path_links',
            'get_existing_node', 'get_allowed_node', 'make_log_graph',
-           'render_zip']
+           'render_zip', 'is_properties_file', 'decode_properties_escapes']
+
+
+_properties_escape = re.compile(
+    r'\\\\|\\u([dD][89a-bA-B][0-9a-fA-F]{2})'
+    r'\\u([dD][c-fC-F][0-9a-fA-F]{2})|\\u([0-9a-fA-F]{4})')
+
+
+def is_properties_file(path):
+    return path.lower().endswith('.properties')
+
+
+def decode_properties_escapes(text):
+    """Decode Java Unicode escapes while preserving source syntax."""
+    def replace(match):
+        high, low, unit = match.groups()
+        if high:
+            value = (0x10000 + ((int(high, 16) - 0xd800) << 10)
+                     + int(low, 16) - 0xdc00)
+        elif unit:
+            value = int(unit, 16)
+        else:
+            return match[0]
+        char = chr(value)
+        # Properties.load recognizes separators, comments and continuation
+        # before it decodes Unicode. Keep those escapes distinct from syntax.
+        if char in r' \:=#!':
+            return match[0]
+        # Preserve escapes for format and control characters, line
+        # separators, and unpaired surrogates in source reviews.
+        if category(char) in ('Cc', 'Cf', 'Cs', 'Zl', 'Zp'):
+            return match[0]
+        return char
+
+    return _properties_escape.sub(replace, text)
 
 
 class content_closing(object):
@@ -47,18 +85,29 @@ class content_closing(object):
 
 
 def get_changes(repos, revs, log=None):
+    def missing(rev):
+        if log is not None:
+            log.warning("Unable to get changeset [%s] in %s", rev,
+                        repos.reponame or '(default)')
+        return EmptyChangeset(repos, rev)
+
+    if isinstance(repos, CachedRepository) and repos._can_prefetch_changesets():
+        # Preserve the first occurrence of each revision, including misses.
+        changes = dict.fromkeys(revs)
+        changes.update(repos._get_prefetched_changesets(changes))
+        for rev, changeset in changes.items():
+            if changeset is None:
+                changes[rev] = missing(rev)
+        return changes
+
     changes = {}
     for rev in revs:
         if rev in changes:
             continue
         try:
-            changeset = repos.get_changeset(rev)
+            changes[rev] = repos.get_changeset(rev)
         except NoSuchChangeset:
-            changeset = EmptyChangeset(repos, rev)
-            if log is not None:
-                log.warning("Unable to get changeset [%s] in %s", rev,
-                            repos.reponame or '(default)')
-        changes[rev] = changeset
+            changes[rev] = missing(rev)
     return changes
 
 
@@ -234,24 +283,33 @@ def render_zip(req, filename, repos, root_node, iter_nodes):
                 assert path.startswith(root_path)
                 path = root_name + path[root_len:]
                 kwargs = {'mtime': node.last_modified}
-                data = None
                 if node.isfile:
+                    props = node.get_properties()
+                    if 'svn:executable' in props:
+                        kwargs['executable'] = True
                     with content_closing(
                             node.get_processed_content(eol_hint='CRLF')) \
                             as content:
-                        data = content.read()
-                    props = node.get_properties()
-                    # Subversion specific
-                    if 'svn:special' in props and data.startswith(b'link '):
-                        data = data[5:]
-                        kwargs['symlink'] = True
-                    if 'svn:executable' in props:
-                        kwargs['executable'] = True
+                        if 'svn:special' in props:
+                            # A Subversion link stores its target as text.
+                            data = content.read()
+                            if data.startswith(b'link '):
+                                data = data[5:]
+                                kwargs['symlink'] = True
+                            zipfile.writestr(create_zipinfo(path, **kwargs),
+                                             data)
+                        else:
+                            zipinfo = create_zipinfo(path, **kwargs)
+                            # The processed length is unknown, for example
+                            # with Subversion keyword or EOL replacement.
+                            with zipfile.open(zipinfo, 'w',
+                                              force_zip64=True) as entry:
+                                copyfileobj(content, entry)
                 elif node.isdir and path:
-                    kwargs['dir'] = True
-                    data = ''
-                if data is not None:
-                    zipfile.writestr(create_zipinfo(path, **kwargs), data)
-                    pos = write_partial(fileobj, pos)
+                    zipfile.writestr(create_zipinfo(path, dir=True, **kwargs),
+                                     b'')
+                else:
+                    continue
+                pos = write_partial(fileobj, pos)
         write_partial(fileobj, pos)
     raise RequestDone

@@ -19,6 +19,7 @@ import locale
 import os.path
 import textwrap
 import unittest
+from unittest.mock import Mock, patch
 
 try:
     from svn import core, repos
@@ -140,6 +141,15 @@ class SubversionRepositoryTestSetup(TestSetup):
 # -- Re-usable test mixins
 
 class NormalTests(object):
+
+    def test_notifications_include_root_changes(self):
+        manager = RepositoryManager(self.env)
+        listener = Mock()
+        with patch.object(RepositoryManager, 'change_listeners', [listener]):
+            self.assertEqual([], manager.notify('changeset_added', REPOS_NAME,
+                                                ['22', '23', '27']))
+        self.assertEqual([22, 23, 27], [call[0][1].rev for call in
+                                       listener.changeset_added.call_args_list])
 
     def _row_col(self, elt, row, col):
         row_idx = 1
@@ -1119,6 +1129,24 @@ Overlapped keywords:
 
 class ScopedTests(object):
 
+    def test_notifications_skip_revisions_outside_the_scope(self):
+        # r22 changes branches, r23 changes tête, r27 changes only the
+        # repository root (after the last revision in tête).
+        manager = RepositoryManager(self.env)
+        listener = Mock()
+        with patch.object(RepositoryManager, 'change_listeners', [listener]):
+            for event in ('changeset_added', 'changeset_modified'):
+                with self.subTest(event=event):
+                    self.assertEqual([], manager.notify(
+                        event, REPOS_NAME, ['22', '23', '27']))
+                    received = getattr(listener, event)
+                    self.assertEqual([23], [call[0][1].rev
+                                            for call in received.call_args_list])
+            # A non-existent revision must still report an error.
+            self.assertTrue(manager.notify('changeset_added', REPOS_NAME,
+                                           [str(HEAD + 1)]))
+            self.assertEqual(1, listener.changeset_added.call_count)
+
     def test_repos_properties(self):
         repos_path = _normalize_repos_path(REPOS_PATH)
         self.assertEqual(REPOS_UUID, self.repos.uuid)
@@ -1388,6 +1416,15 @@ class ScopedTests(object):
 
 
 class RecentPathScopedTests(object):
+
+    def test_notifications_start_when_scope_is_added(self):
+        manager = RepositoryManager(self.env)
+        listener = Mock()
+        with patch.object(RepositoryManager, 'change_listeners', [listener]):
+            self.assertEqual([], manager.notify('changeset_added', REPOS_NAME,
+                                                ['3', '4']))
+        self.assertEqual([4], [call[0][1].rev for call in
+                              listener.changeset_added.call_args_list])
 
     def test_rev_navigation(self):
         self.assertFalse(self.repos.has_node('/', 1))

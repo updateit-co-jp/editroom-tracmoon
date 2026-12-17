@@ -15,6 +15,7 @@
 #
 # Author: Jonas Borgström <jonas@edgewall.com>
 
+import io
 import re
 from datetime import datetime, timedelta
 from fnmatch import fnmatchcase
@@ -336,6 +337,7 @@ class BrowserModule(Component):
         format = req.args.get('format')
         order = req.args.get('order', 'name').lower()
         desc = 'desc' in req.args
+        properties_unicode = None
 
         rm = RepositoryManager(self.env)
         all_repositories = rm.get_all_repositories()
@@ -373,36 +375,52 @@ class BrowserModule(Component):
                 node = get_existing_node(req, repos, path, rev_or_latest)
             except NoSuchChangeset as e:
                 raise ResourceNotFound(e, _('Invalid changeset number')) from e
-            if node:
-                try:
-                    # use changeset instance to retrieve branches and tags
-                    changeset = repos.get_changeset(node.rev)
-                except NoSuchChangeset:
-                    pass
-
             context = context.child(repos.resource.child(self.realm, path,
                                                    version=rev_or_latest))
+            if node and node.isdir and format == 'zip':
+                if not node.is_viewable(req.perm):
+                    raise PermissionError('BROWSER_VIEW', node.resource,
+                                          self.env)
+                self._render_zip(req, context, repos, node, rev)
+                # not reached
+
             display_rev = repos.display_rev
 
-        # Prepare template data
-        path_links = get_path_links(req.href, reponame, path, rev,
-                                    order, desc)
-
         repo_data = dir_data = file_data = None
-        if show_index:
-            repo_data = self._render_repository_index(
-                                        context, all_repositories, order, desc)
         if node:
             if not node.is_viewable(req.perm):
                 raise PermissionError('BROWSER_VIEW' if node.isdir else
                                       'FILE_VIEW', node.resource, self.env)
             if node.isdir:
-                if format in ('zip',): # extension point here...
-                    self._render_zip(req, context, repos, node, rev)
-                    # not reached
                 dir_data = self._render_dir(req, repos, node, rev, order, desc)
+                if req.is_xhr:
+                    return 'dir_entries.html', {
+                        'context': context, 'repos': repos,
+                        'reponame': reponame, 'rev': node.rev, 'stickyrev': rev,
+                        'display_rev': display_rev, 'order': order,
+                        'desc': 1 if desc else None, 'dir': dir_data,
+                        'wiki_format_messages': self.config['changeset']
+                            .getbool('wiki_format_messages'),
+                    }
             elif node.isfile:
                 file_data = self._render_file(req, context, repos, node, rev)
+                if file_data['preview'].get('properties_unicode') == 'converted':
+                    properties_unicode = 'converted'
+
+            # Use the viewed revision to retrieve branches and tags.
+            if file_data and node.rev == node.created_rev:
+                changeset = file_data['changeset']
+            elif not req.is_xhr:
+                try:
+                    changeset = repos.get_changeset(node.rev)
+                except NoSuchChangeset:
+                    pass
+
+        if show_index:
+            repo_data = self._render_repository_index(
+                                        context, all_repositories, order, desc)
+
+        path_links = get_path_links(req.href, reponame, path, rev, order, desc)
 
         if not repos and not (repo_data and repo_data['repositories']):
             # If no viewable repositories, check permission instead of
@@ -431,6 +449,7 @@ class BrowserModule(Component):
             'order': order, 'desc': 1 if desc else None,
             'repo': repo_data, 'dir': dir_data, 'file': file_data,
             'quickjump_entries': quickjump_data,
+            'properties_unicode': properties_unicode,
             'wiki_format_messages':
                 self.config['changeset'].getbool('wiki_format_messages'),
         }
@@ -444,21 +463,26 @@ class BrowserModule(Component):
         # Links for contextual navigation
         if node:
             if node.isfile:
+                view_args = {'properties_unicode': properties_unicode,
+                             'encoding': req.args.get('encoding')}
                 prev_rev = repos.previous_rev(rev=node.created_rev,
                                               path=node.created_path)
                 if prev_rev:
                     href = req.href.browser(reponame,
-                                            node.created_path, rev=prev_rev)
+                                            node.created_path, rev=prev_rev,
+                                            **view_args)
                     add_link(req, 'prev', href,
                              _('Revision %(num)s', num=display_rev(prev_rev)))
                 if rev is not None:
-                    add_link(req, 'up', req.href.browser(reponame,
-                                                         node.created_path))
+                    href = req.href.browser(reponame, node.created_path,
+                                            **view_args)
+                    add_link(req, 'up', href)
                 next_rev = repos.next_rev(rev=node.created_rev,
                                           path=node.created_path)
                 if next_rev:
                     href = req.href.browser(reponame, node.created_path,
-                                            rev=next_rev)
+                                            rev=next_rev,
+                                            **view_args)
                     add_link(req, 'next', href,
                              _('Revision %(num)s', num=display_rev(next_rev)))
                 prevnext_nav(req, _('Previous Revision'), _('Next Revision'),
@@ -467,9 +491,13 @@ class BrowserModule(Component):
                 if path != '/':
                     add_link(req, 'up', path_links[-2]['href'],
                              _('Parent directory'))
-                add_ctxtnav(req, tag.a(_('Last Change'),
-                            href=req.href.changeset(node.created_rev, reponame,
-                                                    node.created_path)))
+                # In an empty repository the root's revision can have no
+                # changeset. Do not offer a link we already know cannot work.
+                if changeset is not None or node.created_rev != node.rev:
+                    add_ctxtnav(req, tag.a(_('Last Change'),
+                                href=req.href.changeset(node.created_rev,
+                                                        reponame,
+                                                        node.created_path)))
             if node.isfile:
                 annotate = data['file']['annotate']
                 if annotate:
@@ -477,7 +505,7 @@ class BrowserModule(Component):
                                 title=_('View file without annotations'),
                                 href=req.href.browser(reponame,
                                                       node.created_path,
-                                                      rev=rev))
+                                                      rev=rev, **view_args))
                 if annotate != 'blame':
                     add_ctxtnav(req, _('Blame'),
                                 title=_('Annotate each line with the last '
@@ -486,7 +514,8 @@ class BrowserModule(Component):
                                 href=req.href.browser(reponame,
                                                       node.created_path,
                                                       rev=rev,
-                                                      annotate='blame'))
+                                                      annotate='blame',
+                                                      **view_args))
             add_ctxtnav(req, _('Revision Log'),
                         href=req.href.log(reponame, path, rev=rev))
             path_url = repos.get_path_url(path, rev)
@@ -637,10 +666,12 @@ class BrowserModule(Component):
                                    timerange.to_seconds(timerange.oldest)),
                 }
 
-    def _iter_nodes(self, node):
+    def _iter_nodes(self, node, perm):
         stack = [node]
         while stack:
             node = stack.pop()
+            if not node.is_viewable(perm):
+                continue
             yield node
             if node.isdir:
                 stack.extend(sorted(node.get_entries(),
@@ -657,24 +688,37 @@ class BrowserModule(Component):
         else:
             archive_name = repos.reponame or 'repository'
         filename = '%s-%s.zip' % (archive_name, root_node.rev)
-        render_zip(req, filename, repos, root_node, self._iter_nodes)
+        render_zip(req, filename, repos, root_node,
+                   lambda node: self._iter_nodes(node, req.perm))
 
     def _render_file(self, req, context, repos, node, rev=None):
         req.perm(node.resource).require('FILE_VIEW')
 
         mimeview = Mimeview(self.env)
+        format = req.args.get('format')
+        raw = format in ('raw', 'txt')
 
         # MIME type detection
         with content_closing(node.get_processed_content()) as content:
-            chunk = content.read(CHUNK_SIZE)
+            if raw:
+                chunk = content.read(CHUNK_SIZE)
+            else:
+                # Keyword expansion and EOL conversion can change the size.
+                read_size = max(CHUNK_SIZE, mimeview.max_preview_size + 1)
+                preview_content = bytearray()
+                while len(preview_content) < read_size:
+                    chunk = content.read(read_size - len(preview_content))
+                    if not chunk:
+                        break
+                    preview_content.extend(chunk)
+                chunk = bytes(preview_content[:CHUNK_SIZE])
             mime_type = node.content_type
             if not mime_type or mime_type == 'application/octet-stream':
                 mime_type = mimeview.get_mimetype(node.name, chunk) or \
                             mime_type or 'text/plain'
 
             # Eventually send the file directly
-            format = req.args.get('format')
-            if format in ('raw', 'txt'):
+            if raw:
                 req.send_response(200)
                 req.send_header('Content-Type',
                                 'text/plain' if format == 'txt' else mime_type)
@@ -706,7 +750,7 @@ class BrowserModule(Component):
                                           node.path, rev=rev,
                                           format='txt')
             add_link(req, 'alternate', plain_href, _('Plain Text'),
-                     'text/plain')
+                     'text/plain', 'txt')
 
         # add ''Original Format'' alternate link (always)
         raw_href = req.href.export(rev or repos.youngest_rev,
@@ -723,16 +767,22 @@ class BrowserModule(Component):
         annotate = req.args.get('annotate')
         if annotate:
             annotations.insert(0, annotate)
-        with content_closing(node.get_processed_content()) as content:
-            preview_data = mimeview.preview_data(context, content,
-                                                 node.get_content_length(),
-                                                 mime_type, node.created_path,
-                                                 raw_href,
-                                                 annotations=annotations,
-                                                 force_source=bool(annotate))
+        show_properties = is_properties_file(node.name)
+        properties_unicode = req.args.get('properties_unicode')
+        transform = decode_properties_escapes if (
+            show_properties and properties_unicode == 'converted') else None
+        preview_data = mimeview.preview_data(
+            context, io.BytesIO(preview_content), len(preview_content),
+            mime_type, node.created_path, raw_href, annotations=annotations,
+            force_source=bool(annotate),
+            encoding_query=('rev', 'annotate', 'marks', 'order', 'desc'),
+            text_transform=transform)
+        if show_properties and preview_data.get('encoding'):
+            preview_data['properties_unicode'] = 'converted' if transform \
+                                                  else 'original'
         return {
             'changeset': changeset,
-            'size': node.content_length,
+            'size': node.get_content_length(),
             'preview': preview_data,
             'annotate': annotate,
             }

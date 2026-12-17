@@ -13,23 +13,39 @@
 
 from datetime import datetime, timedelta
 import difflib
+from html import unescape
 import re
 import unittest
+from urllib.parse import parse_qs, urlsplit
 
+from trac.core import Component, implements
 from trac.mimeview.api import Mimeview
+from trac.perm import IPermissionPolicy, PermissionSystem
 from trac.test import Mock, EnvironmentStub, MockPerm, MockRequest, makeSuite
 from trac.ticket.api import TicketSystem
 from trac.ticket.model import Milestone, Severity, Ticket, Version
 from trac.ticket.query import Query, QueryModule, TicketQueryMacro
 from trac.ticket.test import insert_ticket
 from trac.util.datefmt import utc
-from trac.web.api import arg_list_to_args, parse_arg_list
+from trac.web.api import (HTTPBadRequest, RequestDone, arg_list_to_args,
+                          parse_arg_list)
 from trac.web.chrome import Chrome, web_context
-from trac.wiki.formatter import LinkFormatter
+from trac.wiki.formatter import LinkFormatter, MacroError
 from trac.wiki.tests import formatter
 
 # Note: we don't want to replicate 1:1 all the SQL dialect abstraction
 #       methods from the trac.db layer here.
+
+class QueryTestTicketPolicy(Component):
+
+    implements(IPermissionPolicy)
+
+    denied_ids = ()
+
+    def check_permission(self, action, username, resource, perm):
+        if action == 'TICKET_VIEW' and resource and resource.realm == 'ticket':
+            return resource.id not in self.denied_ids
+
 
 class QueryTestCase(unittest.TestCase):
 
@@ -127,11 +143,176 @@ class QueryTestCase(unittest.TestCase):
         self.assertTrue(self.query_module.match_request(req))
         return self.query_module.process_request(req)
 
+    def _request_with_hidden_tickets(self, denied_ids):
+        self.env.enable_component(QueryTestTicketPolicy)
+        self.env.config.set('trac', 'permission_policies',
+                            'QueryTestTicketPolicy, DefaultPermissionPolicy')
+        QueryTestTicketPolicy(self.env).denied_ids = denied_ids
+        return MockRequest(self.env, authname='reader')
+
+    def test_query_filters_before_grouping_and_pagination(self):
+        hidden = self.tktids[:2]
+        req = self._request_with_hidden_tickets(hidden)
+        query = Query(self.env, group='summary', max=2, page=2)
+        tickets = query.execute(req)
+        self.assertEqual(self.n_tickets - len(hidden), query.num_items)
+        # Grouped queries supply an extra row to detect partial groups.
+        self.assertEqual(self.tktids[4:7], [ticket['id'] for ticket in tickets])
+        data = query.template_data(web_context(req), tickets, req=req)
+        self.assertEqual(['Summary 4', 'Summary 5'],
+                         [group for group, _ in data['groups']])
+
+    def test_ticket_query_macro_counts_only_visible_tickets(self):
+        hidden = self.tktids[:2]
+        req = self._request_with_hidden_tickets(hidden)
+        macro = TicketQueryMacro(self.env)
+        formatter = Mock(req=req, context=web_context(req))
+        for format in ('count', 'rawcount'):
+            with self.subTest(format=format):
+                result = macro.expand_macro(formatter, 'TicketQuery',
+                                            'format=' + format)
+                self.assertEqual(str(self.n_tickets - len(hidden)),
+                                 result.as_text())
+
+    def test_ticket_query_macro_hides_email_in_group_labels_and_links(self):
+        address = 'reader@example.org'
+        insert_ticket(self.env, owner=address, reporter=address)
+        permissions = PermissionSystem(self.env)
+        permissions.grant_permission('email-reader', 'EMAIL_VIEW')
+        macro = TicketQueryMacro(self.env)
+        for username in ('reader', 'email-reader'):
+            req = MockRequest(self.env, authname=username)
+            fmt = Mock(req=req, context=web_context(req))
+            for group in ('owner', 'reporter'):
+                for format in ('list', 'compact'):
+                    with self.subTest(username=username, group=group,
+                                      format=format):
+                        result = macro.expand_macro(
+                            fmt, 'TicketQuery',
+                            'group=%s,format=%s' % (group, format))
+                        html = str(result)
+                        if username == 'email-reader':
+                            self.assertIn(address, html)
+                        else:
+                            self.assertNotIn(address, html)
+                            self.assertNotIn('reader%40example.org', html)
+                            self.assertIn('reader', html)
+
     def _render_template(self, req, template, data):
         rendered = Chrome(self.env).render_template(req, template, data,
                                                     {'fragment': False,
                                                      'iterable': False})
         return str(rendered, 'utf-8')
+
+    def test_page_after_only_page(self):
+        insert_ticket(self.env, summary='Unique pagination match')
+        for max_items in ('1', '2'):
+            with self.subTest(max=max_items):
+                req = MockRequest(self.env, path_info='/query', args={
+                    'summary': 'Unique pagination match', 'page': '2',
+                    'max': max_items,
+                })
+                with self.assertRaisesRegex(HTTPBadRequest,
+                                            'beyond the number of pages'):
+                    self.query_module.process_request(req)
+
+    def test_ticket_query_macro_out_of_range(self):
+        formatter = Mock(req=self.req, context=web_context(self.req))
+        with self.assertRaisesRegex(MacroError, 'beyond the number of pages'):
+            TicketQueryMacro(self.env).expand_macro(
+                formatter, 'TicketQuery', 'summary=Summary 0,max=2,page=2')
+
+    def test_query_export_page_error_before_response(self):
+        for chunked in ('true', 'false'):
+            self.env.config.set('trac', 'use_chunked_encoding', chunked)
+            for format in ('csv', 'tab', 'rss'):
+                with self.subTest(chunked=chunked, format=format):
+                    req = MockRequest(self.env, path_info='/query', args={
+                        'format': format, 'summary': 'Summary 0',
+                        'max': '2', 'page': '2',
+                    })
+                    with self.assertRaisesRegex(HTTPBadRequest,
+                                                'beyond the number of pages'):
+                        self._process_request(req)
+                    self.assertFalse(req.status_sent)
+                    self.assertEqual(b'', req.response_sent.getvalue())
+
+    def test_query_links_keep_explicit_default_page_size(self):
+        self.env.config.set('query', 'items_per_page', '2')
+        for limit, expected in ((None, self.tktids), ('2', self.tktids[2:4]),
+                                ('3', self.tktids[3:6]), ('0', self.tktids)):
+            with self.subTest(limit=limit):
+                args = {'summary': '~Summary', 'order': 'id', 'page': '2'}
+                if limit is not None:
+                    args['max'] = limit
+                req = MockRequest(self.env, path_info='/query', args=args)
+                self._process_request(req)
+                links = req.chrome['links']
+                if limit != '0':
+                    for rel in ('prev', 'next'):
+                        params = parse_qs(urlsplit(links[rel][0]['href']).query)
+                        self.assertEqual([limit] if limit else None,
+                                         params.get('max'))
+                exports = {link['class']: urlsplit(link['href']).query
+                           for link in links['alternate']}
+                rss = parse_qs(exports['rss'])
+                self.assertNotIn('max', rss)
+                self.assertNotIn('page', rss)
+                for fmt in ('csv', 'tab'):
+                    export = MockRequest(self.env, path_info='/query',
+                                         arg_list=parse_arg_list(exports[fmt]))
+                    self.assertRaises(RequestDone, self._process_request, export)
+                    ids = re.findall(br'^(\d+)[,\t]',
+                                     export.response_sent.getvalue(), re.M)
+                    self.assertEqual(expected, list(map(int, ids)))
+
+    def test_default_query_does_not_imply_explicit_page_size(self):
+        self.env.config.set('query', 'items_per_page', '2')
+        for suffix in ('', '&max=2'):
+            with self.subTest(suffix=suffix):
+                self.env.config.set('query', 'default_anonymous_query',
+                                    'summary~=Summary&order=id' + suffix)
+                req = MockRequest(self.env, path_info='/query')
+                self._process_request(req)
+                link = req.chrome['links']['next'][0]['href']
+                self.assertEqual(['2'] if suffix else None,
+                                 parse_qs(urlsplit(link).query).get('max'))
+
+    def test_delimited_export_pages(self):
+        for chunked in ('true', 'false'):
+            self.env.config.set('trac', 'use_chunked_encoding', chunked)
+            for format, sep in (('csv', ','), ('tab', '\t')):
+                for summary, limit, expected in (
+                        ('~Summary', '2', self.tktids[2:4]),
+                        ('no such match', '2', []),
+                        ('~Summary', '0', self.tktids)):
+                    with self.subTest(chunked=chunked, format=format,
+                                      summary=summary, limit=limit):
+                        req = MockRequest(self.env, path_info='/query', args={
+                            'format': format, 'summary': summary,
+                            'max': limit, 'page': '2', 'order': 'id',
+                        })
+                        self.assertRaises(RequestDone, self._process_request,
+                                          req)
+                        body = req.response_sent.getvalue().decode('utf-8-sig')
+                        header, *rows = body.splitlines()
+                        self.assertTrue(header.startswith('id' + sep))
+                        self.assertEqual(expected, [int(row.split(sep, 1)[0])
+                                                    for row in rows])
+
+    def test_page_requested_for_empty_or_unlimited_query(self):
+        ticket = insert_ticket(self.env, summary='Unique pagination match')
+        for summary, max_items, expected in (
+            ('no such match', '1', []),
+            ('Unique pagination match', '0', [ticket.id]),
+        ):
+            with self.subTest(max=max_items):
+                req = MockRequest(self.env, path_info='/query', args={
+                    'summary': summary, 'page': '2', 'max': max_items,
+                })
+                _, data = self.query_module.process_request(req)
+                self.assertEqual(expected, [row['id']
+                                            for row in data['tickets']])
 
     def test_all_ordered_by_id(self):
         query = Query(self.env, order='id')
@@ -287,6 +468,11 @@ ORDER BY COALESCE(t.id,0)=0,t.id""")
         tickets = self._execute_query(query)
         self.assertEqual(['milestone1', 'milestone1'],
                          [t['milestone'] for t in tickets])
+
+    def test_cc_is_not_a_grouping_field(self):
+        query = Query.from_string(self.env, 'group=cc&col=id|cc')
+        self.assertIsNone(query.group)
+        self.assertIn('cc', query.get_columns())
 
     def test_all_grouped_by_milestone(self):
         query = Query(self.env, order='id', group='milestone')
@@ -1020,10 +1206,65 @@ ORDER BY COALESCE(%(version)s.value,'')='',%(version)s.value,t.id""" % quoted)
         self.assertEqual('test_invalid_id_custom_field', tickets[0]['summary'])
         self.assertEqual(1, len(tickets))
 
+    def test_grouped_exports_only_include_current_page(self):
+        req = self._request_with_hidden_tickets(self.tktids[:2])
+        for fmt in ('csv', 'tab', 'rss'):
+            for page, limit, expected in (
+                    (1, 3, self.tktids[2:5]), (2, 3, self.tktids[5:8]),
+                    (3, 3, self.tktids[8:]), (1, 0, self.tktids[2:])):
+                with self.subTest(fmt=fmt, page=page, limit=limit):
+                    query = Query(self.env, group='summary', order='id',
+                                  page=page, max=limit)
+                    output, _, _ = Mimeview(self.env).convert_content(
+                        req, 'trac.ticket.Query', query, fmt)
+                    if fmt == 'rss':
+                        ids = re.findall(br'<title>#(\d+):', output)
+                    else:
+                        ids = re.findall(br'^(\d+)[,\t]', output, re.M)
+                    self.assertEqual(expected, list(map(int, ids)))
+
+    def test_progress_links_paginate_filtered_results_separately(self):
+        formatter = Mock(req=self.req, context=web_context(self.req))
+        result = TicketQueryMacro(self.env).expand_macro(
+            formatter, 'TicketQuery',
+            'summary=~Summary,order=id,max=3,page=2,format=progress')
+        links = re.findall(r'href="[^"]*/query\?([^"]*)"', str(result))
+        # The bar and its legend share the same interval links.
+        pages = {}
+        for link in set(links):
+            req = MockRequest(self.env, path_info='/query',
+                              arg_list=parse_arg_list(unescape(link)))
+            _, data = self._process_request(req)
+            pages[frozenset(req.args.getlist('status'))] = [
+                t['id'] for t in data['tickets']]
+        # The total stays on page 2; both intervals start on page 1.
+        self.assertEqual(self.tktids[3:6], pages.pop(frozenset()))
+        self.assertEqual(self.tktids[5:6], pages.pop(frozenset(['closed'])))
+        self.assertEqual([self.tktids[2:5]], list(pages.values()))
+
+    def test_macro_grouped_page_and_group_links(self):
+        formatter = Mock(req=self.req, context=web_context(self.req))
+        for fmt in ('list', 'compact', 'table', 'progress'):
+            with self.subTest(fmt=fmt):
+                result = TicketQueryMacro(self.env).expand_macro(
+                    formatter, 'TicketQuery',
+                    'group=summary,order=id,page=2,max=2,format=' + fmt)
+                html = str(result)
+                self.assertIn('Summary 2', html)
+                self.assertIn('Summary 3', html)
+                self.assertNotIn('Summary 4', html)
+                if fmt != 'table':
+                    links = re.findall(r'href="([^"]*/query\?[^"]*)"', html)
+                    self.assertTrue(links)
+                    for link in links:
+                        self.assertIn('summary=Summary+', link)
+                        self.assertNotIn('page=2', link)
+
     def test_csv_cols_are_labels(self):
         self.env.config.set('ticket-custom', 'custom1', 'text')
         self.env.config.set('ticket-custom', 'custom1.label', 'CustomOne')
-        query = Mock(get_columns=lambda: ['id', 'owner', 'milestone',
+        query = Mock(group=None,
+                     get_columns=lambda: ['id', 'owner', 'milestone',
                                           'custom1'],
                      execute=lambda r: [{'id': 1,
                                          'owner': 'joe@example.org',
@@ -1096,20 +1337,24 @@ ORDER BY COALESCE(c.%(ticket)s,'')='',c.%(ticket)s,t.id""" % quoted)
         self.assertEqual(3, len(tickets))
 
     def test_csv_escape(self):
-        query = Mock(get_columns=lambda: ['id', 'col1'],
+        query = Mock(group=None,
+                     get_columns=lambda: ['id', 'col1'],
                      execute=lambda r: [{'id': 1,
-                                         'col1': 'value, needs escaped'}],
+                                         'col1': 'value, needs escaped'},
+                                        {'id': 2, 'col1': '+heading'}],
                      fields=TicketSystem(self.env).get_ticket_fields(),
                      time_fields=['time', 'changetime'])
         req = MockRequest(self.env)
         content, mimetype, ext = Mimeview(self.env).convert_content(
             req, 'trac.ticket.Query', query, 'csv')
         self.assertEqual(b'\xef\xbb\xbf'
-                         b'id,col1\r\n1,"value, needs escaped"\r\n',
+                         b'id,col1\r\n1,"value, needs escaped"\r\n'
+                         b"2,'+heading\r\n",
                          content)
 
     def test_csv_obfuscation(self):
-        query = Mock(get_columns=lambda: ['id', 'owner', 'reporter', 'cc'],
+        query = Mock(group=None,
+                     get_columns=lambda: ['id', 'owner', 'reporter', 'cc'],
                      execute=lambda r: [{'id': 1,
                                          'owner': 'joe@example.org',
                                          'reporter': 'foo@example.org',
@@ -1343,6 +1588,34 @@ ORDER BY COALESCE(t.id,0)=0,t.id""".format(**quoted))
                          data['query'].constraints)
         self.assertEqual(orig_args, req.args)
 
+    def test_time_range_end_and_custom_end_field(self):
+        self.env.config.set('ticket-custom', 'time_end', 'text')
+        self.env.config.set('ticket-custom', 'changetime_end', 'text')
+        mod = QueryModule(self.env)
+        for field in ('time', 'changetime'):
+            custom = field + '_end'
+            start, end = '2018-09-11Z', '2018-09-13Z'
+            range_args = {'0_' + field: start, 'end:0_' + field: end}
+            custom_args = {'0_' + custom: 'flag'}
+            expected_range = {field: [start + '..' + end]}
+            expected_custom = {custom: ['flag']}
+            cases = ((range_args, expected_range),
+                     (custom_args, expected_custom),
+                     (range_args | custom_args, expected_range | expected_custom),
+                     ({field: start + '..' + end, custom: 'flag'},
+                      expected_range | expected_custom))
+            for args, expected in cases:
+                with self.subTest(args=args):
+                    req = MockRequest(self.env, path_info='/query', args=args)
+                    self.assertEqual([expected], mod._get_constraints(req))
+
+    def test_legacy_time_range_end_without_custom_field(self):
+        req = MockRequest(self.env, path_info='/query',
+                          args={'0_time': '2018-09-11Z',
+                                '0_time_end': '2018-09-13Z'})
+        self.assertEqual([{'time': ['2018-09-11Z..2018-09-13Z']}],
+                         QueryModule(self.env)._get_constraints(req))
+
     def test_checkbox_field(self):
         self.env.config.set('ticket-custom', 'blah', 'checkbox')
         with self.env.db_transaction as db:
@@ -1497,6 +1770,47 @@ class QueryLinksTestCase(unittest.TestCase):
         self.assertTrue(data['query'].groupdesc)
         self.assertFalse(data['query'].desc)
 
+    def test_parameters_override_url_default_query(self):
+        self.env.config.set('query', 'default_anonymous_query',
+                            '?status=!closed&order=priority&desc=1&max=3'
+                            '&group=milestone&groupdesc=1&col=owner&col=type')
+        ids = [self._insert_ticket(status=status).id for status in
+               ('new', 'closed', 'new', 'new', 'new')]
+
+        data = self._process_request(
+            'order=id&desc=0&max=2&page=2&group=&groupdesc=0'
+            '&col=summary&col=status&row=owner&row=type&verbose=1')
+
+        query = data['query']
+        self.assertEqual([{'status': ['!closed']}], query.constraints)
+        self.assertEqual(['id', 'summary', 'status'], query.cols)
+        self.assertEqual(['summary', 'status'], self.req.args.getlist('col'))
+        self.assertEqual(['owner', 'type', 'description'], query.rows)
+        self.assertEqual(['owner', 'type'], self.req.args.getlist('row'))
+        self.assertEqual('id', query.order)
+        self.assertFalse(query.desc)
+        self.assertIsNone(query.group)
+        self.assertFalse(query.groupdesc)
+        self.assertEqual(2, query.max)
+        self.assertEqual(2, query.page)
+        self.assertEqual(ids[3:], [t['id'] for t in data['tickets']])
+
+    def test_url_default_query_keeps_unspecified_parameters(self):
+        self.env.config.set('query', 'default_query',
+                            '?owner=$USER&order=id&desc=1&max=3'
+                            '&col=summary&col=status')
+        self.req = MockRequest(self.env, path_info='/query', authname='joe')
+        ids = [self._insert_ticket(owner=owner).id for owner in
+               ('joe', 'joe', 'joe', 'bob')]
+
+        data = self._process_request('max=2')
+        query = data['query']
+        self.assertEqual([{'owner': ['joe']}], query.constraints)
+        self.assertEqual(['id', 'summary', 'status'], query.cols)
+        self.assertEqual('id', query.order)
+        self.assertTrue(query.desc)
+        self.assertEqual([ids[2], ids[1]], [t['id'] for t in data['tickets']])
+
     def test_non_numeric_report_argument(self):
         data = self._process_request('id=0&report=42xx')
         self.assertEqual([], data['tickets'])
@@ -1596,6 +1910,7 @@ QUERY_TEST_CASES = """
 ------------------------------
 <p>
 </p><div class="trac-progress">
+  <div class="progress-bar">
   <table class="progress">
     <tr>
       <td class="closed" style="width: 33%">
@@ -1608,6 +1923,7 @@ QUERY_TEST_CASES = """
   </table>
 
   <p class="percent">33%</p>
+  </div>
 
   <p class="legend">
     <span class="first interval">
@@ -1628,6 +1944,7 @@ QUERY_TEST_CASES = """
 ------------------------------
 <p>
 </p><div class="trac-progress">
+  <div class="progress-bar">
   <table class="progress">
     <tr>
       <td class="closed" style="display: none">
@@ -1640,6 +1957,7 @@ QUERY_TEST_CASES = """
   </table>
 
   <p class="percent">0%</p>
+  </div>
 
   <p class="legend">
     <span class="first interval">
@@ -1660,6 +1978,7 @@ QUERY_TEST_CASES = """
 ------------------------------
 <p>
 </p><div class="trac-progress">
+  <div class="progress-bar">
   <table class="progress">
     <tr>
       <td class="closed" style="width: 50%">
@@ -1672,6 +1991,7 @@ QUERY_TEST_CASES = """
   </table>
 
   <p class="percent">50%</p>
+  </div>
 
   <p class="legend">
     <span class="first interval">
@@ -1699,6 +2019,7 @@ QUERY_TEST_CASES = """
       </th>
       <td>
 
+  <div class="progress-bar">
   <table class="progress" style="width: 40%">
     <tr>
       <td class="closed" style="display: none">
@@ -1711,6 +2032,7 @@ QUERY_TEST_CASES = """
   </table>
 
   <p class="percent">0 / 1</p>
+  </div>
 
       </td>
     </tr>
@@ -1720,6 +2042,7 @@ QUERY_TEST_CASES = """
       </th>
       <td>
 
+  <div class="progress-bar">
   <table class="progress" style="width: 80%">
     <tr>
       <td class="closed" style="width: 50%">
@@ -1732,6 +2055,7 @@ QUERY_TEST_CASES = """
   </table>
 
   <p class="percent">1 / 2</p>
+  </div>
 
       </td>
     </tr>
@@ -1750,6 +2074,7 @@ QUERY_TEST_CASES = """
       </th>
       <td>
 
+  <div class="progress-bar">
   <table class="progress" style="width: 80%">
     <tr>
       <td class="closed" style="width: 50%">
@@ -1762,6 +2087,7 @@ QUERY_TEST_CASES = """
   </table>
 
   <p class="percent">1 / 2</p>
+  </div>
 
       </td>
     </tr>
@@ -1771,6 +2097,7 @@ QUERY_TEST_CASES = """
       </th>
       <td>
 
+  <div class="progress-bar">
   <table class="progress" style="width: 40%">
     <tr>
       <td class="closed" style="display: none">
@@ -1783,6 +2110,7 @@ QUERY_TEST_CASES = """
   </table>
 
   <p class="percent">0 / 1</p>
+  </div>
 
       </td>
     </tr>
@@ -1801,6 +2129,7 @@ QUERY_TEST_CASES = """
       </th>
       <td>
 
+  <div class="progress-bar">
   <table class="progress" style="width: 80%">
     <tr>
       <td class="closed" style="display: none">
@@ -1813,6 +2142,7 @@ QUERY_TEST_CASES = """
   </table>
 
   <p class="percent">0 / 1</p>
+  </div>
 
       </td>
     </tr>
@@ -1831,6 +2161,7 @@ QUERY_TEST_CASES = """
       </th>
       <td>
 
+  <div class="progress-bar">
   <table class="progress" style="width: 80%">
     <tr>
       <td class="closed" style="width: 50%">
@@ -1843,6 +2174,7 @@ QUERY_TEST_CASES = """
   </table>
 
   <p class="percent">1 / 2</p>
+  </div>
 
       </td>
     </tr>
@@ -1854,6 +2186,7 @@ QUERY_TEST_CASES = """
 ------------------------------
 <p>
 </p><div class="trac-progress">
+  <div class="progress-bar">
   <table class="progress">
     <tr>
       <td class="closed" style="display: none">
@@ -1866,6 +2199,7 @@ QUERY_TEST_CASES = """
   </table>
 
   <p class="percent">0%</p>
+  </div>
 
   <p class="legend">
     <span class="first interval">

@@ -25,7 +25,9 @@ def test_suite():
 
 
 def basicSuite():
+    from .functional import lifecycle
     suite = unittest.TestSuite()
+    suite.addTest(lifecycle.test_suite())
     suite.addTest(attachment.test_suite())
     suite.addTest(config.test_suite())
     suite.addTest(core.test_suite())

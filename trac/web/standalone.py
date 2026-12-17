@@ -23,27 +23,42 @@ import argparse
 import functools
 import importlib
 import os
-import pkg_resources
 import socket
 import ssl
 import sys
+from ipaddress import ip_address
 from socketserver import ThreadingMixIn
+from urllib.parse import urlsplit
 
 from trac import __version__ as VERSION
 from trac.util import autoreload, daemon
 from trac.util.text import printerr
-from trac.web.api import wsgi_string_encode
+from trac.web.api import RequestDone, wsgi_string_encode
 from trac.web.auth import BasicAuthentication, DigestAuthentication
 from trac.web.main import dispatch_request
 from trac.web.wsgi import WSGIServer, WSGIRequestHandler
 
 
+def _is_loopback(address):
+    try:
+        return ip_address(address).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_loopback_host(hostname):
+    return hostname.lower() == 'localhost' or _is_loopback(hostname)
+
+
 class AuthenticationMiddleware(object):
 
-    def __init__(self, application, auths, single_env_name=None):
+    def __init__(self, application, auths, single_env_name=None,
+                 digest_public_url=None, mcp_trust_loopback_proxy=False):
         self.application = application
         self.auths = auths
         self.single_env_name = single_env_name
+        self.digest_public_url = digest_public_url
+        self.mcp_trust_loopback_proxy = mcp_trust_loopback_proxy
         if single_env_name:
             self.part = 0
         else:
@@ -57,11 +72,52 @@ class AuthenticationMiddleware(object):
             if env_name:
                 auth = self.auths.get(env_name, self.auths.get('*'))
                 if auth:
+                    if self.digest_public_url:
+                        environ['trac.digest_public_url'] = self.digest_public_url
                     remote_user = auth.do_auth(environ, start_response)
                     if not remote_user:
                         return []
                     environ['REMOTE_USER'] = wsgi_string_encode(remote_user)
+        elif path_info.endswith('/mcp'):
+            environ['trac.authenticate_mcp'] = self.authenticate_mcp
         return self.application(environ, start_response)
+
+    def authenticate_mcp(self, env, env_path, req, start_response):
+        env_name = self.single_env_name or os.path.basename(env_path)
+        auth = self.auths.get(env_name, self.auths.get('*'))
+        if not isinstance(auth, BasicAuthentication):
+            return
+
+        from tracopt.mcp.web_ui import TracMCPModule
+        mcp = env[TracMCPModule]
+        if not mcp or not mcp.match_request(req):
+            return
+
+        environ = req.environ
+        # The standalone WSGI gateway also sets wsgi.url_scheme from
+        # X-Forwarded-Proto for Web UI compatibility. Verify the source
+        # separately before challenging for MCP credentials.
+        if environ.get('HTTPS', '').lower() in ('yes', 'on', '1') or (
+                self.mcp_trust_loopback_proxy and
+                _is_loopback(req.remote_addr) and
+                environ.get('HTTP_X_FORWARDED_PROTO', '').lower() == 'https'):
+            scheme = 'https'
+        else:
+            scheme = 'http'
+        mcp.check_transport(req, scheme=scheme)
+
+        def challenge(status, headers):
+            headers.append(('Cache-Control', 'no-store'))
+            if 'trac.request_target' in environ:
+                # The native HTTP handler must not interpret an unread POST
+                # body as the next request on this connection.
+                headers.append(('Connection', 'close'))
+            return start_response(status, headers)
+
+        remote_user = auth.do_auth(environ, challenge)
+        if not remote_user:
+            raise RequestDone
+        environ['REMOTE_USER'] = wsgi_string_encode(remote_user)
 
 
 class BasePathMiddleware(object):
@@ -191,6 +247,12 @@ def parse_args(args=None):
                               metavar='BASICAUTH', dest='auths',
                               action=_AuthAction, cls=BasicAuthentication,
                               help="[projectdir],[htpasswd_file],[realm]")
+    parser.add_argument('--digest-public-url', metavar='URL',
+                        help="public URL of tracd when a proxy strips a path "
+                             "prefix before forwarding Digest requests")
+    parser.add_argument('--mcp-trust-loopback-proxy', action='store_true',
+                        help="trust X-Forwarded-Proto from a local TLS proxy "
+                             "for MCP Basic authentication")
 
     parser.add_argument('-p', '--port', type=int,
                         help="the port number to bind to")
@@ -280,6 +342,20 @@ def parse_args(args=None):
     parser.set_defaults(daemonize=False, user=None, group=None)
     args = parser.parse_args(args)
 
+    if args.digest_public_url is not None:
+        url = args.digest_public_url
+        try:
+            public_url = urlsplit(url)
+            public_url.port  # Validate the optional port.
+        except ValueError:
+            parser.error("invalid --digest-public-url")
+        if (public_url.scheme not in ('http', 'https') or
+                not public_url.hostname or public_url.username is not None or
+                '?' in url or '#' in url or any(c.isspace() for c in url)):
+            parser.error("--digest-public-url requires an HTTP(S) URL "
+                         "without credentials, a query or a fragment")
+        args.digest_public_url = public_url
+
     if not args.env_parent_dir and not args.envs:
         parser.error("either the --env-parent-dir (-e) option or at least "
                      "one environment must be specified")
@@ -289,6 +365,10 @@ def parse_args(args=None):
     if args.protocol == 'https' and not args.certfile:
         parser.error("the --certfile option is required when using the https "
                      "protocol")
+    if args.mcp_trust_loopback_proxy and (
+            args.protocol != 'http' or not _is_loopback_host(args.hostname)):
+        parser.error("--mcp-trust-loopback-proxy requires HTTP and a "
+                     "loopback --hostname")
 
     if args.port is None:
         args.port = {
@@ -308,12 +388,11 @@ def main():
     wsgi_app = TracEnvironMiddleware(dispatch_request, args.env_parent_dir,
                                      args.envs, args.single_env)
     if args.auths:
-        if args.single_env:
-            project_name = os.path.basename(args.envs[0])
-            wsgi_app = AuthenticationMiddleware(wsgi_app, args.auths,
-                                                project_name)
-        else:
-            wsgi_app = AuthenticationMiddleware(wsgi_app, args.auths)
+        project_name = (os.path.basename(args.envs[0])
+                        if args.single_env else None)
+        wsgi_app = AuthenticationMiddleware(wsgi_app, args.auths, project_name,
+                                            args.digest_public_url,
+                                            args.mcp_trust_loopback_proxy)
     base_path = args.base_path.strip('/')
     if base_path:
         wsgi_app = BasePathMiddleware(wsgi_app, base_path)
@@ -391,5 +470,4 @@ def main():
 
 
 if __name__ == '__main__':
-    pkg_resources.require('Trac==%s' % VERSION)
     main()

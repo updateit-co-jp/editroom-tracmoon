@@ -22,7 +22,7 @@ from trac.admin.tests.functional import AuthorizationTestCaseSetup
 from trac.tests.contentgen import random_page, random_word, \
                                   random_unique_camel
 from trac.tests.functional import FunctionalTestCaseSetup, has_svn, \
-                                  internal_error, tc
+                                  b, internal_error, tc
 
 
 class TestAdminRepositoryAuthorization(AuthorizationTestCaseSetup):
@@ -52,16 +52,47 @@ class TestAdminInvalidRepository(FunctionalTestCaseSetup):
                 re.escape(breakable))
 
 
+class TestExpandedDirectoryLink(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Enter follows links added after keyboard navigation starts."""
+        from selenium.webdriver.common.keys import Keys
+        from selenium.webdriver.support.ui import WebDriverWait
+
+        self._tester.go_to_front()
+        driver = b.driver
+        frame = driver.execute_script("""
+            return document.body.appendChild(document.createElement('iframe'));
+        """)
+        self.addCleanup(driver.execute_script, 'arguments[0].remove()', frame)
+        driver.switch_to.frame(frame)
+        self.addCleanup(driver.switch_to.default_content)
+        script = self._tester.url + '/chrome/common/js/keyboard_nav.js'
+        link = driver.execute_async_script("""
+            const [src, done] = arguments;
+            const script = document.createElement('script');
+            script.src = src;
+            script.onerror = () => done(null);
+            script.onload = () => {
+                const link = document.createElement('a');
+                link.href = 'about:blank#expanded-file';
+                link.textContent = 'guide.txt';
+                document.body.append(link);
+                done(link);
+            };
+            document.head.append(script);
+        """, script)
+        self.assertIsNotNone(link)
+        link.send_keys(Keys.ENTER)
+        WebDriverWait(driver, 3).until(
+            lambda d: d.execute_script('return location.hash') == '#expanded-file')
+
+
 class TestEmptySvnRepo(FunctionalTestCaseSetup):
     def runTest(self):
         """Check empty repository"""
         browser_url = self._tester.url + '/browser'
         self._tester.go_to_url(browser_url)
-        # This tests the current behavior; I'm not sure it's the best
-        # behavior.
-        tc.follow('Last Change')
-        tc.find('Error: No such changeset')
-        tc.back()
+        tc.notfind(r'<a[^>]*>\s*Last Change\s*</a>')
         tc.follow('Revision Log')
         tc.notfind('Error: Nonexistent path')
 
@@ -129,6 +160,38 @@ class TestRepoBrowse(FunctionalTestCaseSetup):
         tc.find('1 added')
         tc.follow('Timeline')
         tc.find('Add %s' % fulltempfilename)
+
+        self._check_blame_keyboard(fulltempfilename)
+
+    def _check_blame_keyboard(self, filename):
+        from selenium.webdriver.common.action_chains import ActionChains
+        from selenium.webdriver.common.keys import Keys
+        from selenium.webdriver.support.ui import WebDriverWait
+
+        tc.go(self._tester.url + '/browser/' + filename + '?annotate=blame')
+        driver = b.driver
+        url = driver.current_url
+        line = driver.find_element('css selector', '#L1 a')
+        driver.execute_script('arguments[0].focus()', line)
+        ActionChains(driver).key_down(Keys.SHIFT).send_keys(Keys.TAB) \
+            .key_up(Keys.SHIFT).perform()
+        trigger = driver.switch_to.active_element
+        self.assertEqual(driver.find_element(
+            'css selector', '#preview tbody th.blame button'), trigger)
+        trigger.send_keys(Keys.ENTER)
+        wait = WebDriverWait(driver, 5)
+        close = wait.until(lambda d: d.find_element(
+            'css selector', 'body > .message .inlinebuttons input'))
+        self.assertEqual(close, driver.switch_to.active_element)
+        close.send_keys(Keys.ESCAPE)
+        self.assertFalse(close.is_displayed())
+        self.assertEqual(trigger, driver.switch_to.active_element)
+        trigger.send_keys(Keys.SPACE)
+        self.assertEqual(close, driver.switch_to.active_element)
+        close.send_keys(Keys.ENTER)
+        self.assertFalse(close.is_displayed())
+        self.assertEqual(trigger, driver.switch_to.active_element)
+        self.assertEqual(url, driver.current_url)
 
 
 class TestNewFileLog(FunctionalTestCaseSetup):
@@ -440,14 +503,15 @@ class RegressionTestTicket13625(FunctionalTestCaseSetup):
         rev = self._testenv.svn_add('ticket13625.txt', 'New file\n')
         tc.go(self._tester.url + '/changeset/%d' % rev)
 
+        # Patch headers use LF; the added line keeps its repository bytes.
         expected = b"""\
-Index: /ticket13625.txt\r
-===================================================================\r
---- /ticket13625.txt\t(revision %(rev)d)\r
-+++ /ticket13625.txt\t(revision %(rev)d)\r
-@@ -0,0 +1,1 @@\r
-+New file\r
-""" % {b'rev': rev}
+Index: /ticket13625.txt
+===================================================================
+--- /dev/null
++++ /ticket13625.txt\t(revision %(rev)d)
+@@ -0,0 +1 @@
++New file%(eol)s""" % {b'rev': rev,
+                       b'eol': os.linesep.encode('ascii')}
 
         def test_diff(**options):
             for option, value in options.items():
@@ -465,10 +529,263 @@ Index: /ticket13625.txt\r
             create_file(env.config.filename, saved, 'wb')
 
 
+def _load_browser_script(test, name):
+    test._tester.go_to_front()
+    script_url = test._tester.url + '/chrome/common/js/' + name
+    loaded = b.driver.execute_async_script("""
+        const script = document.createElement('script');
+        const done = arguments[arguments.length - 1];
+        script.src = arguments[0];
+        script.onload = () => done(true);
+        script.onerror = () => done(false);
+        document.head.append(script);
+    """, script_url)
+    test.assertTrue(loaded)
+
+
+class TestBlameWhileLoading(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Only the selected revision can update the annotation panel."""
+        _load_browser_script(self, 'blame.js')
+        result = b.driver.execute_script("""
+            const $ = window.jQuery;
+            const requests = [];
+            const get = $.get;
+            const table = $('<table class="code"><tbody></tbody></table>')
+                .appendTo('body');
+            for (const rev of [1, 2, 1]) {
+                table.find('tbody').append('<tr><th class="blame r' + rev +
+                    '"><a href="/changeset/' + rev + '/file">' + rev +
+                    '</a></th></tr>');
+            }
+            const select = n => table.find('th').eq(n).click();
+            const state = () => [
+                $('body > .message:visible > .embedded').text(),
+                table.find('tr').map((i, row) => $(row).hasClass('hilite'))
+                    .get()
+            ];
+            try {
+                $.get = (url, params, success) => {
+                    const request = $.Deferred().done(success);
+                    // Deliver late replies even if cancellation was requested.
+                    request.abort = () => {};
+                    requests.push(request);
+                    return request;
+                };
+                enableBlame('/changeset/', '', '/file');
+                select(0);
+                select(1);
+                requests[1].resolve('second');
+                requests[0].resolve('first');
+                const latest = state();
+                select(0);
+                select(0);
+                requests[2].resolve('cancelled');
+                const cancelled = state();
+                select(0);
+                requests[3].reject();
+                const failed = state();
+                select(0);
+                requests[4].resolve('retry');
+                const retry = state();
+                $('body > .message .inlinebuttons input').click();
+                const closed = state();
+                select(2);
+                const reopened = state();
+                select(1);
+                select(0);
+                select(1);
+                requests[5].resolve('stale second');
+                requests[6].reject();
+                const waiting = state();
+                requests[7].resolve('new second');
+                return {latest, cancelled, failed, retry, closed, reopened,
+                        waiting, current: state(), count: requests.length};
+            } finally {
+                $.get = get;
+                table.remove();
+                $('body > .message').remove();
+            }
+        """)
+        empty = ['', [False, False, False]]
+        first = ['retry', [True, False, True]]
+        self.assertEqual({'latest': ['second', [False, True, False]],
+                          'cancelled': empty, 'failed': empty,
+                          'retry': first, 'closed': empty,
+                          'reopened': first, 'count': 8,
+                          'waiting': ['', [False, True, False]],
+                          'current': ['new second', [False, True, False]]},
+                         result)
+
+
+class TestBlamePaths(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Request the selected repository and decode its file name once."""
+        from trac.web.href import Href
+
+        _load_browser_script(self, 'blame.js')
+        for repo, href, expected in (
+                ('demo', 'demo/C%23.txt', '/C#.txt'),
+                ('demo', 'demo/C%2523.txt', '/C%23.txt'),
+                ('', 'C%2B%2B/A%26B.txt', 'C++/A&B.txt'),
+                ('日', '%E6%97%A5/old%3F.txt', '/old?.txt'),
+                ('team/app#test', 'team/app%23test/file', '/file'),
+                ('app%23test', 'app%2523test/file', '/file'),
+                ('app?test', 'app%3Ftest/file', '/file'),
+                ('demo', 'demo', '100%.txt'),
+                ('', '', '100%.txt')):
+            with self.subTest(repo=repo, href=href):
+                request = b.driver.execute_script("""
+                    const [repo, href] = arguments;
+                    const $ = window.jQuery, get = $.get;
+                    const table = $('<table class="code"><tbody><tr>'
+                        + '<th class="blame r1"><a>1</a></th>'
+                        + '</tr></tbody></table>').appendTo('body');
+                    try {
+                        table.find('a').attr('href', '/changeset/1'
+                            + (href ? '/' + href : ''));
+                        let request;
+                        $.get = (url, params) => {
+                            request = [url, params.annotate];
+                            return $.Deferred().reject();
+                        };
+                        enableBlame('/changeset/', repo, '100%.txt');
+                        table.find('th').click();
+                        return request;
+                    } finally {
+                        $.get = get;
+                        table.remove();
+                    }
+                """, repo, href)
+                self.assertEqual([Href('').changeset(1, repo), expected],
+                                 request)
+
+
+class TestDirectoryExpandWhileLoading(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Folding a pending directory keeps its late rows hidden."""
+        _load_browser_script(self, 'expand_dir.js')
+        states = b.driver.execute_script("""
+            const $ = window.jQuery;
+            const requests = [];
+            const ajax = $.ajax;
+            const table = $('<table><tbody><tr id="parent"><td class="name">'
+                + '<a class="dir" href="/browser/folder">folder</a>'
+                + '</td></tr></tbody></table>').appendTo('body');
+            const row = table.find('#parent');
+            try {
+                $.ajax = settings => requests.push(settings);
+                enableExpandDir(null, row, {});
+                const expander = row.find('.expander');
+                const toggle = () => toggleDir(expander, {}, []);
+                const states = [];
+                toggle();
+                states.push(row.next().is(':visible'));
+                toggle();
+                states.push(row.next().is(':visible'));
+                requests[0].success(
+                    '<tr class="loaded-child"><td class="name">child</td></tr>');
+                states.push(table.find('.loaded-child').is(':visible'));
+                toggle();
+                states.push(table.find('.loaded-child').is(':visible'), requests.length);
+
+                const another = $('<tr><td class="name">'
+                    + '<a class="dir" href="/browser/other">other</a>'
+                    + '</td></tr>').appendTo(table.find('tbody'));
+                enableExpandDir(null, another, {});
+                const second = another.find('.expander');
+                toggleDir(second, {}, []);
+                toggleDir(second, {}, []);
+                requests[1].error();
+                toggleDir(second, {}, []);
+                states.push(requests.length);
+                requests[2].success('  ');
+                states.push(another.next().text().includes('(empty)'));
+                toggleDir(second, {}, []);
+                states.push(another.next().is(':visible'));
+                const bad = $('<tr><td class="name">'
+                    + '<a class="dir" href="/browser/bad">bad</a>'
+                    + '</td></tr>').appendTo(table.find('tbody'));
+                enableExpandDir(null, bad, {});
+                const third = bad.find('.expander');
+                toggleDir(third, {}, []);
+                requests[3].success('[unexpected proxy response');
+                states.push(bad.next().hasClass('error'),
+                            bad.next().find('.loading').length === 0);
+                toggleDir(third, {}, []);
+                toggleDir(third, {}, []);
+                requests[4].success('<tr class="retried"><td>ok</td></tr>');
+                states.push(bad.next().hasClass('retried'));
+                return states;
+            } finally {
+                $.ajax = ajax;
+                table.remove();
+            }
+        """)
+        self.assertEqual([True, False, False, True, 1, 3, True, False,
+                          True, True, True],
+                         states)
+
+
+class TestDirectoryExpandFromFragment(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Restore encoded directory names, not similarly named siblings."""
+        self._tester.go_to_front()
+        script_url = self._tester.url + '/chrome/common/js/expand_dir.js'
+        loaded = b.driver.execute_async_script("""
+            const script = document.createElement('script');
+            const done = arguments[arguments.length - 1];
+            script.src = arguments[0];
+            script.onload = () => done(true);
+            script.onerror = () => done(false);
+            document.head.append(script);
+        """, script_url)
+        self.assertTrue(loaded)
+        for fragment, expected in (
+                ('C%23', ['C%23']),
+                ('C%2523', ['C%2523']),
+                ('C%23/%E6%97%A5%2B', ['C%23', 'C%23/%E6%97%A5%2B']),
+                ('C%23%2F%E6%97%A5%2B', []),
+                ('C%23/%', [])):
+            with self.subTest(fragment=fragment):
+                state = b.driver.execute_script("""
+                    const $ = window.jQuery;
+                    const url = location.href, ajax = $.ajax;
+                    const table = $('<table><tbody>'
+                        + '<tr><td class="name"><a class="dir" href="C%23">'
+                        + 'C#</a></td></tr>'
+                        + '<tr><td class="name"><a class="dir" href="C%2523">'
+                        + 'C%23</a></td></tr></tbody></table>').appendTo('body');
+                    const rows = table.find('tr'), requests = [];
+                    try {
+                        history.replaceState(history.state, '',
+                                             '#' + arguments[0]);
+                        $.ajax = settings => {
+                            requests.push(settings.url);
+                            if (requests.length === 1)
+                                settings.success('<tr><td class="name">'
+                                    + '<a class="dir" href="C%23/%E6%97%A5%2B">'
+                                    + '日+</a></td></tr>');
+                        };
+                        enableExpandDir(null, rows, {});
+                        return [rows.find('.expander').length, requests];
+                    } finally {
+                        history.replaceState(history.state, '', url);
+                        $.ajax = ajax;
+                        table.remove();
+                    }
+                """, fragment)
+                self.assertEqual([2, expected], state)
+
+
 def functionalSuite(suite=None):
     if not suite:
         import trac.tests.functional
         suite = trac.tests.functional.functionalSuite()
+    suite.addTest(TestDirectoryExpandFromFragment())
+    suite.addTest(TestDirectoryExpandWhileLoading())
+    suite.addTest(TestBlameWhileLoading())
+    suite.addTest(TestBlamePaths())
     if has_svn:
         suite.addTest(TestAdminRepositoryAuthorization())
         suite.addTest(RegressionTestTicket11355())
@@ -492,6 +809,7 @@ def functionalSuite(suite=None):
     else:
         print("SKIP: versioncontrol/tests/functional.py (no svn bindings)")
 
+    suite.addTest(TestExpandedDirectoryLink())
     return suite
 
 

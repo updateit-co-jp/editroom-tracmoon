@@ -246,6 +246,107 @@ Some text.
 
 
 
+    def _preview(self, raw, choice=None, mimetype='text/plain', size=None):
+        mimeview = Mimeview(self.env)
+        context = RenderingContext(Resource('attachment', 'notes.txt'))
+        args = {'rev': '12', 'marks': '1', 'ignored': 'value'}
+        if choice is not None:
+            args['encoding'] = choice
+        context.req = MockRequest(self.env, args=args)
+        return mimeview.preview_data(
+            context, io.BytesIO(raw), len(raw) if size is None else size,
+            mimetype, 'notes.txt', annotations=['lineno'],
+            encoding_query=('rev', 'marks'))
+
+    def test_preview_auto_detects_japanese_encodings(self):
+        text = '日本語の添付ファイル'
+        for encoding, label in (('utf-8', 'UTF-8'),
+                                ('cp932', 'Windows-31J (CP932)'),
+                                ('euc_jp', 'EUC-JP'),
+                                ('iso2022_jp', 'ISO-2022-JP')):
+            with self.subTest(encoding=encoding):
+                preview = self._preview(text.encode(encoding),
+                                        mimetype='text/plain; charset=utf-8')
+                self.assertEqual(label, preview['encoding'])
+                self.assertIn(text, str(preview['rendered']))
+                self.assertEqual('auto', preview['encoding_choice'])
+                self.assertEqual([('rev', '12'), ('marks', '1')],
+                                 preview['encoding_query'])
+
+    def test_preview_bom_overrides_configured_charset(self):
+        preview = self._preview('日本語'.encode('utf-16'),
+                                mimetype='text/plain; charset=utf-8')
+        self.assertIn('日本語', str(preview['rendered']))
+        self.assertNotIn('\ufeff', str(preview['rendered']))
+        self.assertEqual('UTF-16 LE', preview['encoding'])
+
+    def test_preview_bomless_utf16_can_be_detected_or_selected(self):
+        text = 'header=1\n日本語の行\n'
+        for encoding, label in (('utf-16-le', 'UTF-16 LE'),
+                                ('utf-16-be', 'UTF-16 BE')):
+            for choice in ('auto', encoding):
+                with self.subTest(encoding=encoding, choice=choice):
+                    preview = self._preview(text.encode(encoding), choice)
+                    self.assertEqual(label, preview['encoding'])
+                    self.assertEqual(choice, preview['encoding_choice'])
+                    self.assertIn('日本語の行', str(preview['rendered']))
+
+    def test_preview_bomless_utf16_keeps_the_selector_after_wrong_choice(self):
+        preview = self._preview('header=1\n日本語の行\n'.encode('utf-16-le'),
+                                'utf-8')
+        self.assertEqual('UTF-8', preview['encoding'])
+        self.assertEqual('replacement', preview['encoding_source'])
+        self.assertNotIn('\0', str(preview['rendered']))
+
+    def test_preview_bomless_utf16_does_not_promote_binary(self):
+        for raw, mimetype in ((b'BIN\0ARY\0', 'application/octet-stream'),
+                              (b'header\0body', 'text/plain'),
+                              (b'A\0B\0\x05\0', 'text/plain'),
+                              (b'\0' * 40, 'text/plain')):
+            with self.subTest(raw=raw, mimetype=mimetype):
+                preview = self._preview(raw, 'utf-16-le', mimetype=mimetype)
+                self.assertNotIn('encoding', preview)
+
+    def test_preview_manual_override_and_invalid_choice(self):
+        raw = 'cafés'.encode('cp1252')
+        preview = self._preview(raw, 'cp1252')
+        self.assertEqual('Windows-1252', preview['encoding'])
+        self.assertIn('cafés', str(preview['rendered']))
+        wrong = self._preview(raw, 'utf-8')
+        self.assertEqual('replacement', wrong['encoding_source'])
+        self.assertEqual('UTF-8', wrong['encoding'])
+        self.assertIn('caf\ufffds', str(wrong['rendered']))
+        invalid = self._preview(raw, 'base64_codec')
+        self.assertEqual('auto', invalid['encoding_choice'])
+        self.assertEqual('fallback', invalid['encoding_source'])
+        self.assertEqual('ISO-8859-1', invalid['encoding'])
+
+    def test_preview_keeps_configured_or_declared_charset(self):
+        self.env.config.set('trac', 'default_charset', 'cp1252')
+        raw = 'café'.encode('cp1252')
+        preview = self._preview(raw)
+        self.assertEqual('system', preview['encoding_source'])
+        self.assertIn('café', str(preview['rendered']))
+        declared = self._preview(b'\xa4',
+                                 mimetype='text/plain; charset="iso8859-15"; '
+                                          'x-test=abc')
+        self.assertEqual('declared', declared['encoding_source'])
+        self.assertIn('€', str(declared['rendered']))
+        forced = self._preview(raw, 'system',
+                               mimetype='text/plain; charset=iso8859-15')
+        self.assertEqual('Windows-1252', forced['encoding'])
+
+    def test_preview_without_encoding_for_binary_empty_or_large_files(self):
+        for raw, mimetype, size in ((b'binary\0', 'text/plain', None),
+                                    (b'image', 'image/png', None),
+                                    (b'', 'text/plain', None),
+                                    (b'large', 'text/plain',
+                                     Mimeview(self.env).max_preview_size)):
+            with self.subTest(raw=raw):
+                preview = self._preview(raw, 'cp932', mimetype, size)
+                self.assertNotIn('encoding', preview)
+
+
 def test_suite():
     suite = unittest.TestSuite()
     suite.addTest(doctest.DocTestSuite(api))

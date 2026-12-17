@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 #
 # Copyright (C) 2011-2026 Edgewall Software
+# Copyright (c) 2006-2026 update it, Inc.
 # All rights reserved.
 #
 # This software is licensed as described in the file COPYING, which
@@ -24,11 +25,11 @@ time during install.
 from html.parser import HTMLParser
 import io
 import os
-import pkg_resources
 import re
 from tokenize import generate_tokens, COMMENT, NAME, OP, STRING
 
 import jinja2
+import jinja2.ext
 from jinja2.ext import babel_extract as jinja2_extractor
 
 from distutils import log as distlog
@@ -38,8 +39,7 @@ from distutils.errors import DistutilsOptionError
 from setuptools.command.install_lib import install_lib as _install_lib
 
 
-_jinja2_ext_with = pkg_resources.parse_version(jinja2.__version__) < \
-                   pkg_resources.parse_version('3')
+_jinja2_ext_with = hasattr(jinja2.ext, 'with_')
 
 
 def simplify_message(message):
@@ -553,8 +553,7 @@ try:
 
 
     def get_command_overriders():
-        # 'bdist_wininst' runs a 'build', so make the latter
-        # run a 'compile_catalog' before 'build_py'
+        # Compile translations before build_py collects package data.
         class build(_build):
             sub_commands = [('compile_catalog', None)] + _build.sub_commands
 

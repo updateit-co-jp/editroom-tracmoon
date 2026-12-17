@@ -18,7 +18,9 @@
 #         Christopher Lenz <cmlenz@gmx.de>
 #         Christian Boos <cboos@edgewall.org>
 
+from difflib import diff_bytes, unified_diff as stdlib_unified_diff
 from functools import partial
+from io import BytesIO
 from itertools import groupby
 import os
 import posixpath
@@ -27,6 +29,7 @@ import re
 from trac.config import BoolOption, IntOption, Option
 from trac.core import *
 from trac.mimeview.api import Mimeview
+from trac.mimeview.encoding import ENCODINGS, encoding_choice
 from trac.perm import IPermissionRequestor
 from trac.resource import ResourceNotFound
 from trac.search import ISearchSource, search_to_sql, shorten_result
@@ -35,7 +38,7 @@ from trac.util import as_bool, content_disposition, embedded_numbers, pathjoin
 from trac.util.datefmt import from_utimestamp, pretty_timedelta
 from trac.util.html import tag
 from trac.util.presentation import to_json
-from trac.util.text import CRLF, exception_to_unicode, shorten_line, \
+from trac.util.text import exception_to_unicode, shorten_line, \
                            to_unicode, unicode_urlencode
 from trac.util.translation import _, ngettext, tag_
 from trac.versioncontrol.api import Changeset, NoSuchChangeset, Node, \
@@ -43,7 +46,8 @@ from trac.versioncontrol.api import Changeset, NoSuchChangeset, Node, \
 from trac.versioncontrol.diff import diff_blocks, get_diff_options, \
                                      unified_diff
 from trac.versioncontrol.web_ui.browser import BrowserModule
-from trac.versioncontrol.web_ui.util import content_closing, render_zip
+from trac.versioncontrol.web_ui.util import (
+    content_closing, decode_properties_escapes, is_properties_file, render_zip)
 from trac.web import IRequestHandler, RequestDone
 from trac.web.chrome import (Chrome, INavigationContributor, add_ctxtnav,
                              add_link, add_script, add_stylesheet,
@@ -264,6 +268,13 @@ class ChangesetModule(Component):
 
         style, options, diff_data = get_diff_options(req)
         diff_opts = diff_data['options']
+        choice = encoding_choice(req.args.get('encoding'))
+        charset_arg = choice if choice != 'auto' else None
+        properties_unicode = ('converted' if
+                              req.args.get('properties_unicode') == 'converted'
+                              else None)
+        view_args = {'encoding': charset_arg,
+                     'properties_unicode': properties_unicode}
 
         # -- setup the `chgset` and `restricted` flags, see docstring above.
         chgset = not old and old_path is None
@@ -279,15 +290,18 @@ class ChangesetModule(Component):
             if chgset:
                 if restricted:
                     req.redirect(req.href.changeset(new, reponame, new_path,
-                                                    contextall=contextall))
+                                                    contextall=contextall,
+                                                    **view_args))
                 else:
                     req.redirect(req.href.changeset(new, reponame,
-                                                    contextall=contextall))
+                                                    contextall=contextall,
+                                                    **view_args))
             else:
                 req.redirect(req.href.changeset(new, reponame,
                                                 new_path, old=old,
                                                 old_path=full_old_path,
-                                                contextall=contextall))
+                                                contextall=contextall,
+                                                **view_args))
 
         # -- preparing the data
         if chgset:
@@ -309,6 +323,8 @@ class ChangesetModule(Component):
                     'new_path': new_path, 'new_rev': new}
         data.update({'repos': repos, 'reponame': repos.reponame or None,
                      'diff': diff_data,
+                     'encoding_choice': choice,
+                     'properties_unicode': properties_unicode,
                      'wiki_format_messages': self.wiki_format_messages})
 
         if chgset:
@@ -320,7 +336,7 @@ class ChangesetModule(Component):
                 style, ''.join(options), repos.name,
                 diff_opts['contextlines'], diff_opts['contextall'],
                 repos.rev_older_than(new, repos.youngest_rev),
-                chgset.message, req.is_xhr,
+                chgset.message, req.is_xhr, choice, properties_unicode or '',
                 pretty_timedelta(chgset.date, None, 3600)])
 
         format = req.args.get('format')
@@ -369,7 +385,8 @@ class ChangesetModule(Component):
                 prevnext_nav(req, _('Previous Changeset'), _('Next Changeset'))
         else:
             rev_href = req.href.changeset(old, full_old_path,
-                                          old=new, old_path=full_new_path)
+                                          old=new, old_path=full_new_path,
+                                          **view_args)
             add_ctxtnav(req, _('Reverse Diff'), href=rev_href)
 
         return 'changeset.html', data
@@ -481,10 +498,21 @@ class ChangesetModule(Component):
         if 'BROWSER_VIEW' not in req.perm:
             return
 
+        properties_unicode = data['properties_unicode']
+        options = data['diff']['options']
+        choice = data['encoding_choice']
+        charset_arg = choice if choice != 'auto' else None
+        view_args = {'encoding': charset_arg,
+                     'properties_unicode': properties_unicode}
+        mimeview = Mimeview(self.env)
+
         def node_info(node, annotated):
             href = req.href.browser(
                 reponame, node.created_path, rev=node.created_rev,
-                annotate='blame' if annotated else None)
+                annotate='blame' if annotated else None,
+                properties_unicode=properties_unicode if
+                    is_properties_file(node.path) else None,
+                encoding=charset_arg)
             title = _("Show revision %(rev)s of this file in browser",
                       rev=display_rev(node.rev))
             return {'path': node.path, 'rev': node.rev,
@@ -494,8 +522,6 @@ class ChangesetModule(Component):
         #           as long as node.rev==node.created_rev
         #           ... and data['old_rev'] may have nothing to do
         #           with _that_ node specific history...
-
-        options = data['diff']['options']
 
         def _prop_changes(old_node, new_node):
             old_props = old_node.get_properties()
@@ -533,44 +559,45 @@ class ChangesetModule(Component):
             new_size = new_node.get_content_length()
             return old_size + new_size
 
-        def _content_changes(old_node, new_node):
+        def _content_changes(old_node, new_node, old_properties, new_properties):
             """Returns the list of differences.
 
-            The list is empty when no differences between comparable files
-            are detected, but the return value is None for non-comparable
-            files.
+            Return diff blocks and the encoding of each side, or a pair
+            of None values for non-comparable files.
             """
-            mview = Mimeview(self.env)
-            if mview.is_binary(old_node.content_type, old_node.path):
-                return None
-            if mview.is_binary(new_node.content_type, new_node.path):
-                return None
-            old_content = _read_content(old_node)
-            if mview.is_binary(content=old_content):
-                return None
-            new_content = _read_content(new_node)
-            if mview.is_binary(content=new_content):
-                return None
+            if (mimeview.is_binary(old_node.content_type, old_node.path) or
+                    mimeview.is_binary(new_node.content_type, new_node.path)):
+                return None, None
+            old = mimeview.decode_preview(_read_content(old_node),
+                                          old_node.content_type, choice,
+                                          old_node.path)
+            if old is None:
+                return None, None
+            new = mimeview.decode_preview(_read_content(new_node),
+                                          new_node.content_type, choice,
+                                          new_node.path)
+            if new is None:
+                return None, None
+            encodings = ((old.label, old.source), (new.label, new.source))
+            old_text, new_text = old.text, new.text
+            if properties_unicode:
+                if old_properties:
+                    old_text = decode_properties_escapes(old_text)
+                if new_properties:
+                    new_text = decode_properties_escapes(new_text)
+            if old_text == new_text:
+                return [], encodings
 
-            old_content = mview.to_unicode(old_content, old_node.content_type)
-            new_content = mview.to_unicode(new_content, new_node.content_type)
-
-            if old_content != new_content:
-                context = options.get('contextlines', 3)
-                if context < 0 or options.get('contextall'):
-                    context = None
-                tabwidth = self.config.getint('mimeviewer', 'tab_width', 8)
-                ignore_blank_lines = options.get('ignoreblanklines')
-                ignore_case = options.get('ignorecase')
-                ignore_space = options.get('ignorewhitespace')
-                return diff_blocks(old_content.splitlines(),
-                                   new_content.splitlines(),
-                                   context, tabwidth,
-                                   ignore_blank_lines=ignore_blank_lines,
-                                   ignore_case=ignore_case,
-                                   ignore_space_changes=ignore_space)
-            else:
-                return []
+            context = options.get('contextlines', 3)
+            if context < 0 or options.get('contextall'):
+                context = None
+            tabwidth = self.config.getint('mimeviewer', 'tab_width', 8)
+            return diff_blocks(
+                old_text.splitlines(), new_text.splitlines(), context,
+                tabwidth, ignore_blank_lines=options.get('ignoreblanklines'),
+                ignore_case=options.get('ignorecase'),
+                ignore_space_changes=options.get('ignorewhitespace')
+            ), encodings
 
         diff_changes = list(get_changes())
         # XHR is used for blame support: display the changeset view without
@@ -595,13 +622,14 @@ class ChangesetModule(Component):
                           diff_bytes <= self.max_diff_bytes or
                           diff_files == 1)
 
-        has_diffs = False
+        has_diffs = has_text_diffs = has_properties_diffs = False
         filestats = self._prepare_filestats()
         changes = []
         files = []
         for old_node, new_node, kind, change in diff_changes:
             props = []
             diffs = []
+            encodings = None
             show_old = old_node and old_node.is_viewable(req.perm)
             show_new = new_node and new_node.is_viewable(req.perm)
             show_entry = change != Changeset.EDIT
@@ -613,7 +641,13 @@ class ChangesetModule(Component):
                 if props:
                     show_entry = True
                 if kind == Node.FILE and show_diff:
-                    diffs = _content_changes(old_node, new_node)
+                    old_properties = is_properties_file(old_node.path)
+                    new_properties = is_properties_file(new_node.path)
+                    diffs, encodings = _content_changes(
+                        old_node, new_node, old_properties, new_properties)
+                    if encodings:
+                        has_text_diffs = True
+                        has_properties_diffs |= old_properties or new_properties
                     if diffs != []:
                         if diffs:
                             has_diffs = True
@@ -624,14 +658,15 @@ class ChangesetModule(Component):
                         'old': old_node and node_info(old_node, annotated),
                         'new': new_node and node_info(new_node, annotated),
                         'props': props,
-                        'diffs': diffs}
+                        'diffs': diffs,
+                        'encodings': encodings}
                 files.append(new_node.path if new_node else
                              old_node.path if old_node else '')
                 filestats[change] += 1
                 if change in Changeset.DIFF_CHANGES:
                     if chgset:
                         href = req.href.changeset(new_node.rev, reponame,
-                                                  new_node.path)
+                                                  new_node.path, **view_args)
                         title = _('Show the changeset %(id)s restricted to '
                                   '%(path)s', id=display_rev(new_node.rev),
                                   path=new_node.path)
@@ -641,7 +676,8 @@ class ChangesetModule(Component):
                             new_node.created_path,
                             old=old_node.created_rev,
                             old_path=pathjoin(repos.reponame,
-                                              old_node.created_path))
+                                              old_node.created_path),
+                            **view_args)
                         title = _('Show the %(range)s differences restricted '
                                   'to %(path)s', range='[%s:%s]' % (
                                       display_rev(old_node.rev),
@@ -657,6 +693,8 @@ class ChangesetModule(Component):
 
         data.update({
             'has_diffs': has_diffs,
+            'encoding_options': ENCODINGS if has_text_diffs else None,
+            'has_properties_diffs': has_properties_diffs,
             'show_diffs': show_diffs,
             'diff_files': diff_files,
             'diff_bytes': diff_bytes,
@@ -681,8 +719,7 @@ class ChangesetModule(Component):
     def _render_diff(self, req, filename, repos, data):
         """Raw Unified Diff version"""
 
-        output = (line.encode('utf-8') if isinstance(line, str) else line
-                  for line in self._iter_diff_lines(req, repos, data))
+        output = self._iter_diff_lines(req, repos, data)
         if Chrome(self.env).use_chunked_encoding:
             length = None
         else:
@@ -690,7 +727,7 @@ class ChangesetModule(Component):
             length = len(output)
 
         req.send_response(200)
-        req.send_header('Content-Type', 'text/x-patch;charset=utf-8')
+        req.send_header('Content-Type', 'text/x-patch')
         req.send_header('Content-Disposition',
                         content_disposition('attachment', filename + '.diff'))
         if length is not None:
@@ -702,6 +739,9 @@ class ChangesetModule(Component):
     def _iter_diff_lines(self, req, repos, data):
         mimeview = Mimeview(self.env)
 
+        def label(node):
+            return ('%s\t(revision %s)' % (node.path, node.rev)).encode('utf-8')
+
         for old_node, new_node, kind, change in repos.get_changes(
                 new_path=data['new_path'], new_rev=data['new_rev'],
                 old_path=data['old_path'], old_rev=data['old_rev']):
@@ -711,8 +751,8 @@ class ChangesetModule(Component):
             if kind == Node.DIRECTORY:
                 continue
 
-            new_content = old_content = ''
-            new_node_info = old_node_info = ('', '')
+            new_content = old_content = b''
+            new_label = old_label = b'/dev/null'
 
             if old_node:
                 if not old_node.is_viewable(req.perm):
@@ -722,9 +762,7 @@ class ChangesetModule(Component):
                 old_content = _read_content(old_node)
                 if mimeview.is_binary(content=old_content):
                     continue
-                old_node_info = (old_node.path, old_node.rev)
-                old_content = mimeview.to_unicode(old_content,
-                                                  old_node.content_type)
+                old_label = label(old_node)
             if new_node:
                 if not new_node.is_viewable(req.perm):
                     continue
@@ -733,36 +771,28 @@ class ChangesetModule(Component):
                 new_content = _read_content(new_node)
                 if mimeview.is_binary(content=new_content):
                     continue
-                new_node_info = (new_node.path, new_node.rev)
-                new_path = new_node.path
-                new_content = mimeview.to_unicode(new_content,
-                                                  new_node.content_type)
-            else:
-                old_node_path = repos.normalize_path(old_node.path)
-                diff_old_path = repos.normalize_path(data['old_path'])
-                new_path = pathjoin(data['new_path'],
-                                    old_node_path[len(diff_old_path) + 1:])
+                new_label = label(new_node)
 
             if old_content != new_content:
                 options = data['diff']['options']
                 context = options.get('contextlines', 3)
                 if context < 0 or options.get('contextall'):
-                    context = 3  # FIXME: unified_diff bugs with context=None
-                ignore_blank_lines = options.get('ignoreblanklines')
-                ignore_case = options.get('ignorecase')
-                ignore_space = options.get('ignorewhitespace')
-                if not old_node_info[0]:
-                    old_node_info = new_node_info  # support for 'A'dd changes
-                yield 'Index: ' + new_path + CRLF
-                yield '=' * 67 + CRLF
-                yield '--- %s\t(revision %s)' % old_node_info + CRLF
-                yield '+++ %s\t(revision %s)' % new_node_info + CRLF
-                for line in unified_diff(old_content.splitlines(),
-                                         new_content.splitlines(), context,
-                                         ignore_blank_lines=ignore_blank_lines,
-                                         ignore_case=ignore_case,
-                                         ignore_space_changes=ignore_space):
-                    yield line + CRLF
+                    context = 3  # Preserve the download's default context.
+                yield ('Index: ' + (new_node or old_node).path
+                       + '\n').encode('utf-8')
+                yield b'=' * 67 + b'\n'
+                # Ignore options and charset conversion are display-only.
+                # Keep original byte lines (including CRLF and final LF) so
+                # the downloadable patch applies to the repository content.
+                for line in diff_bytes(stdlib_unified_diff,
+                                       BytesIO(old_content).readlines(),
+                                       BytesIO(new_content).readlines(),
+                                       old_label, new_label, n=context):
+                    if line.endswith(b'\n'):
+                        yield line
+                    else:
+                        yield line + b'\n'
+                        yield b'\\ No newline at end of file\n'
 
     def _zip_iter_nodes(self, req, repos, data, root_node):
         """Node iterator yielding all the added and/or modified files."""
@@ -1150,6 +1180,8 @@ class ChangesetModule(Component):
                 cset = repos.resource.child(self.realm, rev)
                 if 'CHANGESET_VIEW' in req.perm(cset):
                     uids_seen.add(uid)
+                    if repos.reponame:
+                        drev = '%s/%s' % (drev, repos.reponame)
                     yield (req.href.changeset(rev, repos.reponame or None),
                            '[%s]: %s' % (drev, shorten_line(log)),
                            from_utimestamp(ts), author,

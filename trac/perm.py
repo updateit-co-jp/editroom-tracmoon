@@ -221,7 +221,7 @@ class DefaultPermissionStore(Component):
         The permissions are returned as a list of (subject, action)
         formatted tuples.
         """
-        return self._all_permissions
+        return self._all_permissions[0]
 
     def grant_permission(self, username, action):
         """Grants a user the permission to perform the specified action."""
@@ -229,7 +229,6 @@ class DefaultPermissionStore(Component):
                                 (username, action))
         self.log.info("Granted permission for %s to %s", action, username)
 
-        # Invalidate cached property
         del self._all_permissions
 
     def revoke_permission(self, username, action):
@@ -239,14 +238,18 @@ class DefaultPermissionStore(Component):
                 (username, action))
         self.log.info("Revoked permission for %s to %s", action, username)
 
-        # Invalidate cached property
         del self._all_permissions
 
     @cached
     def _all_permissions(self):
-        return sorted(self.env.db_query("""
-                          SELECT username, action FROM permission
-                          """))
+        # Keep the cache generation key used before permission indexing.
+        rows = sorted(self.env.db_query("""
+                      SELECT username, action FROM permission
+                      """))
+        by_subject = {}
+        for subject, action in rows:
+            by_subject.setdefault(subject, []).append(action)
+        return rows, by_subject
 
     def _get_actions_and_groups(self, subjects):
         """Get actions and groups for `subjects`, an iterable of username
@@ -254,19 +257,18 @@ class DefaultPermissionStore(Component):
         """
         actions = set()
         groups = set()
-        perms = self._all_permissions
-        while True:
-            num_users = len(subjects)
-            num_actions = len(actions)
-            for user, action in perms:
-                if user in subjects:
-                    if action.isupper():
-                        actions.add(action)
-                    if not action.isupper():  # permission group
+        permissions = self._all_permissions[1]
+        pending = list(subjects)
+        while pending:
+            subject = pending.pop()
+            for action in permissions.get(subject, ()):
+                if action.isupper():
+                    actions.add(action)
+                else:
+                    groups.add(action)
+                    if action not in subjects:
                         subjects.add(action)
-                        groups.add(action)
-            if num_users == len(subjects) and num_actions == len(actions):
-                break
+                        pending.append(action)
         return actions, groups
 
 

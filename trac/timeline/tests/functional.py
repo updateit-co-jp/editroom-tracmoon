@@ -17,7 +17,7 @@ import unittest
 
 from trac.tests.contentgen import random_page, random_sentence, \
                                   random_unique_camel
-from trac.tests.functional import FunctionalTestCaseSetup, tc
+from trac.tests.functional import FunctionalTestCaseSetup, b, tc
 from trac.util.datefmt import http_date
 from trac.wiki import WikiPage
 
@@ -100,6 +100,66 @@ class TestRssFormat(FunctionalTestCaseSetup):
                                  .format(pattern, url))
 
 
+class TestTimelineRepositoryFilters(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Repository selection and folding work without jQuery or SVN."""
+        self._tester.go_to_timeline()
+        script = self._tester.url + '/chrome/common/js/timeline_multirepos.js'
+        states = b.driver.execute_async_script("""
+            const [src, done] = arguments;
+            const frame = document.createElement('iframe');
+            document.body.append(frame);
+            const doc = frame.contentDocument;
+            const win = frame.contentWindow;
+            win._ = window._;
+            doc.body.innerHTML = `
+                <div class="timeline"><form id="prefs"><fieldset>
+                  <label><input type="checkbox" name="changeset">All</label>
+                  <label><input type="checkbox" name="repo-" checked>A</label>
+                  <label><input type="checkbox" name="repo-B">B</label>
+                </fieldset></form></div>`;
+            const script = doc.createElement('script');
+            script.src = src;
+            script.onerror = () => { frame.remove(); done('load failed'); };
+            script.onload = () => {
+                const [all, a, b] = doc.querySelectorAll('input');
+                const toggle = doc.querySelector('.expander');
+                const states = [];
+                function record() {
+                    states.push([all.checked, all.indeterminate,
+                                 a.checked, b.checked,
+                                 !!a.parentNode.getClientRects().length]);
+                }
+                try {
+                    if (win.jQuery || !toggle)
+                        return done('expected native repository filter');
+                    record();
+                    toggle.click();
+                    record();
+                    b.click();
+                    record();
+                    all.click();
+                    record();
+                    all.click();
+                    record();
+                    all.dispatchEvent(new win.KeyboardEvent('keydown',
+                        {key: 'ArrowLeft'}));
+                    record();
+                    done(states);
+                } finally {
+                    frame.remove();
+                }
+            };
+            doc.head.append(script);
+        """, script)
+        self.assertEqual([[False, True, True, False, False],
+                          [False, True, True, False, True],
+                          [True, False, True, True, True],
+                          [False, False, False, False, True],
+                          [True, False, True, True, True],
+                          [True, False, True, True, False]], states)
+
+
 def functionalSuite(suite=None):
     if not suite:
         import trac.tests.functional
@@ -107,6 +167,7 @@ def functionalSuite(suite=None):
     suite.addTest(RegressionTestRev5883())
     suite.addTest(RegressionTestTicket12946())
     suite.addTest(TestRssFormat())
+    suite.addTest(TestTimelineRepositoryFilters())
     return suite
 
 

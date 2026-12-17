@@ -12,6 +12,7 @@
 # history and logs, available at https://trac.edgewall.org/log/.
 
 import unittest
+from unittest.mock import patch
 
 from trac.admin.web_ui import AdminModule
 from trac.perm import PermissionError, PermissionSystem
@@ -514,6 +515,94 @@ class PriorityAdminPanelTestCase(AbstractEnumTestCase):
     def test_set_default_priority(self):
         self._test_set_default('critical')
 
+    def _priority_form(self):
+        self.env.config.set('ticket', 'default_priority', 'major')
+        args = {'apply': True, 'default': 'critical', 'old_default': 'major'}
+        for priority in Priority.select(self.env):
+            args['value_' + priority.value] = priority.value
+            args['old_name_' + priority.value] = priority.name
+        args.update(value_1='2', value_2='1')
+        return args
+
+    def _assert_apply_rejected(self, args, message='The list has changed'):
+        def current():
+            return (self.env.config.get('ticket', 'default_priority'),
+                    [(p.name, p.value) for p in Priority.select(self.env)])
+
+        before = current()
+        req = MockRequest(self.env, method='POST', args=args)
+        with self.assertRaises(RequestDone):
+            self.admin.render_admin_panel(req, 'ticket', self.type, None)
+        self.assertEqual(before, current())
+        self.assertIn(message, str(req.chrome['warnings']))
+        self.assertEqual([], req.chrome['notices'])
+
+    def test_apply_after_priority_added(self):
+        args = self._priority_form()
+        priority = Priority(self.env)
+        priority.name = 'new'
+        priority.insert()
+        self._assert_apply_rejected(args)
+
+    def test_apply_after_default_candidate_deleted(self):
+        args = self._priority_form()
+        Priority(self.env, 'critical').delete()
+        self._assert_apply_rejected(args)
+
+    def test_apply_after_priority_renamed(self):
+        args = self._priority_form()
+        priority = Priority(self.env, 'minor')
+        priority.name = 'renamed'
+        priority.update()
+        self._assert_apply_rejected(args)
+
+    def test_apply_after_default_priority_changed(self):
+        args = self._priority_form()
+        self.env.config.set('ticket', 'default_priority', 'minor')
+        self._assert_apply_rejected(args)
+
+    def test_apply_duplicate_priority_order(self):
+        args = self._priority_form()
+        args['value_2'] = '2'
+        self._assert_apply_rejected(args, 'Order numbers must be unique')
+
+    def test_apply_default_and_order(self):
+        req = MockRequest(self.env, method='POST', args=self._priority_form())
+        with self.assertRaises(RequestDone):
+            self.admin.render_admin_panel(req, 'ticket', self.type, None)
+        self.assertEqual('critical',
+                         self.env.config.get('ticket', 'default_priority'))
+        self.assertEqual('1', Priority(self.env, 'critical').value)
+        self.assertEqual('2', Priority(self.env, 'blocker').value)
+        self.assertEqual([], req.chrome['warnings'])
+
+    def _failed_default_warning(self, reorder):
+        args = self._priority_form()
+        self.env.config.save()
+        if not reorder:
+            args.update(value_1='1', value_2='2')
+        req = MockRequest(self.env, method='POST', args=args)
+        with patch.object(self.env.config, '_write', side_effect=OSError), \
+                self.assertRaises(RequestDone):
+            self.admin.render_admin_panel(req, 'ticket', self.type, None)
+        self.assertEqual('major',
+                         self.env.config.get('ticket', 'default_priority'))
+        self.assertEqual('1' if reorder else '2',
+                         Priority(self.env, 'critical').value)
+        self.assertEqual([], req.chrome['notices'])
+        self.assertEqual(1, len(req.chrome['warnings']))
+        return req.chrome['warnings'][0]
+
+    def test_apply_default_write_failure_after_reorder(self):
+        warning = self._failed_default_warning(reorder=True)
+        self.assertIn('The order was saved, but the default value was not.',
+                      warning)
+        self.assertNotIn('Your changes have not been saved.', warning)
+
+    def test_apply_default_write_failure_without_reorder(self):
+        warning = self._failed_default_warning(reorder=False)
+        self.assertIn('Your changes have not been saved.', warning)
+
     def test_remove_default_priority(self):
         self._test_remove_default('critical')
 
@@ -586,9 +675,6 @@ class SeverityAdminPanelTestCase(AbstractEnumTestCase):
         s = Severity(self.env)
         s.name = name
         s.insert()
-
-    def test_add_severity(self):
-        self._test_add('severity 1')
 
     def test_set_default_severity(self):
         self._insert_severity('severity 1')

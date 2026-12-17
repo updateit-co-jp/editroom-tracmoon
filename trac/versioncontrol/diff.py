@@ -271,10 +271,13 @@ def unified_diff(fromlines, tolines, context=None, ignore_blank_lines=0,
     for group in get_filtered_hunks(fromlines, tolines, context,
                                     ignore_blank_lines, ignore_case,
                                     ignore_space_changes):
+        if not any(opcode[0] != 'equal' for opcode in group):
+            continue
         i1, i2, j1, j2 = group[0][1], group[-1][2], group[0][3], group[-1][4]
-        if i1 == 0 and i2 == 0:
-            i1, i2 = -1, -1 # support for 'A'dd changes
-        yield '@@ -%d,%d +%d,%d @@' % (i1 + 1, i2 - i1, j1 + 1, j2 - j1)
+        # A zero-length range points after the preceding line, rather than
+        # at the first line in the range (which doesn't exist).
+        yield '@@ -%d,%d +%d,%d @@' % (i1 + (i1 < i2), i2 - i1,
+                                      j1 + (j1 < j2), j2 - j1)
         for tag, i1, i2, j1, j2 in group:
             if tag == 'equal':
                 for line in fromlines[i1:i2]:

@@ -89,6 +89,16 @@
         #   include 'path_links.html'
       </h1>
 
+      #     set choice = file.preview.get('encoding_choice') if file else none
+      #     set view_encoding = choice if choice != 'auto' else none
+      #     set view_options
+      #       if view_encoding:
+      <input type="hidden" name="encoding" value="${view_encoding}"/>
+      #       endif
+      #       if properties_unicode:
+      <input type="hidden" name="properties_unicode" value="${properties_unicode}"/>
+      #       endif
+      #     endset
       <div id="diffrev">
         <form action="${href.changeset()}" method="get">
           <div>
@@ -99,6 +109,7 @@
               <input type="hidden" name="old_path" value="${full_path}"/>
               <input type="hidden" name="new" value="${stickyrev}"/>
               <input type="hidden" name="new_path" value="${full_path}"/>
+              ${view_options}
             </label>
             #   endwith
           </div>
@@ -114,6 +125,7 @@
               ${_("View revision:")}</label>
             <input type="text" id="rev" name="rev" value="${stickyrev}"
                    size="6" />
+            ${view_options}
           </div>
         </form>
       </div>
@@ -188,7 +200,9 @@
           <th>
             # with cset, rcset, drev, author, age = (
             href.changeset(created_rev, reponame),
-            href.changeset(created_rev, reponame, created_path),
+            href.changeset(created_rev, reponame, created_path,
+                           encoding=view_encoding,
+                           properties_unicode=properties_unicode),
             display_rev(created_rev),
             authorinfo(file.changeset.author),
             pretty_dateinfo(file.changeset.date))
@@ -267,7 +281,7 @@
           </td>
         </tr>
         #     endif
-        #     if file:
+        #     if file and file.size is not none:
         <tr>
           <td colspan="2">
             <strong>${_("File size:")}</strong>

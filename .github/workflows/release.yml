@@ -1,0 +1,190 @@
+---
+
+name: release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-dev-[0-9]+'
+
+concurrency:
+  group: ${{ github.workflow }}--${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+
+  release:
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && github.repository == 'updateit-co-jp/udi-custom-trac' }}
+    runs-on: ubuntu-24.04
+
+    timeout-minutes: 15
+
+    permissions:
+      contents: write
+
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+
+    steps:
+
+    - name: Checkout
+      uses: actions/checkout@v6
+
+    - name: Set up Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.14'
+
+    - name: Set up uv
+      uses: astral-sh/setup-uv@v10.4.0
+
+    - name: Build and check the release wheel
+      id: build
+      shell: bash
+      run: |
+        number='(0|[1-9][0-9]*)'
+        if [[ ! "$GITHUB_REF_NAME" =~ ^v$number\.$number\.$number(-dev-[1-9][0-9]{7})?$ ]]; then
+          echo "::error::Expected a release tag in vX.Y.Z or vX.Y.Z-dev-YYYYMMDD format"
+          exit 1
+        fi
+
+        version=${GITHUB_REF_NAME#v}
+        version=${version/-dev-/.dev}
+        python - "$version" <<'PY'
+        from configparser import ConfigParser
+        from pathlib import Path
+        import sys
+
+        path = Path("setup.cfg")
+        setup = ConfigParser(interpolation=None)
+        setup.read(path, encoding="utf-8")
+        setup["metadata"]["version"] = sys.argv[1]
+        setup.remove_option("egg_info", "tag_build")
+        with path.open("w", encoding="utf-8") as f:
+            setup.write(f)
+        PY
+        python -m pip install -r requirements-build.txt
+        make wheel
+        wheel="$PWD/dist/trac-$version-py3-none-any.whl"
+        python -m venv "$RUNNER_TEMP/trac-wheel-check"
+        bin="$RUNNER_TEMP/trac-wheel-check/bin"
+        cd "$RUNNER_TEMP"
+        "$bin/python" -m pip install "$wheel"
+        "$bin/python" - "$version" <<'PY'
+        from importlib.metadata import distribution
+        import sys
+
+        trac = distribution("Trac")
+        if trac.version != sys.argv[1]:
+            raise SystemExit("Wheel metadata version does not match the release tag")
+        expected = (
+            "trac/locale/ja/LC_MESSAGES/messages.mo",
+            "trac/locale/ja/LC_MESSAGES/tracini.mo",
+            "trac/htdocs/js/messages/ja.js",
+        )
+        for path in expected:
+            if not trac.locate_file(path).is_file():
+                raise SystemExit("Wheel is missing " + path)
+        PY
+        "$bin/trac-admin" "$RUNNER_TEMP/trac-smoke-env" initenv "Wheel smoke test" sqlite:db/trac.db
+        "$bin/tracd" --version
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+
+    - name: Build and check the offline bundle
+      id: bundle
+      shell: bash
+      env:
+        WHEEL_VERSION: ${{ steps.build.outputs.version }}
+      run: |
+        contrib/make-offline-bundle.sh "$WHEEL_VERSION"
+        name="trac-bundle-$WHEEL_VERSION"
+        bundle="temp/bundle/$name-linux-cp314.zip"
+
+        unzip -q "$bundle" -d "$RUNNER_TEMP/bundle-check"
+        wheels="$RUNNER_TEMP/bundle-check/$name/wheels"
+        (cd "$RUNNER_TEMP/bundle-check/$name" && sha256sum --check --quiet SHA256SUMS)
+
+        # Check the entire dependency graph at the advertised glibc floors.
+        # The aarch64 wheels are resolved here but cannot run on this runner.
+        packages=("trac[babel,pygments,markdown,rest,textile,mysql,psycopg2-binary]==$WHEEL_VERSION"
+                  passlib 'bcrypt<4.1.0')
+        uv venv --offline --no-python-downloads --python 3.14 "$RUNNER_TEMP/trac-bundle-venv"
+        cd "$RUNNER_TEMP"
+        install_args=(--offline --no-cache --no-index --find-links "$wheels"
+                      --python "$RUNNER_TEMP/trac-bundle-venv")
+        for platform in x86_64-manylinux_2_17 aarch64-manylinux_2_28; do
+          uv pip install "${install_args[@]}" --python-platform "$platform" --dry-run "${packages[@]}"
+        done
+
+        # Install and run the wheel on the runner without an index or a cache.
+        uv pip install "${install_args[@]}" "${packages[@]}"
+        bin="$RUNNER_TEMP/trac-bundle-venv/bin"
+        "$bin/python" -c "import babel, pygments, markdown_it, docutils, textile, pymysql, psycopg2"
+        "$bin/python" - "$RUNNER_TEMP/bundle-check/htpasswd" <<'PY'
+        from pathlib import Path
+        import sys
+
+        from trac.web.auth import BasicAuthentication
+
+        # bcrypt htpasswd fixture; the matching test password is "bcrypt".
+        htpasswd = Path(sys.argv[1])
+        htpasswd.write_text(
+            "admin:$2b$05$b6vmJqKFbMa9k0EYTbPn4OmniMo2cHULRX3C4FxbI2iijv1.qBt.e\n",
+            encoding="utf-8",
+        )
+        auth = BasicAuthentication(str(htpasswd), "Bundle smoke test")
+        if not auth.test("admin", "bcrypt") or auth.test("admin", "wrong"):
+            raise SystemExit("Bundled bcrypt authentication failed")
+        PY
+        "$bin/trac-admin" "$RUNNER_TEMP/trac-bundle-env" initenv "Bundle smoke test" sqlite:db/trac.db
+        "$bin/tracd" --version
+        echo "bundle=$GITHUB_WORKSPACE/$bundle" >> "$GITHUB_OUTPUT"
+
+    - name: Attach the wheel and the offline bundle to a draft GitHub release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        WHEEL_VERSION: ${{ steps.build.outputs.version }}
+        BUNDLE: ${{ steps.bundle.outputs.bundle }}
+      run: |
+        tag="$GITHUB_REF_NAME"
+        assets=("dist/trac-$WHEEL_VERSION-py3-none-any.whl" "$BUNDLE")
+        release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+          jq -c --arg tag "$tag" '.[] | select(.tag_name == $tag)')
+        if [[ -n "$release" && $(jq -r '.draft' <<< "$release") == false ]]; then
+          echo "Release $tag is already published"
+          exit 0
+        fi
+
+        refs=$(git ls-remote origin refs/heads/main "$GITHUB_REF" "$GITHUB_REF^{}")
+        main=$(awk '$2 == "refs/heads/main" {print $1}' <<< "$refs")
+        tagged=$(awk -v ref="$GITHUB_REF" '
+          $2 == ref {tag = $1}
+          $2 == ref "^{}" {commit = $1}
+          END {print (commit ? commit : tag)}
+        ' <<< "$refs")
+        built=$(git rev-parse HEAD)
+        if [[ "$built" != "$main" || "$built" != "$tagged" ]]; then
+          echo "::error::The release tag must still point to the current main commit"
+          exit 1
+        fi
+
+        if [[ -z "$release" ]]; then
+          release_flags=(--draft --verify-tag --title "$tag")
+          if [[ "$tag" == *-dev-* ]]; then
+            release_flags+=(--prerelease)
+          fi
+          gh release create "$tag" "${assets[@]}" "${release_flags[@]}"
+        else
+          for asset in "${assets[@]}"; do
+            state=$(jq -r --arg asset "${asset##*/}" '
+              .assets[] | select(.name == $asset) | .state
+            ' <<< "$release")
+            case "$state" in
+              uploaded) echo "Draft $tag already contains ${asset##*/}" ;;
+              "") gh release upload "$tag" "$asset" ;;
+              *) gh release upload "$tag" "$asset" --clobber ;;
+            esac
+          done
+        fi

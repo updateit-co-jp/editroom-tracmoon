@@ -25,3 +25,13 @@ trac/htdocs/js/messages/*.js
 .settings
 .DS_Store
 Thumbs.db
+
+# uv
+.venv
+
+# Serena (local MCP project cache)
+/.serena/
+
+# Local work files
+/one-shot-scripts/
+/temp/

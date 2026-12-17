@@ -12,11 +12,14 @@
 # history and logs, available at https://trac.edgewall.org/log/.
 
 import unittest
+from unittest.mock import patch
 
 from trac.core import ComponentManager
 from trac.perm import PermissionSystem
 from trac.resource import Resource, ResourceNotFound, render_resource_link
 from trac.test import EnvironmentStub, MockRequest, makeSuite
+from trac.ticket import roadmap
+from trac.ticket.model import Ticket
 from trac.ticket.roadmap import (
     DefaultTicketGroupStatsProvider, Milestone, MilestoneModule,
     RoadmapModule, TicketGroupStats, get_tickets_for_all_milestones,
@@ -174,6 +177,51 @@ est laborum."""
         self.assertRaises(HTTPBadRequest,
                           MilestoneModule(self.env).process_request, req)
 
+    def test_missing_retarget_destination_preserves_source(self):
+        name, target = self.terms[:2]
+        source = Milestone(self.env, name)
+        tickets = [insert_ticket(self.env, status=status, milestone=name)
+                   for status in ('new', 'closed')]
+        # Another editor removes the destination before the form is sent.
+        Milestone(self.env, target).delete()
+        req = MockRequest(self.env, method='POST', args={
+            'action': 'edit', 'id': name, 'name': 'Renamed',
+            'description': 'Revised', 'completed': 'on',
+            'completeddate': '2001-01-01T00:00:00Z',
+            'retarget': 'on', 'target': target})
+        self.assertRaises(ResourceNotFound, self.mmodule.process_request, req)
+        self.assertRaises(ResourceNotFound, Milestone, self.env, 'Renamed')
+        current = Milestone(self.env, name)
+        self.assertFalse(current.is_completed)
+        self.assertEqual(source.description, current.description)
+        self.assertEqual(source.due, current.due)
+        for ticket in tickets:
+            self.assertEqual(name, Ticket(self.env, ticket.id)['milestone'])
+            self.assertEqual([], list(ticket.get_changelog()))
+
+    def test_closing_without_retarget_ignores_stale_destination(self):
+        name, target = self.terms[:2]
+        ticket = insert_ticket(self.env, status='new', milestone=name)
+        Milestone(self.env, target).delete()
+        req = MockRequest(self.env, method='POST', args={
+            'action': 'edit', 'id': name, 'name': name,
+            'completed': 'on', 'completeddate': '2001-01-01T00:00:00Z',
+            'target': target})
+        self.assertRaises(RequestDone, self.mmodule.process_request, req)
+        self.assertTrue(Milestone(self.env, name).is_completed)
+        self.assertEqual(name, Ticket(self.env, ticket.id)['milestone'])
+
+    def test_grouping_uses_available_ticket_fields(self):
+        name = self.terms[0]
+        for requested, expected in [('cc', self.mmodule.default_group_by),
+                                    ('owner', 'owner')]:
+            with self.subTest(requested=requested):
+                req = MockRequest(self.env, path_info='/milestone/' + name,
+                                  args={'by': requested})
+                self.assertTrue(self.mmodule.match_request(req))
+                _, data = self.mmodule.process_request(req)
+                self.assertEqual(expected, data['grouped_by'])
+
     def test_milestone_redirects_to_roadmap(self):
         """The path /milestone redirects to /roadmap."""
         def test_milestone_redirect(authname=None):
@@ -228,7 +276,7 @@ est laborum."""
 Lorem ipsum dolor sit amet, consectetur adipisicing elit, sed do eiusmod \
 tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, \
 quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo \
-consequat. Duis a ..."""
+consequat. Duis au ..."""
         self.assertEqual(shorten_desc, results[0][4])
 
     def test_default_group_by_default(self):
@@ -378,8 +426,15 @@ class RoadmapTestCase(unittest.TestCase):
                           args={'format': 'ics'})
 
         self.assertTrue(rm.match_request(req))
-        with self.assertRaises(RequestDone):
+        with patch.object(roadmap, 'get_tickets_for_all_milestones',
+                          wraps=get_tickets_for_all_milestones) as load_tickets, \
+                patch.object(roadmap, 'get_ticket_stats',
+                             wraps=roadmap.get_ticket_stats) as html_stats, \
+                self.assertRaises(RequestDone):
             rm.process_request(req)
+
+        self.assertEqual(1, load_tickets.call_count)
+        html_stats.assert_not_called()
 
         self.assertEqual('200 Ok', req.status_sent[0])
         self.assertRegex(req.response_sent.getvalue(), b"""\

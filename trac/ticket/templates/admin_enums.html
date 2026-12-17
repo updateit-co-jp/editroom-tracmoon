@@ -21,11 +21,11 @@ history and logs, available at https://trac.edgewall.org/.
     ${ super() }
     #   if view == 'detail':
     <script>
-      jQuery(function($) {
-        $("#description").autoPreview("${href.wiki_render()}", {
+      document.addEventListener("DOMContentLoaded", function() {
+        TracPreview.autoPreview("#description", "${href.wiki_render()}", {
             realm: "${enum.type}",
             id: ${to_json(enum.name)|safe}
-          }, $("#preview").showOnPreview());
+          }, TracPreview.showOnPreview("#preview"));
       });
     </script>
     #   endif
@@ -97,6 +97,7 @@ history and logs, available at https://trac.edgewall.org/.
       #     if enums:
       <form id="enumtable" method="post" action="${req.request_path}">
         ${jmacros.form_token_input()}
+        <input type="hidden" name="old_default" value="${default}" />
         <table class="listing" id="enumlist">
           <thead>
             <tr><th class="sel"></th>
@@ -118,6 +119,7 @@ history and logs, available at https://trac.edgewall.org/.
                      }|htmlattr}/>
               </td>
               <td class="default">
+                <input type="hidden" name="old_name_${enum.value}" value="${enum.name}" />
                 <select name="value_${enum.value}">
                   # for other in enums:
                   <option${{'selected': other.value == enum.value}|htmlattr}>${other.value}</option>

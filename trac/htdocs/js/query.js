@@ -200,9 +200,10 @@
                                          propertyName + "_" + option);
             if (i == 0)
               focusElement = control;
-            td.append(control).append(" ")
-              .append(createLabel(option ? option : "none",
-                                  propertyName + "_" + option)).append(" ");
+            td.append($('<span class="trac-filter-option">')
+              .append(control).append(" ")
+              .append(createLabel(option || _("none"),
+                                  propertyName + "_" + option))).append(" ");
           }
         } else if (property.type == "checkbox") {
           focusElement = createRadio(propertyName, "1", propertyName + "_on");
@@ -213,7 +214,7 @@
             .append(" ").append(createLabel(_("no"), propertyName + "_off"));
         } else if (property.type == "time") {
           var startElement = createTextHtml(propertyName, 14);
-          var endElement = createTextHtml(propertyName + "_end", 14);
+          var endElement = createTextHtml("end:" + propertyName, 14);
           td.append($.parseHTML(
             _("<label>between %(start)s</label> <label>and %(end)s</label>",
               {start: startElement, end: endElement})));

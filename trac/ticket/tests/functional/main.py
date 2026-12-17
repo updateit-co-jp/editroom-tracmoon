@@ -19,14 +19,19 @@ import time
 import unittest
 
 from datetime import timedelta
+from io import BytesIO
 
+from trac.attachment import Attachment
+from trac.mimeview.api import get_pygments_renderer
 from trac.test import locale_en
+from trac.ticket.model import Milestone, Ticket
 from trac.tests.contentgen import random_sentence, random_unique_camel, \
                                   random_word
 from trac.tests.functional import FunctionalTestCaseSetup, b, \
                                   internal_error, regex_owned_by, tc
 from trac.util import create_file
 from trac.util.datefmt import datetime_now, format_datetime, localtz, utc
+from trac.web.session import DetachedSession
 
 
 def find_field_deleted(name, find=True):
@@ -56,6 +61,42 @@ class TestTickets(FunctionalTestCaseSetup):
         # TODO: this should be split into multiple tests
         id = self._tester.create_ticket()
         self._tester.add_comment(id)
+
+
+class TestTicketDetailWidth(FunctionalTestCaseSetup):
+
+    def runTest(self):
+        """Existing tickets use more room without widening the create page."""
+        tid = self._tester.create_ticket()
+        window = b.driver.get_window_size()
+        try:
+            b.driver.set_window_size(1440, window['height'])
+            self._tester.go_to_ticket(tid)
+            desktop = self.measure('detail, desktop')
+            b.driver.set_window_size(1920, window['height'])
+            self.assertAlmostEqual(desktop, self.measure('detail, wide'),
+                                   delta=1)
+            b.driver.set_window_size(1440, window['height'])
+            tc.go(self._tester.url + '/newticket')
+            create = self.measure('new, desktop')
+            self.assertGreater(desktop, create * 1.35)
+            b.driver.set_window_size(510, window['height'])
+            new_narrow = self.measure('new, narrow')
+            self._tester.go_to_ticket(tid)
+            detail_narrow = self.measure('detail, narrow')
+            self.assertAlmostEqual(detail_narrow, new_narrow, delta=1)
+        finally:
+            b.driver.set_window_size(window['width'], window['height'])
+
+    def measure(self, label):
+        width, left, right, viewport = b.driver.execute_script("""
+          var rect = document.getElementById('content').getBoundingClientRect();
+          return [rect.width, rect.left, rect.right,
+                  document.documentElement.clientWidth];
+        """)
+        self.assertGreaterEqual(left, 0, label)
+        self.assertLessEqual(right, viewport + 1, label)
+        return width
 
 
 class TestTicketMaxSummarySize(FunctionalTestCaseSetup):
@@ -95,16 +136,97 @@ class TestTicketAddAttachment(FunctionalTestCaseSetup):
         reads 'Attach file' when no files have been attached, and 'Attach
         another file' when there are existing attachments.
         Feature added in https://trac.edgewall.org/ticket/10281"""
+        from selenium.webdriver.common.by import By
+
         id = self._tester.create_ticket()
         tc.find("Attach file")
-        filename = self._tester.attach_file_to_ticket(id)
+        tc.toggle_foldable('#attachments .foldable')
+        driver = b.driver
+        draft = 'Unsaved comment while attaching'
+        comment = driver.find_element(By.ID, 'comment')
+        driver.execute_script('arguments[0].value = arguments[1]',
+                              comment, draft)
+        url = driver.current_url
+        driver.find_element(By.ID, 'attachfilebutton').click()
+        form = driver.find_element(By.ID, 'attachfile-inline')
+        self.assertTrue(form.is_displayed())
+        filename = 'inline-upload.txt'
+        tc.formfile('attachfile-inline', 'attachment', filename,
+                    fp=BytesIO(b'inline upload'))
+        form.find_element(By.CSS_SELECTOR, 'input[type=submit]').click()
+        tc.wait_for(lambda: not form.is_displayed(), timeout=10)
+        tc.wait_for(
+            lambda: filename in driver.find_element(By.ID, 'attachments').text,
+            timeout=10)
+        self.assertEqual(url, driver.current_url)
+        self.assertEqual(draft, comment.get_property('value'))
+        # The upload refreshes an HTML fragment, not the original page
+        # returned by the server. Assert against the current DOM.
+        self.assertEqual("Attach another file",
+                         driver.find_element(By.ID, 'attachfilebutton')
+                               .get_property('value'))
+        attachments = driver.find_element(By.ID, 'attachments')
+        self.assertEqual('(1)', attachments.find_element(
+            By.CSS_SELECTOR, 'h3 .trac-count').text)
+        self.assertEqual(filename, attachments.find_element(
+            By.CSS_SELECTOR, '.trac-attachment-name').text)
+        archive = attachments.find_element(
+            By.CSS_SELECTOR, 'a[href*="/zip-attachment/ticket/"]')
+        self.assertEqual('%s/zip-attachment/ticket/%s/' % (self._tester.url, id),
+                         archive.get_attribute('href'))
 
-        self._tester.go_to_ticket(id)
-        tc.find("Attach another file")
-        tc.find(r'Attachments[ \n]+<span class="trac-count">\(1\)</span>')
-        tc.find(re.escape(filename))
-        tc.find(r'Download all attachments as:\s+<a rel="nofollow" '
-                'href="/zip-attachment/ticket/%s/">.zip</a>' % id)
+
+class TestTicketOptimizeAttachment(FunctionalTestCaseSetup):
+
+    def runTest(self):
+        """Choose an oversized PNG and submit a smaller copy with its caption."""
+        import struct
+        import zlib
+        from selenium.webdriver.common.by import By
+
+        tid = self._tester.create_ticket()
+        tc.go('%s/attachment/ticket/%s/?action=new' % (self._tester.url, tid))
+        driver = b.driver
+        field = driver.find_element(By.CSS_SELECTOR,
+                                    '#attachment input[type=file]')
+        limit = int(field.get_attribute('data-max-size'))
+
+        def chunk(name, data):
+            return struct.pack('>I', len(data)) + name + data + \
+                   struct.pack('>I', zlib.crc32(name + data))
+
+        # A transparent, uncompressed PNG fits after lossless re-encoding.
+        width = height = 512
+        source = b'\x89PNG\r\n\x1a\n' + \
+                 chunk(b'IHDR', struct.pack('>IIBBBBB', width, height,
+                                            8, 6, 0, 0, 0)) + \
+                 chunk(b'IDAT', zlib.compress(
+                     (b'\0' + b'\x00\x80\xff\x7d' * width) * height, 0)) + \
+                 chunk(b'IEND', b'')
+        self.assertGreater(len(source), limit)
+        tc.formfile('attachment', 'attachment', 'alpha.png',
+                    fp=BytesIO(source))
+        size = tc.wait_for(lambda: driver.execute_script("""
+            const file = arguments[0].files[0];
+            return file.size <= arguments[1] && file.size;
+        """, field, limit), timeout=15)
+        self.assertEqual([width, height, 125], driver.execute_async_script("""
+            const done = arguments[1];
+            createImageBitmap(arguments[0].files[0]).then(function(image) {
+              const ctx = document.createElement('canvas').getContext('2d');
+              ctx.drawImage(image, 0, 0);
+              done([image.width, image.height, ctx.getImageData(0, 0, 1, 1).data[3]]);
+              image.close();
+            });
+        """, field))
+        tc.formvalue('attachment', 'description', 'Caption')
+        driver.find_element(By.CSS_SELECTOR,
+                            '#attachment .trac-disable-on-submit').click()
+        tc.wait_for(lambda: '?action=new' not in driver.current_url, timeout=10)
+        env = self._testenv.get_trac_environment()
+        attachment = Attachment(env, 'ticket', tid, 'alpha.png')
+        self.assertEqual(size, attachment.size)
+        self.assertEqual('Caption', attachment.description)
 
 
 class TestTicketPreview(FunctionalTestCaseSetup):
@@ -121,6 +243,1484 @@ class TestTicketPreview(FunctionalTestCaseSetup):
         tc.find('ticket not yet created')
         tc.find(summary)
         tc.find(desc)
+
+
+class TestTicketWikiCodeCopy(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Copy just the code from ticket text, comments and previews."""
+        from selenium.webdriver.support.ui import WebDriverWait
+
+        plain = '  日本語 & <tag>\n\n  末尾  \n'
+        highlighted = 'print("<>&")\n'
+        numbered = 'first\n\n  last  \n'
+        description = '{{{\n%s}}}\n\n{{{#!python\n%s}}}' % (
+            plain, highlighted)
+        tid = self._tester.create_ticket(info={'description': description})
+        self._tester.add_comment(tid, '{{{#!default lineno=7\n%s}}}' %
+                                 numbered)
+        driver = b.driver
+        driver.execute_script("""
+          // The test server uses a loopback origin. Exercise the HTTP
+          // fallback explicitly and capture the text sent to the browser.
+          Object.defineProperty(navigator, "clipboard", {value: undefined});
+          document.execCommand = function(command) {
+            if (command !== "copy")
+              throw new Error("Expected copy");
+            const field = document.activeElement;
+            window.copiedCode = field.value.slice(field.selectionStart,
+                                                   field.selectionEnd);
+            return true;
+          };
+        """)
+        selector = 'button.trac-code-copy'
+        buttons = driver.find_elements('css selector', selector)
+        self.assertEqual(3, len(buttons))
+        for button, expected in zip(buttons, (plain, highlighted, numbered)):
+            button.click()
+            self.assertEqual(expected, driver.execute_script(
+                'return window.copiedCode'))
+            self.assertEqual(button, driver.switch_to.active_element)
+            self.assertEqual('done', button.get_attribute('data-state'))
+            self.assertEqual('Copied to clipboard', button.find_element(
+                'xpath', '../span').get_attribute('textContent'))
+        self.assertFalse(driver.find_elements('css selector',
+                                             '.trac-code-copy-buffer'))
+
+        preview = '#ticketchange ' + selector
+        comment = driver.find_element('id', 'comment')
+        comment.send_keys('{{{\npreview code\n}}}')
+        button = WebDriverWait(driver, 10).until(
+            lambda d: d.find_element('css selector', preview))
+        button.click()
+        self.assertEqual('preview code\n', driver.execute_script(
+            'return window.copiedCode'))
+        self.assertEqual(1, len(driver.find_elements('css selector', preview)))
+
+        driver.execute_script('document.execCommand = () => false;')
+        button.click()
+        status = button.find_element('xpath', '../span')
+        WebDriverWait(driver, 10).until(
+            lambda d: button.get_attribute('data-state') == 'failed')
+        self.assertIn('Copy failed.', status.get_attribute('textContent'))
+
+
+class MarkdownEditorTestCase(FunctionalTestCaseSetup):
+    """Base class for the tests of the Markdown / Trac Wiki switches."""
+
+    def setUp(self):
+        super().setUp()
+        self._testenv.set_config('trac', 'auto_preview_timeout', '0.25')
+        self.reset_text_format()
+        self.addCleanup(self.reset_text_format)
+
+    def reset_text_format(self):
+        env = self._testenv.get_trac_environment()
+        session = DetachedSession(env, 'admin')
+        session.pop('ticket_text_format', None)
+        session.save()
+
+    # Helpers (selenium is imported on use, the module is also loaded
+    # when it isn't installed)
+
+    @property
+    def driver(self):
+        return b.driver
+
+    def wait(self, condition, timeout=10):
+        from selenium.webdriver.support.ui import WebDriverWait
+        return WebDriverWait(self.driver, timeout).until(condition)
+
+    def find(self, selector):
+        from selenium.webdriver.common.by import By
+        return self.driver.find_element(By.CSS_SELECTOR, selector)
+
+    def find_all(self, selector):
+        from selenium.webdriver.common.by import By
+        return self.driver.find_elements(By.CSS_SELECTOR, selector)
+
+    def switch(self, field):
+        return '.trac-format-switch[data-field="%s"]' % field
+
+    def choose(self, field, format):
+        self.find('%s [data-format="%s"]' % (self.switch(field),
+                                             format)).click()
+
+    def format_of(self, field):
+        return self.find('%s input[name="%s_format"]' %
+                         (self.switch(field), field)) \
+               .get_property('value')
+
+    def wait_for_format(self, field, format):
+        self.wait(lambda d: self.format_of(field) == format)
+
+    def type_text(self, selector, text):
+        textarea = self.find(selector)
+        textarea.clear()
+        textarea.send_keys(text)
+        return textarea
+
+    def toolbar_displayed(self, textarea_selector):
+        return self.driver.execute_script(
+            "var t = document.querySelector(arguments[0]);"
+            "var bar = null;"
+            "document.querySelectorAll('.wikitoolbar').forEach(function(b) {"
+            "  if (t.compareDocumentPosition(b) &"
+            "      Node.DOCUMENT_POSITION_PRECEDING) bar = b;"
+            "});"
+            "return !!bar && bar.offsetParent !== null;", textarea_selector)
+
+    def toolbar_button(self, area, style):
+        from selenium.webdriver.common.by import By
+        toolbar = self.find(area).find_element(
+            By.XPATH, 'preceding::div[@class="wikitoolbar"][1]')
+        return toolbar.find_element(By.CLASS_NAME, 'trac-wikitoolbar-' + style)
+
+    def select_text(self, area, start, end):
+        self.driver.execute_script(
+            "arguments[0].focus(); arguments[0].setSelectionRange("
+            "arguments[1], arguments[2]);", self.find(area), start, end)
+
+    def expand_modify_ticket(self):
+        self.driver.execute_script(
+            "jQuery('#modify').parent().removeClass('collapsed')")
+        self.wait(lambda d: self.find('#modify').is_displayed())
+
+    def error_text(self, field):
+        error = self.find('%s .trac-format-error' % self.switch(field))
+        return error.text if error.is_displayed() else ''
+
+
+class TestNativeAutoPreview(MarkdownEditorTestCase):
+
+    def runTest(self):
+        """Preview Wiki text and form data in a frame without jQuery."""
+        self._tester.go_to_front()
+        tc.follow(r"\bNew Ticket\b")
+        result = self.driver.execute_async_script(r"""
+          const done = arguments[arguments.length - 1];
+          const frame = document.createElement("iframe");
+          document.body.append(frame);
+          const w = frame.contentWindow;
+          const doc = w.document;
+          w.form_token = form_token;
+          w.auto_preview_timeout = 0.05;
+          const script = doc.createElement("script");
+          script.src = document.querySelector('script[src*="/auto_preview.js"]').src;
+          const timer = setTimeout(() => finish("Preview timed out"), 6000);
+          function finish(value) {
+            clearTimeout(timer);
+            frame.remove();
+            done(value);
+          }
+          script.onerror = () => finish("Script failed to load");
+          script.onload = function() {
+            if (w.jQuery || !w.TracPreview)
+              return finish("Expected a native preview API");
+            doc.body.innerHTML = '<form method="post">' +
+              '<input name="action" value="leave">' +
+              '<input name="col" value="a"><input name="col" value="b">' +
+              '<input name="ignored" disabled><input name="file" type="file">' +
+              '<input name="__FORM_TOKEN"><textarea name="text"></textarea>' +
+              '</form><textarea id="wiki"></textarea><div id="preview"></div>';
+            const form = doc.querySelector("form");
+            form.setAttribute("action", argumentsForRender);
+            form.elements.namedItem("__FORM_TOKEN").value = form_token;
+            const draft = form.elements.namedItem("text");
+            const wiki = doc.querySelector("#wiki");
+            const render = w.TracPreview.showOnPreview("#preview");
+            const draftText = "日本語 &+%\n二行目";
+            w.TracPreview.autoSubmit(form, {preview: "1"}, (data, reply) => {
+              const fields = data.filter(item => item.name !== "__FORM_TOKEN");
+              const parent = doc.createElement("div");
+              parent.innerHTML = reply;
+              if (!parent.textContent.includes("日本語 &+%"))
+                return finish("Form did not reach the renderer");
+              w.TracPreview.autoPreview(wiki, argumentsForRender, {realm: "wiki"},
+                (area, text, rendered) => {
+                  render(area, text, rendered);
+                  const preview = doc.querySelector("#preview");
+                  finish([fields, preview.querySelector("strong")?.textContent]);
+                });
+              wiki.value = "'''Wiki preview'''";
+              wiki.dispatchEvent(new w.Event("input"));
+            });
+            draft.value = draftText;
+            draft.dispatchEvent(new w.Event("input"));
+          };
+          const argumentsForRender = arguments[0];
+          doc.head.append(script);
+        """, self._tester.url + '/wiki_render')
+        self.assertEqual([[{'name': 'action', 'value': 'leave'},
+                           {'name': 'col', 'value': 'a'},
+                           {'name': 'col', 'value': 'b'},
+                           {'name': 'text', 'value': '日本語 &+%\r\n二行目'},
+                           {'name': 'preview', 'value': '1'}],
+                          'Wiki preview'], result)
+
+
+class TestTicketAutoPreviewRetry(MarkdownEditorTestCase):
+
+    def runTest(self):
+        """Preview queued edits after a failed ticket preview request."""
+        self._tester.go_to_front()
+        tc.follow(r"\bNew Ticket\b")
+        area = self.find('#field-description')
+        self.driver.execute_script("""
+          const original = window.fetch;
+          window.failedPreview = null;
+          window.fetch = function(url, options) {
+            if (options && options.body instanceof URLSearchParams &&
+                options.body.has("preview")) {
+              window.fetch = original;
+              return new Promise((resolve, reject) => {
+                window.failedPreview = () => reject(new Error("Offline"));
+              });
+            }
+            return original.apply(this, arguments);
+          };
+          arguments[0].focus();
+          arguments[0].value = 'Earlier preview';
+          jQuery(arguments[0]).trigger('input');
+        """, area)
+        self.wait(lambda d: d.execute_script(
+            "return typeof window.failedPreview === 'function'"))
+        self.driver.execute_script("""
+          arguments[0].value = 'Queued preview after failure';
+          jQuery(arguments[0]).trigger('input');
+          window.failedPreview();
+        """, area)
+        self.wait(lambda d: 'Queued preview after failure' in
+                  self.find('#ticket .description').text)
+
+
+class TestTicketAutoPreviewStale(MarkdownEditorTestCase):
+
+    def runTest(self):
+        """Do not render an older draft if another edit is already queued."""
+        self._tester.go_to_front()
+        tc.follow(r"\bNew Ticket\b")
+        area = self.find('#field-description')
+        self.driver.execute_script("""
+          const original = window.fetch;
+          window.delayedPreview = null;
+          window.fetch = function(url, options) {
+            if (options && options.body instanceof URLSearchParams &&
+                options.body.has("preview")) {
+              window.fetch = original;
+              return new Promise((resolve, reject) => {
+                window.delayedPreview = html => resolve(new Response(html));
+              });
+            }
+            return original.apply(this, arguments);
+          };
+          arguments[0].focus();
+          arguments[0].value = 'Older draft';
+          jQuery(arguments[0]).trigger('input');
+        """, area)
+        self.wait(lambda d: d.execute_script(
+            "return typeof window.delayedPreview === 'function'"))
+        old_preview_displayed = self.driver.execute_async_script("""
+          arguments[0].value = 'Current draft';
+          jQuery(arguments[0]).trigger('input');
+          window.delayedPreview('<div id="ticket">Stale response</div>');
+          const done = arguments[arguments.length - 1];
+          setTimeout(() => done(document.querySelector('#ticket')
+                               .textContent.includes('Stale response')), 0);
+        """, area)
+        self.assertFalse(old_preview_displayed)
+        self.wait(lambda d: 'Current draft' in self.find('#ticket .description').text)
+
+
+class TestTicketMarkdownNewTicket(MarkdownEditorTestCase):
+    def runTest(self):
+        """Switch the description of a new ticket between Trac Wiki and
+        Markdown, preview it and create the ticket."""
+        self._tester.go_to_front()
+        tc.follow(r"\bNew Ticket\b")
+        field = 'field_description'
+        area = '#field-description'
+        self.assertEqual('wiki', self.format_of(field))
+        self.assertTrue(self.toolbar_displayed(area))
+
+        self.choose(field, 'markdown')
+        self.wait_for_format(field, 'markdown')
+        self.assertTrue(self.toolbar_displayed(area))
+
+        cases = [
+            ('strong', ' bold ', 0, 6, ' **bold** ', 10),
+            ('em', 'text', 0, 4, '*text*', 6),
+            ('heading', 'Heading', 0, 7, '## Heading\n\n', 12),
+            ('link', 'a [b]', 0, 5, r'[a \[b\]]()', 10),
+            ('code', '', 0, 0, '```\n\n```\n\n', 4),
+            ('code', '```', 0, 3, '````\n```\n````\n\n', 15),
+            ('hr', '', 0, 0, '---\n\n', 5),
+            ('hr', '    ', 4, 4, '    \n\n---\n\n', 11),
+            ('hr', 'beforeafter', 6, 6, 'before\n\n---\n\nafter', 13),
+            ('np', 'beforeafter', 6, 6, 'before\n\nafter', 8),
+            ('np', 'text', 0, 0, '\n\ntext', 2),
+            ('np', '\ntext', 1, 1, '\n\n\ntext', 3),
+            ('br', 'beforeafter', 6, 6, 'before\\\nafter', 8),
+            ('img', 'alt', 0, 3, '![alt]()', 7),
+        ]
+        for style, source, start, end, expected, cursor in cases:
+            with self.subTest(style=style):
+                textarea = self.type_text(area, source)
+                self.select_text(area, start, end)
+                self.toolbar_button(area, style).click()
+                self.assertEqual(expected, textarea.get_property('value'))
+                self.assertEqual(cursor,
+                                 textarea.get_property('selectionStart'))
+                self.assertEqual(cursor,
+                                 textarea.get_property('selectionEnd'))
+
+        for style, source, expected, start, end in (
+            ('strong', '', '**Example**', 2, 9),
+            ('em', '', '*Example*', 1, 8),
+            ('strong', '  ', '  **Example**', 4, 11),
+        ):
+            with self.subTest(empty_selection=style, source=source):
+                textarea = self.type_text(area, source)
+                self.select_text(area, 0, len(source))
+                self.toolbar_button(area, style).click()
+                self.assertEqual(expected, textarea.get_property('value'))
+                self.assertEqual(start, textarea.get_property('selectionStart'))
+                self.assertEqual(end, textarea.get_property('selectionEnd'))
+
+        textarea = self.type_text(area, '    Heading')
+        self.select_text(area, 4, 11)
+        self.toolbar_button(area, 'heading').click()
+        textarea.send_keys("**bold** and link")
+        start = textarea.get_property('value').index('link')
+        self.select_text(area, start, start + 4)
+        self.toolbar_button(area, 'link').click()
+        textarea.send_keys("https://e.com/")
+        end = len(textarea.get_property('value'))
+        self.select_text(area, end, end)
+        textarea.send_keys("\n\n| a | b |\n|---|---|\n| 1 | 2 |")
+        tc.formvalue('propertyform', 'field_summary', 'Markdown ticket')
+        # automatic preview: converted and rendered by the Wiki formatter
+        self.wait(lambda d: self.find_all('#ticket .description .searchable h2'))
+        self.assertEqual('Heading', self.find('#ticket .description .searchable h2')
+                         .get_property('textContent').strip()[:7])
+        self.assertEqual(['a', 'b'],
+                         [th.get_property('textContent').strip() for th in
+                          self.find_all('#ticket .description .searchable th')])
+        link = self.find(
+            '#ticket .description a.ext-link[href="https://e.com/"]')
+        self.assertEqual('link', link.text)
+
+        # back to Trac Wiki
+        self.choose(field, 'wiki')
+        self.wait_for_format(field, 'wiki')
+        self.assertTrue(self.toolbar_displayed(area))
+        value = self.find(area).get_property('value')
+        self.assertIn("== Heading ==", value)
+        self.assertIn("||= a =||= b =||", value)
+        self.assertIn("''Example''",
+                      self.toolbar_button(area, 'em').get_attribute('title'))
+
+        # create it in Markdown
+        self.choose(field, 'markdown')
+        self.wait_for_format(field, 'markdown')
+        tc.submit('submit')
+        tc.url(r'.*/ticket/\d+#ticket')
+        self._tester.ticketcount += 1
+        self.assertTrue(self.find_all('#ticket .description .searchable h2'))
+        self.assertEqual(2, len(self.find_all('#ticket .description .searchable th')))
+        # The editor uses the saved preference while the model stores Wiki.
+        self.assertEqual('markdown', self.format_of(field))
+        self.assertIn("## Heading", self.find(area).get_property('value'))
+        env = self._testenv.get_trac_environment()
+        ticket = Ticket(env, self._tester.ticketcount)
+        self.assertIn("== Heading ==", ticket['description'])
+
+
+class TestEditorTabOrder(MarkdownEditorTestCase):
+    def runTest(self):
+        """Visit one toolbar stop per editor, in document order."""
+        from selenium.webdriver.common.action_chains import ActionChains
+        from selenium.webdriver.common.keys import Keys
+
+        driver = self.driver
+
+        def check_key(key, expected):
+            ActionChains(driver).send_keys(key).perform()
+            self.assertEqual(expected, driver.switch_to.active_element)
+
+        self._tester.go_to_wiki('WikiStart')
+        tc.submit(formname='modifypage')
+        editor = self.find('#text')
+        strong = self.toolbar_button('#text', 'strong')
+        emphasis = self.toolbar_button('#text', 'em')
+        image = self.toolbar_button('#text', 'img')
+        self.assertTrue(self.find('.wikitoolbar[role=toolbar]').accessible_name)
+        driver.execute_script("arguments[0].focus()", self.find('#editrows'))
+        check_key(Keys.TAB, self.find('#sidebyside'))
+        check_key(Keys.TAB, strong)
+        check_key(Keys.ARROW_RIGHT, emphasis)
+        check_key(Keys.END, image)
+        check_key(Keys.HOME, strong)
+        check_key(Keys.ARROW_LEFT, image)
+        check_key(Keys.TAB, editor)
+        ActionChains(driver).key_down(Keys.SHIFT).send_keys(Keys.TAB) \
+            .key_up(Keys.SHIFT).perform()
+        self.assertEqual(image, driver.switch_to.active_element)
+        check_key(Keys.ARROW_RIGHT, strong)
+        check_key(Keys.TAB, editor)
+        check_key(Keys.TAB, self.find('#edit a[href$="/WikiFormatting"]'))
+
+        tc.go(self._tester.url + '/report?action=new')
+        driver.execute_script("arguments[0].focus()", self.find('#title'))
+        check_key(Keys.TAB, self.toolbar_button('#description', 'strong'))
+        check_key(Keys.TAB, self.find('#description'))
+        check_key(Keys.TAB, self.find('#edit_report a[href$="/WikiFormatting"]'))
+        check_key(Keys.TAB, self.find('#query'))
+        check_key(Keys.TAB, self.find('#edit_report a[href$="#QueryLanguage"]'))
+
+
+class TestTicketFormattingToolbarIcons(MarkdownEditorTestCase):
+    def runTest(self):
+        """The toolbar stays readable and usable in both themes and formats."""
+        from selenium.webdriver.common.action_chains import ActionChains
+        from selenium.webdriver.common.keys import Keys
+
+        tid = self._tester.create_ticket()
+        self._tester.go_to_ticket(tid)
+        driver = self.driver
+        ActionChains(driver).send_keys(Keys.TAB).perform()
+        self.assertEqual(self.find('#trac-skip-nav'),
+                         driver.switch_to.active_element)
+        window = driver.get_window_size()
+        area = '#comment'
+        try:
+            colors = []
+            for theme, format, style, key, expected in (
+                ('light', 'wiki', 'strong', Keys.SPACE, '**word**'),
+                ('dark', 'markdown', 'em', Keys.ENTER, '*word*'),
+            ):
+                with self.subTest(theme=theme, format=format):
+                    driver.execute_script(
+                        'localStorage.setItem("trac.theme", arguments[0])',
+                        theme)
+                    driver.refresh()
+                    driver.set_window_size(320, window['height'])
+                    self.expand_modify_ticket()
+                    self.choose('comment', format)
+                    self.wait_for_format('comment', format)
+                    editor = self.type_text(area, 'word')
+                    self.select_text(area, 0, 4)
+                    button = self.toolbar_button(area, style)
+                    self.assertEqual('button', button.tag_name)
+                    self.assertEqual('button', button.get_attribute('type'))
+                    self.assertEqual(button.get_attribute('title'),
+                                     button.accessible_name)
+                    info = driver.execute_script("""
+                        const button = arguments[0], bar = button.parentElement;
+                        const buttons = [...bar.querySelectorAll('button')];
+                        const box = bar.getBoundingClientRect();
+                        const icons = buttons.map(b => b.querySelector('svg'));
+                        return [buttons.length, icons.every(icon =>
+                            icon.getAttribute('aria-hidden') === 'true' &&
+                            icon.getBoundingClientRect().width === 20 &&
+                            getComputedStyle(icon).stroke ===
+                                getComputedStyle(icon.parentElement).color),
+                            buttons.every(b => {
+                                const r = b.getBoundingClientRect();
+                                return r.width >= 36 && r.height >= 36 &&
+                                       r.right <= box.right;
+                            }), getComputedStyle(bar).borderTopWidth,
+                            getComputedStyle(button).boxShadow];
+                    """, button)
+                    colors.append(button.value_of_css_property('color'))
+                    self.assertEqual([9, True, True, '1px', 'none'], info)
+                    button.send_keys(key)
+                    self.assertEqual(expected, editor.get_property('value'))
+            self.assertEqual(2, len(set(colors)))
+
+            self._tester.go_to_wiki('WikiStart')
+            tc.submit(formname='modifypage')
+            for style, expected in [('link', '[word]'), ('em', "''word''")]:
+                editor = self.type_text('#text', 'word')
+                self.select_text('#text', 0, 4)
+                button = self.toolbar_button('#text', style)
+                button.click()
+                self.assertEqual(expected, editor.get_property('value'))
+        finally:
+            driver.set_window_size(window['width'], window['height'])
+            driver.execute_script('localStorage.removeItem("trac.theme")')
+
+
+class TestTicketMarkdownComment(MarkdownEditorTestCase):
+    def runTest(self):
+        """Switch, preview and save the comment of a ticket, and keep the
+        draft when it can't be converted."""
+        tid = self._tester.create_ticket()
+        self._tester.go_to_ticket(tid)
+        self.expand_modify_ticket()
+        field = 'comment'
+        area = '#comment'
+        self.assertEqual('wiki', self.format_of(field))
+
+        # a failing conversion keeps the format and the draft
+        unconvertible = "> " * 21 + "quote"
+        self.type_text(area, unconvertible)
+        self.choose(field, 'markdown')
+        self.wait(lambda d: 'too many nested blocks' in self.error_text(field))
+        self.assertEqual('wiki', self.format_of(field))
+        self.assertEqual(unconvertible,
+                         self.find(area).get_property('value'))
+        self.assertTrue(self.toolbar_displayed(area))
+        # the reason goes away with the next edit
+        self.find(area).send_keys("x")
+        self.assertEqual('', self.error_text(field))
+
+        # Deliver a delayed response after cancel or a programmatic edit.
+        self.type_text(area, "**stale**")
+        for cancel in (True, False):
+            requests, aborted, busy = self.driver.execute_script("""
+                var textarea = document.querySelector(arguments[0]);
+                var buttons = document.querySelector(arguments[1]);
+                var ajax = jQuery.ajax, requests = 0, aborted = false, reply;
+                jQuery.ajax = function(options) {
+                  if (options.data && options.data.convert_field) {
+                    requests++;
+                    reply = options.success;
+                    return {abort: function() { aborted = true; }};
+                  } else {
+                    return ajax.apply(this, arguments);
+                  }
+                };
+                try {
+                  buttons.querySelector('[data-format=markdown]').click();
+                  var busy = textarea.readOnly;
+                  if (arguments[2]) {
+                    buttons.querySelector('.trac-format-cancel').click();
+                  } else {
+                    textarea.value += ' typed meanwhile';
+                  }
+                  reply({ok: true, format: "markdown", text: "old response"});
+                  return [requests, aborted, busy];
+                } finally {
+                  jQuery.ajax = ajax;
+                }
+            """, area, self.switch(field), cancel)
+            self.assertEqual(1, requests)
+            self.assertEqual(cancel, aborted)
+            self.assertTrue(busy)
+            self.assertFalse(self.find(area).get_property('readOnly'))
+            self.assertEqual('wiki', self.format_of(field))
+            expected = "**stale**" if cancel else "**stale** typed meanwhile"
+            self.assertEqual(expected, self.find(area).get_property('value'))
+
+        # Markdown, with an automatic preview
+        self.type_text(area, "# Big\n\n* item *one*\n* item two")
+        self.choose(field, 'markdown')
+        self.wait_for_format(field, 'markdown')
+        self.assertTrue(self.toolbar_displayed(area))
+        self.type_text(area, "# Big\n\n- item one\n- item two")
+        start = len("# Big\n\n- item ")
+        self.select_text(area, start, start + 3)
+        self.toolbar_button(area, 'em').click()
+        self.assertEqual("# Big\n\n- item *one*\n- item two",
+                         self.find(area).get_property('value'))
+        self.wait(lambda d: self.find_all('#ticketchange li em'))
+        self.assertEqual(2, len(self.find_all('#ticketchange li')))
+
+        # saving something that has no Trac Wiki equivalent is refused
+        unsupported = "text\n\n```\n```\n"
+        self.type_text(area, unsupported)
+        tc.submit('preview')
+        self.assertIn('Empty code blocks',
+                      self.find('#trac-preview-warning').text)
+        self.assertEqual('markdown', self.format_of(field))
+        self.assertEqual(unsupported,
+                         self.find(area).get_property('value').replace(
+                             '\r\n', '\n'))
+        self.assertTrue(self.toolbar_displayed(area))
+        self.assertIn('*Example*',
+                      self.toolbar_button(area, 'em').get_attribute('title'))
+        tc.submit('submit')
+        self.assertIn('Empty code blocks',
+                      self.find('#trac-preview-warning').text)
+        self.assertFalse(self.find_all('#changelog .comment'))
+
+        # a Markdown comment is saved as Trac Wiki and rendered the same way
+        self.type_text(area, "[Example](https://e.com/) <em>it</em>")
+        tc.submit('submit')
+        tc.url(r'.*/ticket/%s#comment:1' % tid)
+        self.assertTrue(self.find_all(
+            '#changelog .comment a.ext-link[href="https://e.com/"]'))
+        self.assertTrue(self.find_all('#changelog .comment em'))
+        self.assertEqual('markdown', self.format_of(field))
+
+
+class TestTicketAttachmentRefreshUsesFragment(MarkdownEditorTestCase):
+    def runTest(self):
+        """Refresh attachments without requesting the complete ticket."""
+        tid = self._tester.create_ticket()
+        self._tester.add_comment(tid, 'Existing ticket history')
+        self._tester.go_to_ticket(tid)
+        self.expand_modify_ticket()
+        self.find('#trac-up-attachments').click()
+        draft = self.find('#comment')
+        self.driver.execute_script("""
+          arguments[0].value = 'Unsaved comment';
+          var fetch = window.fetch;
+          window.attachmentRefresh = null;
+          window.fetch = function(url, options) {
+            return fetch(url, options).then(function(response) {
+              response.clone().text().then(function(html) {
+                window.attachmentRefresh = [String(url), html];
+              });
+              return response;
+            });
+          };
+        """, draft)
+        self.find('#attachfilebutton').click()
+        tc.formfile('attachfile-inline', 'attachment', 'new.txt',
+                    fp=BytesIO(b'file'))
+        self.find('#attachfile-inline input[type=submit]').click()
+        self.wait(lambda d: self.find_all('#attachments .trac-attachment-name'))
+        result = self.wait(lambda d: d.execute_script(
+            'return window.attachmentRefresh'))
+        self.assertIn('action=attachment-list', result[0])
+        self.assertIn('new.txt', result[1])
+        self.assertNotIn('Existing ticket history', result[1])
+        self.assertNotIn('id="changelog"', result[1])
+        self.assertEqual('Unsaved comment', draft.get_property('value'))
+        self.assertEqual('Attach another file',
+                         self.find('#attachfilebutton').get_property('value'))
+
+
+class TicketEditorDropTestCase(MarkdownEditorTestCase):
+
+    def drop_files(self, selector, image_name):
+        self.driver.execute_script("""
+          var editor = arguments[0], name = arguments[1];
+          var transfer = new DataTransfer();
+          var bytes = Uint8Array.from(atob(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII='),
+            function(c) { return c.charCodeAt(0); });
+          transfer.items.add(new File([bytes], name, {type: 'image/png'}));
+          transfer.items.add(new File(['hello'], 'notes.txt',
+                                      {type: 'text/plain'}));
+          editor.dispatchEvent(new DragEvent('drop', {
+            bubbles: true, cancelable: true, dataTransfer: transfer
+          }));
+        """, self.find(selector), image_name)
+
+
+class TicketImagePasteTestCase(TicketEditorDropTestCase):
+
+    def paste_image(self, selector, padding, mime):
+        return self.driver.execute_async_script("""
+          var editor = arguments[0], padding = arguments[1], mime = arguments[2];
+          var done = arguments[3];
+          var canvas = document.createElement('canvas');
+          canvas.width = 2560;
+          canvas.height = 640;
+          var ctx = canvas.getContext('2d');
+          ctx.fillStyle = 'rgba(56, 108, 132, 0.5)';
+          ctx.fillRect(0, 0, 2560, 640);
+          canvas.toBlob(function(blob) {
+            function paste(transfer) {
+              var event = new ClipboardEvent('paste', {
+                bubbles: true, cancelable: true
+              });
+              // Firefox ignores clipboardData in an untrusted event's
+              // constructor. Provide the DataTransfer for this test only.
+              Object.defineProperty(event, 'clipboardData', {value: transfer});
+              editor.dispatchEvent(event);
+              return event.defaultPrevented;
+            }
+            // A filename with no extension must get the correct image suffix.
+            var image = new File([blob, new Uint8Array(padding)], 'clipboard',
+                                 {type: blob.type});
+            var mixed = new DataTransfer();
+            mixed.items.add(image);
+            mixed.setData('text/plain', 'Keep ordinary paste');
+            var mixedConsumed = paste(mixed);
+            var files = new DataTransfer();
+            files.items.add(image);
+            files.items.add(new File(['notes'], 'notes.txt',
+                                     {type: 'text/plain'}));
+            editor.readOnly = true;
+            var readOnlyConsumed = paste(files);
+            editor.readOnly = false;
+            done([mixedConsumed, readOnlyConsumed, paste(files), image.size]);
+          }, mime);
+        """, self.find(selector), padding, mime)
+
+    def check_paste(self, selector, limit, *, oversized):
+        mime = 'image/jpeg' if oversized else 'image/png'
+        mixed, readonly, consumed, original_size = self.paste_image(
+            selector, limit if oversized else 0, mime)
+        self.assertFalse(mixed)
+        self.assertFalse(readonly)
+        self.assertTrue(consumed)
+        if oversized:
+            self.assertGreater(original_size, limit)
+        else:
+            self.assertLessEqual(original_size, limit)
+
+    def check_pasted_image(self, selector):
+        self.wait(lambda d: d.execute_script("""
+          var image = document.querySelector(arguments[0]);
+          return image && image.naturalWidth === 1920 &&
+                 image.naturalHeight === 480;
+        """, selector))
+
+
+class TestTicketPasteImageOnComment(TicketImagePasteTestCase):
+
+    def runTest(self):
+        """Pasted images are optimized, attached once, and inserted as markup."""
+        env = self._testenv.get_trac_environment()
+        tid = self._tester.create_ticket()
+        self._tester.go_to_ticket(tid)
+        self.expand_modify_ticket()
+        self.choose('comment', 'wiki')
+        self.wait_for_format('comment', 'wiki')
+        comment = self.type_text('#comment', 'Keep this comment')
+        limit = env.config.getint('attachment', 'max_size')
+        self.check_paste('#comment', limit, oversized=True)
+        self.wait(lambda d: 'clipboard.jpg' in comment.get_property('value'),
+                  timeout=20)
+        draft = comment.get_property('value')
+        self.assertIn('Keep this comment', draft)
+        self.assertIn('[[Image(ticket:%s:"clipboard.jpg")]]' % tid, draft)
+        self.assertEqual(1, draft.count('[[Image('))
+        attachments = list(Attachment.select(env, 'ticket', tid))
+        self.assertEqual(['clipboard.jpg'], [a.filename for a in attachments])
+        self.assertLessEqual(attachments[0].size, limit)
+        self.check_pasted_image('#ticketchange .comment img')
+        tc.submit('submit')
+        tc.url(r'.*/ticket/%s#comment:1' % tid)
+        self.check_pasted_image('#changelog .comment img')
+
+
+class TestTicketPasteImagesKeepPosition(TicketImagePasteTestCase):
+
+    def runTest(self):
+        """Queued images stay at the paste point while the draft is edited."""
+        from selenium.webdriver.common.keys import Keys
+
+        tid = self._tester.create_ticket()
+        self._tester.go_to_ticket(tid)
+        self.expand_modify_ticket()
+        self.choose('comment', 'wiki')
+        self.wait_for_format('comment', 'wiki')
+        comment = self.type_text('#comment', 'bbbbb after')
+        self.select_text('#comment', 2, 2)
+        consumed = self.driver.execute_script("""
+          const editor = arguments[0];
+          let first = true;
+          window.tracOptimizeAttachmentImage = file => {
+            if (!first)
+              return Promise.resolve(file);
+            first = false;
+            return new Promise(resolve => {
+              window.finishFirstImage = () => resolve(file);
+            });
+          };
+          const bytes = Uint8Array.from(atob(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII='), c => c.charCodeAt(0));
+          return ['first.png', 'second.png'].every(name => {
+            const data = new DataTransfer();
+            data.items.add(new File([bytes], name, {type: 'image/png'}));
+            const event = new ClipboardEvent('paste', {
+              bubbles: true, cancelable: true
+            });
+            Object.defineProperty(event, 'clipboardData', {value: data});
+            return !editor.dispatchEvent(event);
+          });
+        """, comment)
+        self.assertTrue(consumed)
+        self.wait(lambda d: d.execute_script('return !!window.finishFirstImage'))
+        self.select_text('#comment', 0, 0)
+        comment.send_keys(Keys.DELETE, 'X')
+        length = len(comment.get_property('value'))
+        self.select_text('#comment', length, length)
+        self.driver.execute_script('window.finishFirstImage()')
+        self.wait(lambda d: 'second.png' in comment.get_property('value'))
+        value = comment.get_property('value')
+        self.assertEqual(
+            'Xb\n[[Image(ticket:%d:"first.png")]]\n'
+            '[[Image(ticket:%d:"second.png")]]\nbbb after' % (tid, tid), value)
+        self.assertEqual(len(value), comment.get_property('selectionStart'))
+        self.assertEqual(len(value), comment.get_property('selectionEnd'))
+
+
+class TestTicketPasteCaretAndComposition(TicketImagePasteTestCase):
+
+    def runTest(self):
+        """Advance an idle caret, defer IME insertion, and skip ambiguity."""
+        for mode, text, offset in (('idle', 'before after', 6),
+                                   ('ime', 'before after', 6),
+                                   ('ambiguous', 'aaaa', 2)):
+            with self.subTest(mode=mode):
+                self.check_case(mode, text, offset)
+
+    def check_case(self, mode, text, offset):
+        tid = self._tester.create_ticket()
+        self._tester.go_to_ticket(tid)
+        self.expand_modify_ticket()
+        self.choose('comment', 'wiki')
+        self.wait_for_format('comment', 'wiki')
+        comment = self.type_text('#comment', text)
+        self.select_text('#comment', offset, offset)
+        self.assertTrue(self.driver.execute_script("""
+          const editor = arguments[0];
+          editor.focus();
+          window.tracOptimizeAttachmentImage = file =>
+            new Promise(resolve => { window.finishImage = () => resolve(file); });
+          const bytes = Uint8Array.from(atob(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII='), c => c.charCodeAt(0));
+          const data = new DataTransfer();
+          data.items.add(new File([bytes], 'paste.png', {type: 'image/png'}));
+          const event = new ClipboardEvent('paste', {cancelable: true});
+          Object.defineProperty(event, 'clipboardData', {value: data});
+          return !editor.dispatchEvent(event);
+        """, comment))
+        self.wait(lambda d: d.execute_script('return !!window.finishImage'))
+        self.driver.execute_script("""
+          const editor = arguments[0], mode = arguments[1];
+          if (mode === 'ime') {
+            editor.setSelectionRange(0, 0);
+            editor.dispatchEvent(new CompositionEvent('compositionstart'));
+            editor.value = '変換' + editor.value;
+            editor.setSelectionRange(2, 2);
+            editor.dispatchEvent(new InputEvent('input', {
+              inputType: 'insertCompositionText', isComposing: true
+            }));
+          } else if (mode === 'ambiguous') {
+            editor.value = 'aaa';
+            editor.dispatchEvent(new InputEvent('input', {inputType: 'historyUndo'}));
+          }
+          window.finishImage();
+        """, comment, mode)
+        self.wait(lambda d: self.find_all('#attachments .trac-attachment-name'))
+        tag = '[[Image(ticket:%s:"paste.png")]]' % tid
+        if mode == 'ambiguous':
+            self.assertEqual('aaa', comment.get_property('value'))
+            self.assertIn('could not insert', self.find('#comment + p.error').text)
+            return
+        if mode == 'ime':
+            self.assertEqual('変換before after', comment.get_property('value'))
+            self.assertEqual(2, comment.get_property('selectionStart'))
+            self.driver.execute_script("""
+              arguments[0].dispatchEvent(new CompositionEvent('compositionend'));
+            """, comment)
+        self.wait(lambda d: tag in comment.get_property('value'))
+        prefix = '変換before' if mode == 'ime' else 'before'
+        self.assertEqual(prefix + '\n' + tag + '\n after',
+                         comment.get_property('value'))
+        position = 2 if mode == 'ime' else len(prefix) + len(tag) + 2
+        self.assertEqual(position, comment.get_property('selectionStart'))
+        self.assertEqual(position, comment.get_property('selectionEnd'))
+
+
+class TestTicketPasteImageOnNewDescription(TicketImagePasteTestCase):
+
+    def runTest(self):
+        """Pasted draft images survive preview and upload only on creation."""
+        env = self._testenv.get_trac_environment()
+        query = "SELECT COUNT(*) FROM attachment"
+        count = env.db_query(query)[0][0]
+        tc.go(self._tester.url + '/newticket')
+        self.type_text('#field-summary', 'Create with a pasted image')
+        self.choose('field_description', 'markdown')
+        self.wait_for_format('field_description', 'markdown')
+        self.type_text('#field-description', '## Draft text')
+        limit = env.config.getint('attachment', 'max_size')
+        self.check_paste('#field-description', limit, oversized=False)
+        self.wait(lambda d: self.find_all('.trac-draft-attachments li'),
+                  timeout=20)
+        self.find('#propertyform input[name="preview"]').click()
+        self.wait(lambda d: self.find_all('#ticket .description #Drafttext')
+                  and self.find('#propertyform input[name="submit"]').is_enabled())
+        self.assertEqual(1, len(self.find_all('.trac-draft-attachments li')))
+        self.assertEqual(count, env.db_query(query)[0][0])
+        self.find('#propertyform input[name="submit"]').click()
+        self.wait(lambda d: '/ticket/' in d.current_url)
+        self._tester.ticketcount += 1
+        tid = int(self.driver.current_url.rsplit('/', 1)[1])
+        self.check_pasted_image('#ticket .description img')
+        ticket = Ticket(env, tid)
+        self.assertEqual(1, ticket['description'].count('[[Image(clipboard.png'))
+        attachments = list(Attachment.select(env, 'ticket', tid))
+        self.assertEqual(['clipboard.png'], [a.filename for a in attachments])
+        self.assertLessEqual(attachments[0].size, limit)
+
+
+class TestTicketOptimizePanelImage(TicketEditorDropTestCase):
+
+    def runTest(self):
+        """Retry only a failed file after uploading an optimized panel image."""
+        tid = self._tester.create_ticket()
+        self._tester.go_to_ticket(tid)
+        tc.toggle_foldable('#attachments .foldable')
+        self.find('#attachfilebutton').click()
+        size, limit = self.driver.execute_async_script("""
+          var done = arguments[0], canvas = document.createElement('canvas');
+          canvas.width = 1024;
+          canvas.height = 512;
+          var ctx = canvas.getContext('2d'), pixels = ctx.createImageData(1024, 512);
+          var seed = 1;
+          for (var i = 0; i < pixels.data.length; i++) {
+            seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+            pixels.data[i] = (i % 4 === 3) ? 255 : seed >>> 24;
+          }
+          ctx.putImageData(pixels, 0, 0);
+          canvas.toBlob(function(blob) {
+            var limit = window.attachment_dnd.max_size;
+            var transfer = new DataTransfer();
+            transfer.items.add(new File([blob], 'photo.png', {type: blob.type}));
+            transfer.items.add(new File([new Uint8Array(limit + 1)], 'big.txt'));
+            var input = document.querySelector('#attachfile-inline input[type=file]');
+            input.dispatchEvent(new DragEvent('drop', {
+              bubbles: true, cancelable: true, dataTransfer: transfer
+            }));
+            done([blob.size, limit]);
+          });
+        """)
+        self.assertGreater(size, limit)
+        self.find('#attachfile-inline input[type=submit]').click()
+        self.wait(lambda d: self.find_all('#attachments .trac-attachment-name'),
+                  timeout=20)
+        self.assertEqual(['big.txt'], self.driver.execute_script("""
+          var input = document.querySelector('#attachfile-inline input[type=file]');
+          return Array.from(input.files, file => file.name);
+        """))
+        env = self._testenv.get_trac_environment()
+        attachment = Attachment(env, 'ticket', tid, 'photo.png')
+        self.assertGreater(attachment.size, 0)
+        self.assertLessEqual(attachment.size, limit)
+
+
+class TestTicketResizeInlineImage(TicketEditorDropTestCase):
+
+    def runTest(self):
+        """Only the inline copy is resized; concurrent drops retain order."""
+        tid = self._tester.create_ticket()
+        self._tester.go_to_ticket(tid)
+        self.expand_modify_ticket()
+        draft = self.type_text('#comment', 'Keep my text')
+        blocked, size = self.driver.execute_async_script("""
+          var editor = arguments[0], done = arguments[1];
+          var canvas = document.createElement('canvas');
+          canvas.width = 2560;
+          canvas.height = 640;
+          canvas.getContext('2d').fillRect(0, 0, 2560, 640);
+          function drop(target, file) {
+            var transfer = new DataTransfer();
+            transfer.items.add(file);
+            target.dispatchEvent(new DragEvent('drop', {
+              bubbles: true, cancelable: true, dataTransfer: transfer
+            }));
+          }
+          canvas.toBlob(function(blob) {
+            var file = new File([blob], 'chart.png', {type: blob.type});
+            drop(document.getElementById('content'), file);
+            drop(editor, file);
+            drop(editor, new File(['notes'], 'after.txt'));
+            var submit = new Event('submit', {bubbles: true, cancelable: true});
+            editor.form.dispatchEvent(submit);
+            done([submit.defaultPrevented, file.size]);
+          });
+        """, draft)
+        self.assertTrue(blocked)
+        self.wait(lambda d: 'after.txt' in draft.get_property('value'),
+                  timeout=20)
+        text = draft.get_property('value')
+        self.assertIn('Keep my text', text)
+        self.assertNotIn('chart.png', text)
+        self.assertLess(text.index('chart.2.png'), text.index('after.txt'))
+        env = self._testenv.get_trac_environment()
+        self.assertEqual(size, Attachment(env, 'ticket', tid, 'chart.png').size)
+        tc.submit('submit')
+        tc.url(r'.*/ticket/%s#comment:1' % tid)
+        self.wait(lambda d: d.execute_script("""
+          var image = document.querySelector('#changelog img');
+          return image && image.naturalWidth === 1920 &&
+                 image.naturalHeight === 480 &&
+                 image.getBoundingClientRect().right <=
+                 image.closest('.comment').getBoundingClientRect().right + 1;
+        """))
+
+
+class TestTicketInlineImageFits(TicketEditorDropTestCase):
+
+    def runTest(self):
+        """An 800px attachment fits the preview and the saved comment."""
+        tid = self._tester.create_ticket()
+        self._tester.go_to_ticket(tid)
+        self.expand_modify_ticket()
+        editor = self.type_text('#comment', 'Comment with image')
+        size = self.driver.get_window_size()
+        try:
+            self.driver.set_window_size(790, size['height'])
+            self.driver.execute_async_script("""
+              var editor = arguments[0], done = arguments[1];
+              var canvas = document.createElement('canvas');
+              canvas.width = 800;
+              canvas.height = 400;
+              canvas.getContext('2d').fillRect(0, 0, 800, 400);
+              canvas.toBlob(function(blob) {
+                var transfer = new DataTransfer();
+                transfer.items.add(new File([blob], 'fit.png',
+                                            {type: 'image/png'}));
+                editor.dispatchEvent(new DragEvent('drop', {
+                  bubbles: true, cancelable: true, dataTransfer: transfer
+                }));
+                done();
+              });
+            """, editor)
+            self.wait(lambda d: 'fit.png' in editor.get_property('value'))
+            tc.submit('preview')
+            preview = self.check_image('#ticketchange .comment')
+            tc.submit('submit')
+            tc.url(r'.*/ticket/%s#comment:1' % tid)
+            saved = self.check_image('#changelog .comment')
+            # The display size must be smaller than the stored image.
+            self.assertLess(preview[2], 800)
+            self.assertLess(saved[2], 800)
+            self.driver.set_window_size(510, size['height'])
+            self.assertLess(self.check_image('#changelog .comment')[2],
+                            saved[2])
+            ticket = Ticket(self._testenv.get_trac_environment(), tid)
+            ticket['description'] = '[[Image(ticket:%s:fit.png)]]' % tid
+            ticket.save_changes('admin')
+            self._tester.go_to_ticket(tid)
+            self.check_image('#ticketbox .description .searchable')
+        finally:
+            self.driver.set_window_size(size['width'], size['height'])
+
+    def check_image(self, selector):
+        widths = self.wait(lambda d: d.execute_script("""
+          var comment = document.querySelector(arguments[0]);
+          var image = comment && comment.querySelector('img');
+          if (!image || image.naturalWidth !== 800)
+            return false;
+          var inner = comment.getBoundingClientRect();
+          var box = image.getBoundingClientRect();
+          return [inner.right, box.right, box.width, box.height];
+        """, selector))
+        right, image_right, displayed_width, displayed_height = widths
+        self.assertLessEqual(image_right, right + 1, widths)
+        self.assertAlmostEqual(displayed_width, displayed_height * 2,
+                               delta=2)
+        return widths
+
+
+class TestTicketDropOnComment(TicketEditorDropTestCase):
+
+    def runTest(self):
+        """Files dropped on a comment are uploaded and inserted in that draft."""
+        tid = self._tester.create_ticket()
+        env = self._testenv.get_trac_environment()
+        existing = Attachment(env, 'ticket', tid)
+        existing.author = 'admin'
+        existing.insert('drop.png', BytesIO(b'existing'), 8)
+        self._tester.go_to_ticket(tid)
+        self.expand_modify_ticket()
+        self.choose('comment', 'markdown')
+        self.wait_for_format('comment', 'markdown')
+        self.type_text('#comment', 'Keep my draft')
+        self.drop_files('#comment', 'drop.png')
+        draft = self.find('#comment')
+        self.wait(lambda d: 'notes.txt' in draft.get_property('value'))
+        text = draft.get_property('value')
+        self.assertIn('Keep my draft', text)
+        self.assertIn('![drop.2.png](<', text)
+        self.assertIn('[notes.txt](<', text)
+        tc.submit('submit')
+        tc.url(r'.*/ticket/%s#comment:1' % tid)
+        self.wait(lambda d: d.execute_script(
+            "return document.querySelector('#changelog img')?.naturalWidth === 1"))
+        self.assertIn('/notes.txt', self.find(
+            '#changelog .comment a[href*="notes.txt"]').get_attribute('href'))
+
+
+class TestTicketDropInsertHandlerFailure(TicketEditorDropTestCase):
+
+    def runTest(self):
+        """An insertion handler failure does not strand the comment draft."""
+        tid = self._tester.create_ticket()
+        self._tester.go_to_ticket(tid)
+        self.expand_modify_ticket()
+        editor = self.find('#comment')
+        self.type_text('#comment', 'Keep this comment')
+        self.driver.execute_script("""
+          jQuery(arguments[0]).off('trac:attachment-uploaded')
+            .on('trac:attachment-uploaded', function() { throw new Error(); });
+        """, editor)
+        self.drop_files('#comment', 'insert-error.png')
+        self.wait(lambda d: self.find('#comment + p.error').is_displayed())
+        self.wait(lambda d: len(self.find_all('#attachments .trac-attachment-name')) == 2)
+        self.assertEqual('Keep this comment', editor.get_property('value'))
+        tc.submit('submit')
+        tc.url(r'.*/ticket/%s#comment:1' % tid)
+        self.assertIn('Keep this comment', self.find('#changelog .comment').text)
+
+
+class TestTicketDropReadOnlyTimeout(TicketEditorDropTestCase):
+
+    def runTest(self):
+        """An editor that stays read-only releases the insertion queue."""
+        tid = self._tester.create_ticket()
+        self._tester.go_to_ticket(tid)
+        self.expand_modify_ticket()
+        editor = self.find('#comment')
+        self.type_text('#comment', 'Keep this draft')
+        # Set readOnly synchronously after drop, before an upload can complete.
+        self.driver.execute_script("""
+          var editor = arguments[0];
+          var transfer = new DataTransfer();
+          transfer.items.add(new File(['notes'], 'wait.txt', {type: 'text/plain'}));
+          editor.dispatchEvent(new DragEvent('drop', {
+            bubbles: true, cancelable: true, dataTransfer: transfer
+          }));
+          editor.readOnly = true;
+        """, editor)
+        self.wait(lambda d: self.find('#comment + p.error').is_displayed())
+        self.driver.execute_script('arguments[0].readOnly = false;', editor)
+        self.assertEqual('Keep this draft', editor.get_property('value'))
+        tc.submit('submit')
+        tc.url(r'.*/ticket/%s#comment:1' % tid)
+        self.assertIn('Keep this draft', self.find('#changelog .comment').text)
+
+
+class TestTicketDropOnNewDescription(TicketEditorDropTestCase):
+
+    def runTest(self):
+        """Draft files survive preview and are sent only when creating."""
+        env = self._testenv.get_trac_environment()
+        query = "SELECT COUNT(*) FROM ticket"
+        count = env.db_query(query)[0][0]
+        tc.go(self._tester.url + '/newticket')
+        self.type_text('#field-summary', 'New ticket with dropped files')
+        self.choose('field_description', 'markdown')
+        self.wait_for_format('field_description', 'markdown')
+        self.type_text('#field-description', '## Draft text')
+        self.drop_files('#field-description', 'preview (1).png')
+        self.wait(lambda d: len(self.find_all('.trac-draft-attachments li')) == 2)
+        self.assertEqual(count, env.db_query(query)[0][0])
+        self.find('#propertyform input[name="preview"]').click()
+        self.wait(lambda d: self.find_all('#ticket .description #Drafttext')
+                  and self.find('#propertyform input[name="submit"]').is_enabled())
+        self.assertEqual(2, len(self.find_all('.trac-draft-attachments li')))
+        self.assertEqual(count, env.db_query(query)[0][0])
+        self.find('#propertyform input[name="submit"]').click()
+        self.wait(lambda d: '/ticket/' in d.current_url)
+        self._tester.ticketcount += 1
+        self.wait(lambda d: d.execute_script(
+            "return document.querySelector('#ticket .description img')?.naturalWidth === 1"))
+        self.assertEqual(count + 1, env.db_query(query)[0][0])
+        self.assertEqual(2, len(list(Attachment.select(
+            env, 'ticket', int(self.driver.current_url.rsplit('/', 1)[1])))))
+        self.assertTrue(self.find_all('#ticket .description a[href*="notes.txt"]'))
+
+
+class TestTicketOptimizeDraftAttachment(TicketEditorDropTestCase):
+
+    def runTest(self):
+        """An oversized image queued in the draft uploads on creation only."""
+        env = self._testenv.get_trac_environment()
+        limit = env.config.getint('attachment', 'max_size')
+        query = "SELECT COUNT(*) FROM attachment"
+        count = env.db_query(query)[0][0]
+        tc.go(self._tester.url + '/newticket')
+        self.type_text('#field-summary', 'Create with optimized image')
+        editor = self.find('#field-description')
+        self.type_text('#field-description', 'Keep the description')
+        self.driver.execute_async_script("""
+          var editor = arguments[0], limit = arguments[1];
+          var done = arguments[arguments.length - 1];
+          var canvas = document.createElement('canvas');
+          canvas.width = 800;
+          canvas.height = 600;
+          var ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#6a3211';
+          ctx.fillRect(0, 0, 800, 600);
+          canvas.toBlob(function(blob) {
+            var transfer = new DataTransfer();
+            transfer.items.add(new File([blob, new Uint8Array(limit)],
+                                        'draft-large.jpg',
+                                        {type: 'image/jpeg'}));
+            editor.dispatchEvent(new DragEvent('drop', {
+              bubbles: true, cancelable: true, dataTransfer: transfer
+            }));
+            done();
+          }, 'image/jpeg');
+        """, editor, limit)
+        self.wait(lambda d: self.find_all('.trac-draft-attachments li'))
+        self.assertEqual(count, env.db_query(query)[0][0])
+        self.find('#propertyform input[name="submit"]').click()
+        self.wait(lambda d: '/ticket/' in d.current_url)
+        self._tester.ticketcount += 1
+        tid = int(self.driver.current_url.rsplit('/', 1)[1])
+        attachment = Attachment(env, 'ticket', tid, 'draft-large.jpg')
+        self.assertGreater(attachment.size, 0)
+        self.assertLessEqual(attachment.size, limit)
+        self.assertIn('Keep the description', self.find('#ticket').text)
+
+
+class TestTicketMarkdownAttachment(MarkdownEditorTestCase):
+    def runTest(self):
+        """Insert ticket attachments using the row menu and image picker."""
+        from selenium.webdriver.support.ui import Select
+
+        tid = self._tester.create_ticket()
+        env = self._testenv.get_trac_environment()
+        filename = 'image [1], test.png'
+        for name in (filename, 'second.png'):
+            attachment = Attachment(env, 'ticket', tid)
+            attachment.author = 'admin'
+            attachment.insert(name, BytesIO(b'image'), 5)
+        self._tester.go_to_ticket(tid)
+        self.expand_modify_ticket()
+        self.find('#trac-up-attachments').click()
+
+        picker = '.trac-image-picker'
+        description = '#field-description'
+        self.type_text(description, '')
+        self.toolbar_button(description, 'img').find_element(
+            'css selector', 'svg').click()
+        select = Select(self.find(picker + ' select'))
+        self.assertFalse(self.find(picker + ' button').is_enabled())
+        select.select_by_value('manual')
+        self.find(picker + ' button').click()
+        self.assertEqual('[[Image()]]',
+                         self.find(description).get_property('value'))
+        self.assertFalse(self.find_all(picker))
+        self.type_text(description, '')
+        self.toolbar_button(description, 'img').click()
+        Select(self.find(picker + ' select')).select_by_visible_text('second.png')
+        self.find(picker + ' button').click()
+        self.assertEqual('[[Image(ticket:%s:"second.png")]]' % tid,
+                         self.find(description).get_property('value'))
+
+        self.choose('comment', 'markdown')
+        self.wait_for_format('comment', 'markdown')
+
+        toggle = '#attachments .trac-attachment-actions-toggle'
+        menu = '#attachments .trac-attachment-actions-menu'
+        self.find(toggle).click()
+        self.find(menu + ' [data-insert=link]').click()
+        self.find('#comment').send_keys("\n\n")
+        self.find(toggle).click()
+        self.find(menu + ' [data-insert=image]').click()
+        self.find('#comment').send_keys("\n\n")
+        self.toolbar_button('#comment', 'img').click()
+        select = Select(self.find(picker + ' select'))
+        self.assertIn(filename, [option.text for option in select.options])
+        select.select_by_visible_text('second.png')
+        self.find(picker + ' button').click()
+        self.assertIn('![second.png](<',
+                      self.find('#comment').get_property('value'))
+        tc.submit('submit')
+        tc.url(r'.*/ticket/%s#comment:1' % tid)
+        link = self.find('#changelog .comment a[href*="/attachment/ticket/"]')
+        images = self.find_all('#changelog .comment img')
+        self.assertIn('/attachment/ticket/%s/' % tid, link.get_attribute('href'))
+        self.assertEqual(2, len(images))
+        first_src = images[0].get_attribute('src')
+        self.assertIn('/raw-attachment/ticket/%s/' % tid, first_src)
+        self.assertTrue(images[1].get_attribute('src').endswith('/second.png'))
+
+        tc.go('%s/ticket/%s?cnum_edit=1#comment:1' % (self._tester.url, tid))
+        self.choose('edited_comment', 'markdown')
+        self.wait_for_format('edited_comment', 'markdown')
+        area = '#trac-comment-editor textarea'
+        self.type_text(area, '')
+        self.toolbar_button(area, 'img').click()
+        Select(self.find(picker + ' select')).select_by_visible_text(filename)
+        self.find(picker + ' button').click()
+        self.assertIn('![](<', self.find(area).get_property('value'))
+        tc.submit('edit_comment')
+        tc.url(r'.*/ticket/%s#comment:1' % tid)
+        updated = self.find_all('#changelog .comment img')
+        self.assertEqual(1, len(updated))
+        self.assertEqual(first_src, updated[0].get_attribute('src'))
+
+
+class TestCommentKeyboardControls(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Reach Reply and Edit from the comment heading without hovering."""
+        from selenium.webdriver.common.by import By
+        from selenium.webdriver.common.keys import Keys
+
+        tid = self._tester.create_ticket()
+        self._tester.add_comment(tid, 'Keyboard comment controls')
+        self._tester.go_to_ticket(tid)
+        driver = b.driver
+        # Start at the final link in the heading, without moving the pointer.
+        driver.execute_script("""
+            const header = document.getElementById('comment:1');
+            const links = header.querySelectorAll('a[href]');
+            links[links.length - 1].focus();
+        """)
+        for form in ('reply-to-comment-1', 'edit-comment-1'):
+            driver.switch_to.active_element.send_keys(Keys.TAB)
+            button = driver.find_element(By.CSS_SELECTOR,
+                                         '#' + form + ' input[type=submit]')
+            self.assertEqual(button, driver.switch_to.active_element, form)
+            self.assertTrue(button.is_displayed(), form)
+
+
+class TestTicketMarkdownEditComment(MarkdownEditorTestCase):
+    def runTest(self):
+        """Switch the format of an existing comment while editing it."""
+        tid = self._tester.create_ticket()
+        self._tester.go_to_ticket(tid)
+        original = "'''bold''' and ''it''\n\n{{{\n#!python\nprint(1)\n}}}"
+        tc.formvalue('propertyform', 'comment', original)
+        tc.submit('submit')
+        field = 'edited_comment'
+        area = '#trac-comment-editor textarea'
+
+        # switching only keeps the saved text and creates no history
+        tc.go('%s/ticket/%s?cnum_edit=1#comment:1' % (self._tester.url, tid))
+        self.assertEqual('wiki', self.format_of(field))
+        self.choose(field, 'markdown')
+        self.wait_for_format(field, 'markdown')
+        self.assertTrue(self.toolbar_displayed(area))
+        env = self._testenv.get_trac_environment()
+        if get_pygments_renderer(env):
+            code = "```python\nprint(1)\n```"
+        else:
+            # Without Pygments, preserve the Wiki processor for round-trips.
+            code = "```trac-wiki\n{{{\n#!python\nprint(1)\n}}}\n```"
+        self.assertEqual("**bold** and *it*\n\n" + code,
+                         self.find(area).get_property('value').strip())
+        self.choose(field, 'wiki')
+        self.wait_for_format(field, 'wiki')
+        self.assertEqual(original,
+                         self.find(area).get_property('value').strip())
+        self.choose(field, 'markdown')
+        self.wait_for_format(field, 'markdown')
+        tc.submit('edit_comment')
+        tc.url(r'.*/ticket/%s#comment:1' % tid)
+        self.assertFalse(self.find_all('#changelog .trac-lastedit'))
+
+        # a change in Markdown
+        tc.go('%s/ticket/%s?cnum_edit=1#comment:1' % (self._tester.url, tid))
+        self.choose(field, 'markdown')
+        self.wait_for_format(field, 'markdown')
+        self.type_text(area, "## New text")
+        self.select_text(area, 7, 11)
+        self.toolbar_button(area, 'em').click()
+        self.wait(lambda d: self.find_all(
+            '#trac-comment-editor + .comment h2 em'))
+        # unsupported text is refused and kept
+        unsupported = "```\n```"
+        self.type_text(area, unsupported)
+        tc.submit('edit_comment')
+        self.assertIn('Empty code blocks',
+                      self.find('#trac-preview-warning').text)
+        self.assertEqual('markdown', self.format_of(field))
+        self.assertEqual(unsupported,
+                         self.find(area).get_property('value').strip())
+        tc.submit('cancel_comment')
+        tc.url(r'.*/ticket/%s#comment:1$' % tid)
+        self.assertFalse(self.find_all('#trac-comment-editor'))
+        tc.go('%s/ticket/%s?cnum_edit=1#comment:1' % (self._tester.url, tid))
+        self.assertEqual('markdown', self.format_of(field))
+        self.assertIn("**bold** and *it*",
+                      self.find(area).get_property('value'))
+        self.type_text(area, "## New *text*")
+        tc.submit('edit_comment')
+        tc.url(r'.*/ticket/%s#comment:1' % tid)
+        self.assertTrue(self.find_all('#changelog .comment h2 em'))
+        self.assertTrue(self.find_all('#changelog .trac-lastedit'))
+
+
+class TestTicketMarkdownDescription(MarkdownEditorTestCase):
+    def runTest(self):
+        """Save Wiki-only formatting after Markdown conversion is refused."""
+        # a ticket from before Markdown, whose text can't be converted
+        env = self._testenv.get_trac_environment()
+        ticket = Ticket(env)
+        original = "\n= Title =\n" + "> " * 21 + "quote\ntrailing spaces  "
+        ticket.populate({'summary': 'Legacy', 'reporter': 'admin',
+                         'description': original})
+        tid = ticket.insert()
+        self._tester.ticketcount += 1
+        self._tester.go_to_ticket(tid)
+        self.expand_modify_ticket()
+        field = 'field_description'
+        area = '#field-description'
+        # no equivalent in Markdown: the format stays
+        self.choose(field, 'markdown')
+        self.wait(lambda d: 'too many nested blocks' in self.error_text(field))
+        self.assertEqual('wiki', self.format_of(field))
+        # the ticket can still be commented without touching the description
+        tc.formvalue('propertyform', 'comment', 'Thank you')
+        tc.submit('submit')
+        tc.url(r'.*/ticket/%s#comment:1' % tid)
+        self.assertEqual(original, self.find(area).get_property('value'))
+        self.assertFalse(self.find_all('#changelog .trac-field-description'))
+        # Editing in Wiki keeps the formatting and whitespace.
+        self.expand_modify_ticket()
+        textarea = self.find(area)
+        textarea.send_keys("\nmore")
+        tc.submit('submit')
+        tc.url(r'.*/ticket/%s#comment:2' % tid)
+        self.assertEqual('wiki', self.format_of(field))
+        self.assertEqual(original + "\nmore",
+                         self.find(area).get_property('value'))
+
+
+class TestTicketMarkdownRevertDescription(MarkdownEditorTestCase):
+    def runTest(self):
+        """Reverting a Markdown draft restores the saved Wiki and its mode."""
+        env = self._testenv.get_trac_environment()
+        original = "= Title =\n''original''"
+        ticket = Ticket(env)
+        ticket.populate({'summary': 'Revert description', 'reporter': 'admin',
+                         'description': original})
+        tid = ticket.insert()
+        self._tester.ticketcount += 1
+        self._tester.go_to_ticket(tid)
+        self.expand_modify_ticket()
+        field = 'field_description'
+        area = '#field-description'
+        self.choose(field, 'markdown')
+        self.wait_for_format(field, 'markdown')
+        unsupported = "```\n```"
+        self.type_text(area, unsupported)
+        self.wait(lambda d: 'Empty code blocks' in
+                  self.find('#trac-preview-warning').text)
+        self.assertFalse(self.find_all('#ticket .description .searchable'))
+        self.assertEqual(unsupported,
+                         self.find(area).get_property('value'))
+        baseline = 'input[name="markdown_baseline_field_description"]'
+        original_baseline = self.find(baseline).get_property('value')
+        self.assertTrue(original_baseline)
+        tc.submit('preview')
+        self.assertFalse(self.find_all('#ticket .description .searchable'))
+        self.assertEqual(unsupported,
+                         self.find(area).get_property('value'))
+        self.assertEqual('markdown', self.format_of(field))
+        self.assertEqual(original_baseline,
+                         self.find(baseline).get_property('value'))
+        self.expand_modify_ticket()
+        self.type_text(area, '# New title\n\n*changed*')
+        self.wait(lambda d: self.find_all('#ticket .description .searchable'))
+        revert = '#ticketchange button[name=revert_description]'
+        self.wait(lambda d: self.find_all(revert))
+        self.find(revert).click()
+        self.wait_for_format(field, 'wiki')
+        self.assertEqual(original, self.find(area).get_property('value'))
+        self.assertTrue(self.toolbar_displayed(area))
+
+        tc.formvalue('propertyform', 'comment', 'Keeping the description')
+        tc.submit('submit')
+        tc.url(r'.*/ticket/%s#comment:1' % tid)
+        ticket = Ticket(env, tid)
+        self.assertEqual(original, ticket['description'])
+        self.assertNotIn('description', ticket.get_change(1)['fields'])
 
 
 class TestTicketNoSummary(FunctionalTestCaseSetup):
@@ -191,7 +1791,7 @@ class TestTicketAltFormats(FunctionalTestCaseSetup):
         summary = random_sentence(5)
         summary_bytes = summary.encode('utf-8')
         self._tester.create_ticket(summary)
-        for fmt in ('Comma-delimited Text', 'Tab-delimited Text', 'RSS Feed'):
+        for fmt in ('CSV', 'TSV', 'RSS Feed'):
             code, content = tc.download_link(fmt)
             self.assertEqual(200, code)
             if content.find(summary_bytes) < 0:
@@ -204,7 +1804,7 @@ class TestTicketCSVFormat(FunctionalTestCaseSetup):
     def runTest(self):
         """Download ticket in CSV format"""
         self._tester.create_ticket()
-        code, csv = tc.download_link('Comma-delimited Text')
+        code, csv = tc.download_link('CSV')
         if not csv.startswith(b'\xef\xbb\xbfid,summary,'): # BOM
             raise AssertionError('Bad CSV format: %r' % csv)
 
@@ -213,7 +1813,7 @@ class TestTicketTabFormat(FunctionalTestCaseSetup):
     def runTest(self):
         """Download ticket in Tab-delimited format"""
         self._tester.create_ticket()
-        code, tab = tc.download_link('Tab-delimited Text')
+        code, tab = tc.download_link('TSV')
         if not tab.startswith(b'\xef\xbb\xbfid\tsummary\t'): # BOM
             raise AssertionError('Bad tab delimited format: %r' % tab)
 
@@ -467,6 +2067,44 @@ class TestTicketQueryLinksQueryModuleDisabled(FunctionalTestCaseSetup):
             enable_query_module(True)
 
 
+class TestTicketQueryNarrowFilters(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Filters fit a narrow viewport, including dynamically added rows."""
+        driver = b.driver
+        window = driver.get_window_size()
+        try:
+            driver.set_window_size(520, 850)
+            tc.go(self._tester.url + '/query?summary=~FilterLayout'
+                  '&time=2025-01-01..2025-12-31&col=id&col=summary')
+            self.check_controls(3)
+            driver.execute_script("""
+                const add = document.getElementById('add_filter_0');
+                add.value = 'keywords';
+                add.dispatchEvent(new Event('change', {bubbles: true}));
+            """)
+            self.check_controls(4)
+        finally:
+            driver.set_window_size(window['width'], window['height'])
+
+    def check_controls(self, text_count):
+        viewport, right, fields, outside = b.driver.execute_script("""
+            const box = document.getElementById('filters');
+            const bounds = box.getBoundingClientRect();
+            const controls = box.querySelectorAll('input[type=text], select');
+            const outside = Array.from(controls).filter(el => {
+                const rect = el.getBoundingClientRect();
+                return !rect.width || rect.left < bounds.left - 1 ||
+                       rect.right > bounds.right + 1;
+            });
+            return [document.documentElement.clientWidth, bounds.right,
+                    box.querySelectorAll('input[type=text]').length,
+                    outside.map(el => el.name)];
+        """)
+        self.assertLessEqual(right, viewport + 1)
+        self.assertEqual(text_count, fields)
+        self.assertEqual([], outside)
+
+
 class TestTicketQueryOrClause(FunctionalTestCaseSetup):
     @tc.javascript_disabled
     def runTest(self):
@@ -488,6 +2126,35 @@ class TestTicketQueryOrClause(FunctionalTestCaseSetup):
         tc.notfind('TestTicketQueryOrClause0')
         for i in (1, 2):
             tc.find('TestTicketQueryOrClause%s' % i)
+
+
+class TestTicketLongPropertyLabels(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Long field labels fit their cells in the editor and preview."""
+        config = self._testenv.get_trac_environment().config
+        try:
+            config.set('ticket-custom', 'contactprimary', 'text')
+            config.set('ticket-custom', 'contactprimary.label',
+                       'CustomerNotificationContactPrimary')
+            config.save()
+            self._tester.go_to_ticket()
+            tc.formvalue('propertyform', 'field-summary', 'Contact details')
+            tc.formvalue('propertyform', 'field-contactprimary', 'Primary')
+            tc.submit('preview')
+            for selector in ('label[for="field-contactprimary"]',
+                             '#h_contactprimary'):
+                with self.subTest(selector=selector):
+                    width, content = b.driver.execute_script("""
+                        const field = document.querySelector(arguments[0]);
+                        const cell = field.closest('th');
+                        return [cell.clientWidth, cell.scrollWidth];
+                    """, selector)
+                    self.assertGreater(width, 0)
+                    self.assertLessEqual(content, width + 1)
+        finally:
+            config.remove('ticket-custom', 'contactprimary')
+            config.remove('ticket-custom', 'contactprimary.label')
+            config.save()
 
 
 class TestTicketCustomFieldTextNoFormat(FunctionalTestCaseSetup):
@@ -814,6 +2481,40 @@ class TestReportDynamicVariables(FunctionalTestCaseSetup):
                 (ticket_id2, summary))
 
 
+class TestTicketTablesNarrowLayout(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Wide ticket results scroll without widening the page."""
+        summary = 'WideTicketResult' * 10
+        self._tester.create_ticket(summary)
+        driver = b.driver
+        size = driver.get_window_size()
+        try:
+            driver.set_window_size(520, 850)
+            query = '/query?status=new&col=id&col=summary'
+            for path in (query, '/report/1'):
+                with self.subTest(path=path):
+                    tc.go(self._tester.url + path)
+                    dimensions = driver.execute_script(
+                        """
+                        const table = document.querySelector('table.tickets');
+                        const box = table.parentElement;
+                        box.focus();
+                        box.scrollLeft = box.scrollWidth;
+                        return [document.documentElement.clientWidth,
+                                document.documentElement.scrollWidth,
+                                box.clientWidth, box.scrollWidth,
+                                box.scrollLeft,
+                                document.activeElement === box];
+                        """)
+                    viewport, page, box, content, scrolled, focused = dimensions
+                    self.assertLessEqual(page, viewport + 1, dimensions)
+                    self.assertLess(box, content, dimensions)
+                    self.assertGreater(scrolled, 0, dimensions)
+                    self.assertTrue(focused, dimensions)
+        finally:
+            driver.set_window_size(size['width'], size['height'])
+
+
 class TestReportSorting(FunctionalTestCaseSetup):
     def runTest(self):
         """Test sorting of report.
@@ -838,18 +2539,18 @@ class TestReportSorting(FunctionalTestCaseSetup):
         tc.follow(sort_text)  # Sort descending
         tc.find(sort_href_asc)
         find_table_entries(tuple(reversed(tid)))
-        # Sort order preserved when submitting preferences form.
-        sort_href_desc = r'href="/report/1\?sort=summary"'
-        sort_href_asc = r'href="/report/1\?asc=1&amp;sort=summary"'
-        tc.find(sort_href_asc)
+        # Submitting preferences preserves both the sort and the explicit
+        # page size; subsequent sort links must preserve that size too.
+        tc.find(r'href="/report/1\?asc=1&amp;sort=summary"')
         tc.follow(r'\bSummary\b')
-        tc.find(sort_href_desc)
+        tc.find(r'href="/report/1\?sort=summary"')
+        tc.formvalue('trac-report-prefs', 'max', '17')
         tc.submit(formname='trac-report-prefs')
-        tc.find(sort_href_desc)
+        tc.find(r'href="/report/1\?max=17&amp;sort=summary"')
         tc.follow(r'\bSummary\b')
-        tc.find(sort_href_asc)
+        tc.find(r'href="/report/1\?asc=1&amp;max=17&amp;sort=summary"')
         tc.submit(formname='trac-report-prefs')
-        tc.find(sort_href_asc)
+        tc.find(r'href="/report/1\?asc=1&amp;max=17&amp;sort=summary"')
 
 
 class TestMilestone(FunctionalTestCaseSetup):
@@ -873,6 +2574,107 @@ class TestMilestone(FunctionalTestCaseSetup):
         tc.find('<a class="milestone" href="/milestone/%(name)s" '
                 'title="Due in .+ (.+)">%(name)s</a>'
                 % {'name': name})
+
+
+class TestCompactRoadmap(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Keep roadmap summaries dense without losing links or filters."""
+        env = self._testenv.get_trac_environment()
+        now = datetime_now(utc)
+        name = random_unique_camel()
+        upcoming, overdue, undated, completed = [
+            name + suffix for suffix in ('Upcoming', '過去' * 24,
+                                         'Undated', 'Completed')
+        ]
+        for title, due, done in (
+            (upcoming, now + timedelta(days=2), None),
+            (overdue, now - timedelta(days=2), None),
+            (undated, None, None),
+            (completed, None, now - timedelta(days=1)),
+        ):
+            milestone = Milestone(env)
+            milestone.name = title
+            milestone.due = due
+            milestone.completed = done
+            if title == upcoming:
+                milestone.description = '\n\n'.join(
+                    ['Roadmap description with WikiStart'] * 12)
+            milestone.insert()
+            self.addCleanup(milestone.delete)
+        self._tester.create_ticket(info={'milestone': upcoming})
+        closed_id = self._tester.create_ticket(info={'milestone': upcoming})
+        closed = Ticket(env, closed_id)
+        closed['status'] = 'closed'
+        closed['resolution'] = 'fixed'
+        closed.save_changes('admin', '')
+        # Retain the sequential ticket IDs used by later functional cases.
+        self.addCleanup(Milestone(env, upcoming).move_tickets, '', 'admin')
+
+        driver = b.driver
+        window = driver.get_window_size()
+        try:
+            driver.set_window_size(1280, 900)
+            self._tester.go_to_roadmap()
+
+            def row(title):
+                return driver.find_element(
+                    'xpath', '//div[contains(@class,"milestone")]/h2/a'
+                             '/em[text()="%s"]/../../..' % title)
+
+            entry = row(upcoming)
+            date = entry.find_element('css selector', '.date')
+            progress = entry.find_element('css selector', '.roadmap-progress')
+            details = entry.find_element('tag name', 'details')
+            description = details.find_element('css selector', '.description')
+            summary = details.find_element('tag name', 'summary')
+            height = entry.rect['height']
+            heading = entry.find_element('css selector', 'h2')
+            self.assertLess(heading.rect['x'], date.rect['x'])
+            self.assertLess(date.rect['x'], progress.rect['x'])
+            self.assertEqual('50%', progress.find_element(
+                'css selector', '.percent').text)
+            links = progress.find_elements('css selector', '.legend a')
+            self.assertEqual(3, len(links))
+            self.assertIn('milestone=' + upcoming,
+                          links[0].get_attribute('href'))
+            self.assertIn('late', row(overdue).find_element(
+                'css selector', '.date').text)
+            self.assertIn('0', row(undated).find_element(
+                'css selector', '.roadmap-no-tickets').text)
+            self.assertFalse(description.is_displayed())
+            summary.send_keys(' ')
+            self.assertTrue(description.is_displayed())
+            self.assertTrue(description.find_element(
+                'link text', 'WikiStart').is_displayed())
+            self.assertGreater(entry.rect['height'], height * 2)
+            summary.send_keys(' ')
+            self.assertFalse(description.is_displayed())
+            self.assertAlmostEqual(height, entry.rect['height'], delta=1)
+
+            driver.set_window_size(420, 900)
+            self.assertLess(date.rect['y'], progress.rect['y'])
+            viewport, list_right, last_row_right = driver.execute_script("""
+              const list = document.querySelector('.roadmap .milestones');
+              const rows = [...list.children];
+              return [document.documentElement.clientWidth,
+                      list.getBoundingClientRect().right,
+                      Math.max(...rows.map(row => row.scrollWidth +
+                                                   row.getBoundingClientRect().left))];
+            """)
+            self.assertLessEqual(list_right, viewport + 1)
+            self.assertLessEqual(last_row_right, viewport + 1)
+
+            tc.notfind('Milestone: +<em>%s</em>' % completed)
+            tc.click('#showcompleted')
+            tc.click('#hidenoduedate')
+            tc.submit(formname='prefs')
+            tc.find('Milestone: +<em>%s</em>' % completed)
+            tc.notfind('Milestone: +<em>%s</em>' % undated)
+            row(upcoming).find_element('css selector', 'h2 a').click()
+            tc.url(self._tester.url + '/milestone/' + upcoming, regexp=False)
+            tc.find('Roadmap description with')
+        finally:
+            driver.set_window_size(window['width'], window['height'])
 
 
 class TestMilestoneAddAttachment(FunctionalTestCaseSetup):
@@ -1082,6 +2884,29 @@ class TestMilestoneGroupedProgress(FunctionalTestCaseSetup):
         tc.find('<form id="stats" class="trac-groupprogress" [^>]+>.*'
                 '<td class="open" style="width: 100%">[ \t\n]+'
                 '<a href="[^"]+" title="1/1 active">', 's')
+
+        driver = b.driver
+        window = driver.get_window_size()
+        try:
+            for width in (500, 820, 1280):
+                driver.set_window_size(width, 850)
+                with self.subTest(width=width):
+                    outside = driver.execute_script("""
+                      const stats = document.getElementById("stats");
+                      const bounds = stats.getBoundingClientRect();
+                      const right = Math.min(bounds.right,
+                                             document.documentElement.clientWidth);
+                      return [...stats.querySelectorAll(
+                        "fieldset, select, th a, td.open a, .percent"
+                      )].filter(el => {
+                        const rect = el.getBoundingClientRect();
+                        return !rect.width || rect.left < bounds.left - 1 ||
+                               rect.right > right + 1;
+                      }).map(el => el.tagName + "." + el.className);
+                    """)
+                    self.assertEqual([], outside)
+        finally:
+            driver.set_window_size(window['width'], window['height'])
 
         # Owner should be obfuscated.
         self._tester.logout()
@@ -1862,9 +3687,37 @@ def functionalSuite(suite=None):
         import trac.tests.functional
         suite = trac.tests.functional.functionalSuite()
     suite.addTest(TestTickets())
+    suite.addTest(TestTicketDetailWidth())
     suite.addTest(TestTicketMaxSummarySize())
     suite.addTest(TestTicketAddAttachment())
+    suite.addTest(TestTicketOptimizeAttachment())
     suite.addTest(TestTicketPreview())
+    suite.addTest(TestTicketWikiCodeCopy())
+    suite.addTest(TestNativeAutoPreview())
+    suite.addTest(TestTicketAutoPreviewRetry())
+    suite.addTest(TestTicketAutoPreviewStale())
+    suite.addTest(TestTicketMarkdownNewTicket())
+    suite.addTest(TestEditorTabOrder())
+    suite.addTest(TestTicketFormattingToolbarIcons())
+    suite.addTest(TestTicketMarkdownComment())
+    suite.addTest(TestTicketMarkdownAttachment())
+    suite.addTest(TestTicketOptimizePanelImage())
+    suite.addTest(TestTicketResizeInlineImage())
+    suite.addTest(TestTicketInlineImageFits())
+    suite.addTest(TestTicketDropOnComment())
+    suite.addTest(TestTicketPasteImageOnComment())
+    suite.addTest(TestTicketPasteImagesKeepPosition())
+    suite.addTest(TestTicketPasteCaretAndComposition())
+    suite.addTest(TestTicketDropInsertHandlerFailure())
+    suite.addTest(TestTicketDropReadOnlyTimeout())
+    suite.addTest(TestTicketDropOnNewDescription())
+    suite.addTest(TestTicketPasteImageOnNewDescription())
+    suite.addTest(TestTicketOptimizeDraftAttachment())
+    suite.addTest(TestTicketAttachmentRefreshUsesFragment())
+    suite.addTest(TestCommentKeyboardControls())
+    suite.addTest(TestTicketMarkdownEditComment())
+    suite.addTest(TestTicketMarkdownDescription())
+    suite.addTest(TestTicketMarkdownRevertDescription())
     suite.addTest(TestTicketNoSummary())
     suite.addTest(TestTicketManipulator())
     suite.addTest(TestTicketAltFormats())
@@ -1878,7 +3731,9 @@ def functionalSuite(suite=None):
     suite.addTest(TestTicketHistoryInvalidCommentVersion())
     suite.addTest(TestTicketQueryLinks())
     suite.addTest(TestTicketQueryLinksQueryModuleDisabled())
+    suite.addTest(TestTicketQueryNarrowFilters())
     suite.addTest(TestTicketQueryOrClause())
+    suite.addTest(TestTicketLongPropertyLabels())
     suite.addTest(TestTicketCustomFieldTextNoFormat())
     suite.addTest(TestTicketCustomFieldTextWikiFormat())
     suite.addTest(TestTicketCustomFieldTextAreaNoFormat())
@@ -1890,8 +3745,10 @@ def functionalSuite(suite=None):
     suite.addTest(TestNewReport())
     suite.addTest(TestReportRealmDecoration())
     suite.addTest(TestReportDynamicVariables())
+    suite.addTest(TestTicketTablesNarrowLayout())
     suite.addTest(TestReportSorting())
     suite.addTest(TestMilestone())
+    suite.addTest(TestCompactRoadmap())
     suite.addTest(TestMilestoneAddAttachment())
     suite.addTest(TestMilestoneClose())
     suite.addTest(TestMilestoneDelete())

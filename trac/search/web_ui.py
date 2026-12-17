@@ -14,24 +14,32 @@
 #
 # Author: Jonas Borgström <jonas@edgewall.com>
 
-import pkg_resources
+from heapq import nlargest
+import hmac
 import re
+from urllib.parse import quote, unquote
 
 from trac.config import IntOption, ListOption
 from trac.core import *
 from trac.perm import IPermissionRequestor
-from trac.search.api import ISearchSource
+from trac.search.api import AnonymousSearchPolicy, ISearchSource
+from trac.util import resource_filename
 from trac.util.datefmt import format_datetime, user_time
 from trac.util.html import Markup, escape, find_element, tag
 from trac.util.presentation import Paginator
 from trac.util.text import quote_query_string
 from trac.util.translation import _
-from trac.web.api import IRequestHandler
+from trac.web.auth import SEARCH_EXCERPTS_COOKIE, SEARCH_FILTERS_COOKIE
+from trac.web.api import HTTPBadRequest, IRequestHandler
 from trac.web.chrome import (INavigationContributor, ITemplateProvider,
                              accesskey, add_link, add_notice, add_stylesheet,
                              add_warning, web_context)
 from trac.wiki.api import IWikiSyntaxProvider
 from trac.wiki.formatter import extract_link
+
+
+_EXCERPTS_ARG = '__trac_search_excerpts'
+_SEARCH_FORM_ARG = '__trac_search_form'
 
 
 class SearchModule(Component):
@@ -90,27 +98,94 @@ class SearchModule(Component):
             return ('opensearch.xml', {},
                     {'content_type': 'application/opensearchdescription+xml'})
 
-        query = req.args.get('q')
+        policy = AnonymousSearchPolicy(self.env)
+        restricted = policy.is_restricted(req)
+        if restricted:
+            query = req.args.getfirst('q')
+            self._check_anonymous_limits(req, policy, query)
+            allowed_filters = policy.allowed_filters()
+            if not allowed_filters:
+                add_warning(req, _("The search is not available without "
+                                   "logging in."))
+        else:
+            query = req.args.get('q')
+            allowed_filters = None
+        sources = self.search_sources
+        if restricted:
+            sources = self._get_public_search_sources(sources, allowed_filters)
         available_filters = []
-        for source in self.search_sources:
-            available_filters.extend(source.get_search_filters(req) or [])
+        filters_by_source = []
+        for source in sources:
+            source_filters = list(source.get_search_filters(req) or ())
+            if restricted:
+                source_filters = [f for f in source_filters
+                                  if f[0] in allowed_filters]
+                names = {f[0] for f in source_filters}
+                filters_by_source.append((source, names))
+            available_filters.extend(source_filters)
         available_filters.sort(key=lambda f: f[1].lower())
 
-        filters = self._get_selected_filters(req, available_filters)
+        preference_id = self._preference_id(req)
+        if req.args.get(_SEARCH_FORM_ARG) == '1':
+            form_args = {_SEARCH_FORM_ARG}
+            if preference_id:
+                show_excerpts = req.args.getbool(_EXCERPTS_ARG, False)
+                self._set_preference_cookie(req, SEARCH_EXCERPTS_COOKIE,
+                                            preference_id if show_excerpts
+                                            else '')
+                form_args.add(_EXCERPTS_ARG)
+            # A reload or a return from login should never resubmit the form.
+            search_args = [(name, value) for name, value in req.arg_list
+                           if name not in form_args]
+            req.redirect(req.href.search(search_args))
+
+        filters = self._get_selected_filters(req, available_filters,
+                                             preference_id,
+                                             use_session=not restricted)
         data = self._prepare_data(req, query, available_filters, filters)
-        if query:
+        data.update(
+            show_excerpts=self._show_excerpts(req, preference_id),
+            excerpt_arg=_EXCERPTS_ARG,
+            search_form_arg=_SEARCH_FORM_ARG,
+            excerpt_cookie=SEARCH_EXCERPTS_COOKIE,
+            preference_id=preference_id,
+            preference_secure=req.scheme == 'https' or self.env.secure_cookies,
+            preference_lifetime=max(0, self.config.getint(
+                'trac', 'auth_cookie_lifetime', 0)),
+        )
+        if query and not (restricted and not allowed_filters):
             noquickjump = req.args.getbool('noquickjump', False)
-            data['quickjump'] = self._check_quickjump(req, noquickjump, query)
+            if not restricted:
+                data['quickjump'] = self._check_quickjump(req, noquickjump,
+                                                          query)
             if query.startswith('!'):
                 query = query[1:]
 
-            terms = self._parse_query(req, query)
+            terms = self._parse_query(req, query, restricted)
             if terms:
-                results = self._do_search(req, terms, filters)
-                if results:
-                    data.update(self._prepare_results(req, filters, results))
-            if noquickjump and filters:
-                req.session['search.filters'] = ','.join(filters)
+                if restricted:
+                    sources = [source for source, names in filters_by_source
+                               if names.intersection(filters)]
+                results = self._do_search(req, terms, filters, restricted,
+                                          sources)
+                if results.num_items:
+                    data.update(self._prepare_results(
+                        req, filters, results,
+                        carry_excerpts=not preference_id and
+                                       data['show_excerpts']))
+            # Paging older results must not replace a newer filter choice.
+            if noquickjump and filters and not restricted and \
+                    'page' not in req.args:
+                saved_filters = ','.join(filters)
+                if preference_id:
+                    self._set_preference_cookie(
+                        req, SEARCH_FILTERS_COOKIE,
+                        preference_id + ':' + quote(saved_filters, safe=''),
+                        httponly=True)
+                else:
+                    # Anonymous users and authenticated users without a
+                    # Trac login cookie (e.g. external authentication).
+                    req.session['search.filters'] = saved_filters
 
         add_stylesheet(req, 'common/css/search.css')
         return 'search.html', data
@@ -121,7 +196,7 @@ class SearchModule(Component):
         return []
 
     def get_templates_dirs(self):
-        return [pkg_resources.resource_filename('trac.search', 'templates')]
+        return [resource_filename('trac.search', 'templates')]
 
     # IWikiSyntaxProvider methods
 
@@ -144,19 +219,58 @@ class SearchModule(Component):
 
     # IRequestHandler helper methods
 
-    def _get_selected_filters(self, req, available_filters):
+    def _preference_id(self, req):
+        auth_cookie = req.incookie.get('trac_auth')
+        if req.is_authenticated and auth_cookie and auth_cookie.value:
+            # The browser needs a login-specific identifier for the excerpt
+            # preference. Keep it distinct from the authentication token.
+            scope = 'trac-search-preferences-v1:' + req.authname
+            return hmac.digest(auth_cookie.value.encode('utf-8'),
+                               scope.encode('utf-8'), 'sha256').hex()
+
+    def _show_excerpts(self, req, preference_id):
+        if preference_id:
+            excerpts = req.incookie.get(SEARCH_EXCERPTS_COOKIE)
+            return bool(excerpts and excerpts.value == preference_id)
+        return req.args.getbool(_EXCERPTS_ARG, False)
+
+    def _set_preference_cookie(self, req, name, value, *, httponly=False):
+        req.outcookie[name] = value
+        cookie = req.outcookie[name]
+        cookie['path'] = req.href.search()
+        cookie['samesite'] = 'Lax'
+        if httponly:
+            cookie['httponly'] = True
+        if req.scheme == 'https' or self.env.secure_cookies:
+            cookie['secure'] = True
+        lifetime = self.config.getint('trac', 'auth_cookie_lifetime', 0)
+        if not value:
+            cookie['max-age'] = 0
+        elif lifetime > 0:
+            cookie['max-age'] = lifetime
+
+    def _get_selected_filters(self, req, available_filters, preference_id,
+                              use_session=True):
         """Return selected filters or the default filters if none was
         selected.
         """
         filters = [f[0] for f in available_filters if f[0] in req.args]
         if not filters:
-            session_filters = req.session.get('search.filters')
+            session_filters = None
+            if preference_id:
+                preference = req.incookie.get(SEARCH_FILTERS_COOKIE)
+                if preference:
+                    scope, _, saved = preference.value.partition(':')
+                    if scope == preference_id:
+                        session_filters = unquote(saved)
+            elif use_session:
+                session_filters = req.session.get('search.filters')
             if session_filters:
                 available_filters_dict = dict([f[0:2]
                                                for f in available_filters])
                 filters = [f for f in session_filters.split(',')
                            if f in available_filters_dict]
-            else:
+            if not filters:
                 filters = [f[0] for f in available_filters
                            if f[0] not in self.default_disabled_filters and
                            (len(f) < 3 or len(f) > 2 and f[2])]
@@ -217,33 +331,81 @@ class SearchModule(Component):
                 terms.append(term)
         return terms
 
-    def _parse_query(self, req, query):
+    def _check_anonymous_limits(self, req, policy, query):
+        """Refuse oversized requests of the public anonymous search with
+        HTTP 400 before any search is performed.
+        """
+        if query and len(query) > policy.MAX_QUERY_LENGTH:
+            raise HTTPBadRequest(_(
+                "The search query is too long. It must be at most "
+                "%(num)s characters.", num=policy.MAX_QUERY_LENGTH))
+        if query and len([t for t in self._get_search_terms(query) if t]) \
+                > policy.MAX_TERMS:
+            raise HTTPBadRequest(_(
+                "The search query has too many terms. It must have at most "
+                "%(num)s terms.", num=policy.MAX_TERMS))
+        if req.args.getint('page', 1, min=1) > policy.MAX_PAGE:
+            raise HTTPBadRequest(_(
+                "Only the first %(num)s pages of the results are available.",
+                num=policy.MAX_PAGE))
+
+    def _parse_query(self, req, query, restricted=False):
         """Parse query and refuse those which would result in a huge result set
         """
         terms = self._get_search_terms(query)
-        if terms and (len(terms) > 1 or
-                      len(terms[0]) >= self.min_query_length):
+        if restricted:
+            # Empty quoted terms match everything and are ignored.
+            terms = [t for t in terms if t]
+            if any(len(t) >= self.min_query_length for t in terms):
+                return terms
+        elif terms and (len(terms) > 1 or
+                        len(terms[0]) >= self.min_query_length):
             return terms
 
         add_warning(req, _('Search query too short. '
                            'Query must be at least %(num)s characters long.',
                            num=self.min_query_length))
 
-    def _do_search(self, req, terms, filters):
-        results = []
-        for source in self.search_sources:
-            results.extend(source.get_search_results(req, terms, filters)
-                           or [])
-        return sorted(results, key=lambda x: x[2], reverse=True)
+    @staticmethod
+    def _get_public_search_sources(sources, allowed_filters):
+        # Resolve the built-in classes here to avoid importing feature modules
+        # while the search package is being initialized. Names on their own
+        # do not identify the provider: a plugin can advertise the same name.
+        from trac.ticket.roadmap import MilestoneModule
+        from trac.ticket.web_ui import TicketModule
+        from trac.versioncontrol.web_ui.changeset import ChangesetModule
+        from trac.wiki.web_ui import WikiModule
 
-    def _prepare_results(self, req, filters, results):
+        source_types = {'wiki': WikiModule, 'ticket': TicketModule,
+                        'milestone': MilestoneModule,
+                        'changeset': ChangesetModule}
+        allowed_types = {source_types[name] for name in allowed_filters}
+        return [source for source in sources if type(source) in allowed_types]
+
+    def _do_search(self, req, terms, filters, restricted, sources):
+        count = 0
+
+        def iter_results():
+            nonlocal count
+            for source in sources:
+                for result in source.get_search_results(req, terms, filters) \
+                        or ():
+                    count += 1
+                    yield result
+
+        size = self.RESULTS_PER_PAGE
         page = req.args.getint('page', 1, min=1)
-        try:
-            results = Paginator(results, page - 1, self.RESULTS_PER_PAGE)
-        except TracError:
+        results = nlargest(page * size, iter_results(), key=lambda r: r[2])
+        if restricted:
+            count = min(count, AnonymousSearchPolicy.MAX_PAGE * size)
+        if count and (page - 1) * size >= count:
             add_warning(req, _("Page %(page)s is out of range.", page=page))
             page = 1
-            results = Paginator(results, page - 1, self.RESULTS_PER_PAGE)
+        start = (page - 1) * size
+        return Paginator(results[start:start + size], page - 1, size, count)
+
+    def _prepare_results(self, req, filters, results, carry_excerpts):
+        page = results.page + 1
 
         for idx, result in enumerate(results):
             results[idx] = {'href': result[0], 'title': result[1],
@@ -252,6 +414,8 @@ class SearchModule(Component):
 
         search_args = [('q', req.args.get('q')), ('noquickjump', '1')]
         search_args.extend((filter_, 'on') for filter_ in filters)
+        if carry_excerpts:
+            search_args.append((_EXCERPTS_ARG, 'on'))
 
         pagedata = []
         shown_pages = results.get_shown_pages(21)

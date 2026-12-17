@@ -59,7 +59,6 @@ import atexit
 import os
 import subprocess
 import unittest
-from pkg_resources import parse_version
 
 try:
     from svn import core
@@ -76,7 +75,7 @@ else:
 import trac
 from trac.test import TestSetup, TestCaseSetup
 from trac.tests.functional.better_twill import b, tc, selenium
-from trac.util import create_file, read_file
+from trac.util import create_file, parse_version, read_file
 
 
 internal_error = 'Trac detected an internal error:'
@@ -147,13 +146,12 @@ if selenium:
             self.functional_test_log = \
                 os.path.join(env_path, 'functional-testing.log')
 
-            tc.init(port, server_port)
-            self._testenv.start()
             try:
+                tc.init(port, server_port)
+                self._testenv.start()
                 self._tester = self.tester_class(baseurl)
             except:
-                self._testenv.stop()
-                tc.close()
+                self.tearDown()
                 raise
             self.fixture = (self._testenv, self._tester)
 
@@ -161,8 +159,11 @@ if selenium:
 
         def tearDown(self):
             atexit.unregister(self.tearDown)
-            self._testenv.close()
-            tc.close()
+            # The browser can still request resources while quitting.
+            try:
+                tc.close()
+            finally:
+                self._testenv.close()
 
 
     class FunctionalTestCaseSetup(TestCaseSetup):

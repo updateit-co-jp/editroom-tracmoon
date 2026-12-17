@@ -7,6 +7,11 @@
  margin-right: auto;
 }
 
+/* Ticket detail pages need room for property tables and discussion. */
+#content.ticket.trac-ticket-detail {
+ width: 80em;
+}
+
 #content.ticket .trac-topnav {
  float: none;
  text-align: right;
@@ -95,6 +100,7 @@
 #ticketbox table.properties > tbody > tr > th {
  color: #663;
  font-weight: normal;
+ overflow-wrap: anywhere;
  text-align: left;
  width: 20%;
 }
@@ -118,6 +124,17 @@
 }
 #ticketbox .trac-noreplybutton {
  display: none;
+}
+
+/* Fit rendered images to the available ticket text width, regardless of
+ * the attachment dimensions. Do not upscale small images or distort them
+ * if the Wiki markup specifies height explicitly. */
+#ticketbox .description .searchable img,
+#changelog .comment img,
+#ticketchange .comment img {
+ box-sizing: border-box;
+ max-width: 100%;
+ object-fit: contain;
 }
 
 /* Change History */
@@ -225,7 +242,6 @@ ul.children > li.child {
 }
 .trac-ticket-buttons {
  clear: right;
- visibility: hidden;
  float: right;
 }
 .trac-ticket-buttons form {
@@ -289,7 +305,6 @@ button.trac-revert, button.trac-revert:hover {
  -moz-user-select: text;
 }
 button.trac-revert:hover { background-color: #eee; color: #555; }
-button.trac-revert div { display: none; }
 
 form .field { margin-top: .75em; width: 100% }
 form .field fieldset { margin-left: 1px; margin-right: 1px }
@@ -321,6 +336,7 @@ form .field fieldset { margin-left: 1px; margin-right: 1px }
 #properties table.trac-properties > tbody > tr > th,
 #properties table.trac-properties > colgroup > col.th {
  overflow: hidden;
+ overflow-wrap: anywhere;
  padding: .4em;
  text-align: right;
  vertical-align: middle;
@@ -339,7 +355,6 @@ form .field fieldset { margin-left: 1px; margin-right: 1px }
 #properties table.trac-properties > tbody > tr > td.col2 > label { float: left; margin-right: 0.5em; }
 #properties table.trac-properties > tbody > tr > td > select { max-width: 100% }
 #properties table.trac-properties > tbody > tr > td > span.hint { display: block; line-height: 100%; text-align: right }
-#properties table.trac-properties > tbody > tr > td > label.trac-textarea-hint { line-height: 100%; margin-bottom: 1em }
 
 #action { line-height: 2em }
 
@@ -354,3 +369,145 @@ fieldset.radio legend {
 fieldset.radio label { padding-right: 1em }
 
 #content.ticket .trac-nav a { margin-left: 1em; }
+
+#attachments dt.trac-attachment-has-actions {
+  list-style: none;
+  position: relative;
+}
+.trac-attachment-actions {
+  left: -1.5em;
+  position: absolute;
+  top: 0;
+}
+.trac-attachment-actions-toggle {
+  background: #eee;
+  border: 1px solid #bbb;
+  border-radius: .2em;
+  color: #222;
+  cursor: pointer;
+  font: inherit;
+  height: 1em;
+  line-height: 1;
+  padding: 0;
+  width: 1.15em;
+}
+.trac-attachment-actions-menu {
+  background: #fff;
+  border: 1px solid #bbb;
+  border-radius: .2em;
+  box-shadow: 0 .2em .5em #0003;
+  left: 0;
+  min-width: max-content;
+  padding: .2em;
+  position: absolute;
+  top: 100%;
+  z-index: 2;
+}
+.trac-attachment-actions-menu > button,
+.trac-attachment-actions-menu > a {
+  background: none;
+  border: 0;
+  box-sizing: border-box;
+  color: #222;
+  cursor: pointer;
+  display: block;
+  font: inherit;
+  padding: .3em .6em;
+  text-align: left;
+  width: 100%;
+}
+.trac-attachment-actions-menu > :is(button, a):hover {
+  background: #eee;
+}
+
+.trac-image-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .3em;
+  margin: .3em 0;
+}
+.trac-image-picker select { max-width: 100% }
+
+/* Drag-and-drop attachment upload (attachment_dnd.js) */
+#content.attachment-dnd-active {
+  outline: 2px dashed #5a8ec7;
+  outline-offset: -2px;
+  background-color: rgba(90, 142, 199, 0.08);
+}
+#attachments .attachment-dnd-hint,
+#attachment .attachment-dnd-hint {
+  margin: 0.5em 0;
+  color: #5a8ec7;
+  font-weight: bold;
+}
+#attachments .attachment-dnd-status {
+  margin: 0.5em 0;
+}
+#attachments .attachment-dnd-status progress {
+  width: 100%;
+}
+#attachments .attachment-dnd-status.error {
+  color: #c00;
+  white-space: pre-line;
+}
+
+/* Inline attachment upload panel (attachment_dnd.js) */
+#attachments form.attachfile-inline {
+  margin: 0.5em 0;
+  padding: 0.5em 1em;
+  border: 1px solid #d7d7d7;
+  background-color: #f7f7f7;
+}
+#attachments form.attachfile-inline[hidden] {
+  display: none;
+}
+#attachments form.attachfile-inline .field,
+#attachments form.attachfile-inline .options {
+  margin: 0.5em 0;
+}
+
+/* Text format (Trac Wiki / Markdown) switch of the editors */
+.trac-format-hint { margin: 0 0 .3em; font-size: 90% }
+.trac-editor-head { container-type: inline-size; margin: 0 0 .3em }
+.trac-format-switch {
+  display: flex; flex-direction: column; align-items: flex-start;
+  gap: .3em; font-size: 90%;
+}
+.trac-format-switch .trac-format-choice { order: 1 }
+.trac-format-switch .trac-format-label { margin-right: .4em }
+.trac-format-switch .trac-format-help { order: 2 }
+.trac-format-switch > .wikitoolbar { order: 3; margin: 0 }
+.trac-format-switch .trac-format-button {
+  padding: 0 .7em; margin-right: .2em;
+  border: 1px solid #d7d7d7; border-radius: .3em; background: #f7f7f7;
+  cursor: pointer;
+}
+.trac-format-switch .trac-format-button[aria-pressed="true"] {
+  background: #e1e8f0; border-color: #8aa4c0; font-weight: bold;
+}
+.trac-format-switch .trac-format-status { order: 4 }
+.trac-format-switch .trac-format-cancel { margin-inline-start: .3em }
+.trac-format-switch .trac-format-error {
+  order: 5; align-self: stretch; margin: .3em 0 0;
+}
+/* Wide: one row, "toolbar  Format: ...  Formatting help: ...".
+   Narrow: three rows, "Format", "Formatting help", then the toolbar. */
+@container (min-width: 56em) {
+  .trac-format-switch {
+    flex-direction: row; flex-wrap: wrap; align-items: center;
+    column-gap: 1em;
+  }
+  .trac-format-switch > .wikitoolbar { order: 1 }
+  .trac-format-switch .trac-format-choice { order: 2 }
+  .trac-format-switch .trac-format-help { order: 3 }
+  .trac-format-switch .trac-format-status { order: 4 }
+  .trac-format-switch .trac-format-error { flex-basis: 100% }
+}
+
+#field-description.trac-editor-file-drop {
+  outline: 2px dashed currentColor;
+  outline-offset: 2px;
+}
+.trac-draft-attachments .attachment-dnd-status {
+  white-space: pre-line;
+}

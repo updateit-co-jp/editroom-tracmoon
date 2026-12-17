@@ -61,6 +61,8 @@
   #   endif
   # endmacro
 
+  <div class="trac-ticket-results-scroll" tabindex="0" role="region"
+       aria-label="${_('Results')}">
   <table class="listing tickets">
     # if len(groups) > 0 and groups[0][0] is not none:
     <caption class="trac-group">
@@ -200,6 +202,7 @@
       </tbody>
     #   endfor
   </table>
+  </div>
   #   endwith
   #   if paginator.show_index:
   #     include 'page_index.html'

@@ -31,8 +31,9 @@ from trac.util import as_int, content_disposition
 from trac.util.datefmt import format_datetime, format_time, from_utimestamp
 from trac.util.html import tag
 from trac.util.presentation import Paginator
-from trac.util.text import (exception_to_unicode, quote_query_string,
-                            sub_vars, sub_vars_re, to_unicode)
+from trac.util.text import (escape_spreadsheet_cell, exception_to_unicode,
+                            quote_query_string, sub_vars, sub_vars_re,
+                            to_unicode)
 from trac.util.translation import _, tag_
 from trac.web.api import HTTPBadRequest, IRequestHandler, RequestDone
 from trac.web.chrome import (Chrome, INavigationContributor, add_ctxtnav,
@@ -52,6 +53,25 @@ def cell_value(v):
     ('', '0', '1', 'v')
     """
     return '0' if v == 0 else str(v) if v else ''
+
+
+def _format_report_timestamp(value, formatter):
+    """Format a report cell without treating unknown dates as the epoch."""
+    if value is None or value == '':
+        return None
+    try:
+        timestamp = int(value)
+    except ValueError:
+        # Keep the HTML int filter's support for decimals and exponents.
+        try:
+            timestamp = int(float(value))
+        except (ValueError, OverflowError):
+            return None
+    try:
+        return formatter(from_utimestamp(timestamp))
+    except OverflowError:
+        # The UTC timestamp or its conversion to local time is out of range.
+        return None
 
 
 _sql_re = re.compile(r'''
@@ -326,9 +346,9 @@ class ReportModule(Component):
                  auth_link(req, report_href(format='rss')),
                  _('RSS Feed'), 'application/rss+xml', 'rss')
         add_link(req, 'alternate', report_href(format='csv'),
-                 _('Comma-delimited Text'), 'text/plain')
+                 _('Comma-delimited Text'), 'text/plain', 'csv')
         add_link(req, 'alternate', report_href(format='tab'),
-                 _('Tab-delimited Text'), 'text/plain')
+                 _('Tab-delimited Text'), 'text/plain', 'tab')
 
         reports = [(id, title, description,
                     'REPORT_MODIFY' in req.perm(self.realm, id),
@@ -392,6 +412,9 @@ class ReportModule(Component):
                        'csv': 0, 'tab': 0}.get(format, self.items_per_page)
         max = req.args.getint('max')
         limit = as_int(max, default_max, min=0)  # explicit max takes precedence
+        if limit and page < 1:
+            raise HTTPBadRequest(
+                _("Page %(page)s is out of range.", page=page))
         offset = (page - 1) * limit
 
         sort_col = req.args.get('sort', '')
@@ -407,7 +430,9 @@ class ReportModule(Component):
                 params['sort'] = sort_col
             if page != 1:
                 params['page'] = page
-            if max != default_max:
+            # An explicit page size also applies to the export links.
+            # The HTML default may differ from the default for that format.
+            if max is not None:
                 params['max'] = max
             params.update(kwargs)
             params['asc'] = 1 if params.get('asc', asc) else None
@@ -431,22 +456,30 @@ class ReportModule(Component):
 
         try:
             res = self.execute_paginated_report(req, id, sql, args, limit,
-                                                offset)
+                                                offset, authorized_only=True)
         except TracError as e:
             data['message'] = _("Report failed: %(error)s", error=e)
         else:
             if len(res) == 2:
                 e, sql = res
-                data['message'] = \
-                    tag_("Report execution failed: %(error)s %(sql)s",
-                         error=tag.pre(exception_to_unicode(e)),
-                         sql=tag(tag.hr(),
-                                 tag.pre(sql, style="white-space: pre")))
+                if 'REPORT_SQL_VIEW' in req.perm(report_resource):
+                    data['message'] = \
+                        tag_("Report execution failed: %(error)s %(sql)s",
+                             error=tag.pre(exception_to_unicode(e)),
+                             sql=tag(tag.hr(),
+                                     tag.pre(sql, style="white-space: pre")))
+                else:
+                    data['message'] = _("Report execution failed.")
         if data['message']:
             return 'report_view.html', data, None
 
         cols, results, num_items, missing_args, limit_offset = res
-        need_paginator = limit > 0 and limit_offset
+        # Check the visible count, not the number of rows on this page.
+        # A genuinely empty report and an unlimited export have no last page.
+        if num_items and offset >= num_items:
+            raise HTTPBadRequest(
+                _("Page %(page)s is out of range.", page=page))
+        need_paginator = 0 < limit < num_items
         need_reorder = limit_offset is None
         results = [list(row) for row in results]
         numrows = len(results)
@@ -554,15 +587,11 @@ class ReportModule(Component):
         #  - group cells the same way headers are grouped
         chrome = Chrome(self.env)
         row_groups = []
-        authorized_results = []
         prev_group_value = None
         for row_idx, result in enumerate(results):
             col_idx = 0
             cell_groups = []
             row = {'cell_groups': cell_groups}
-            realm = TicketSystem.realm
-            parent_realm = ''
-            parent_id = ''
             email_cells = []
             for header_group in header_groups:
                 cell_group = []
@@ -582,29 +611,15 @@ class ReportModule(Component):
                     row['__idx__'] = row_idx
                     if col in self._html_cols:
                         row[col] = value
-                    if col in ('report', 'ticket', 'id', '_id'):
-                        row['id'] = value
                     # Special casing based on column name
                     col = col.strip('_')
                     if col in ('reporter', 'cc', 'owner'):
                         email_cells.append(cell)
-                    elif col == 'realm':
-                        realm = value
-                    elif col == 'parent_realm':
-                        parent_realm = value
-                    elif col == 'parent_id':
-                        parent_id = value
                     cell_group.append(cell)
                 cell_groups.append(cell_group)
-            if parent_realm:
-                resource = Resource(realm, row.get('id'),
-                                    parent=Resource(parent_realm, parent_id))
-            else:
-                resource = Resource(realm, row.get('id'))
-            # FIXME: for now, we still need to hardcode the realm in the action
-            if resource.realm.upper() + '_VIEW' not in req.perm(resource):
-                continue
-            authorized_results.append(result)
+            resource = self._row_resource(cols, result)
+            if resource.id is not None:
+                row['id'] = resource.id
             if email_cells:
                 for cell in email_cells:
                     emails = chrome.format_emails(context.child(resource),
@@ -619,6 +634,7 @@ class ReportModule(Component):
             row_group.append(row)
 
         data.update({'header_groups': header_groups,
+                     'format_report_timestamp': _format_report_timestamp,
                      'row_groups': row_groups,
                      'numrows': numrows})
 
@@ -628,11 +644,11 @@ class ReportModule(Component):
             return 'report.rss', data, 'application/rss+xml'
         elif format == 'csv':
             filename = 'report_%s.csv' % id if id else 'report.csv'
-            self._send_csv(req, cols, authorized_results, mimetype='text/csv',
+            self._send_csv(req, cols, results, mimetype='text/csv',
                            filename=filename)
         elif format == 'tab':
             filename = 'report_%s.tsv' % id if id else 'report.tsv'
-            self._send_csv(req, cols, authorized_results, '\t',
+            self._send_csv(req, cols, results, '\t',
                            mimetype='text/tab-separated-values',
                            filename=filename)
         else:
@@ -641,9 +657,9 @@ class ReportModule(Component):
                      auth_link(req, report_href(format='rss', page=None)),
                      _('RSS Feed'), 'application/rss+xml', 'rss')
             add_link(req, 'alternate', report_href(format='csv', page=p),
-                     _('Comma-delimited Text'), 'text/plain')
+                     _('Comma-delimited Text'), 'text/plain', 'csv')
             add_link(req, 'alternate', report_href(format='tab', page=p),
-                     _('Tab-delimited Text'), 'text/plain')
+                     _('Tab-delimited Text'), 'text/plain', 'tab')
             if 'REPORT_SQL_VIEW' in req.perm(self.realm, id):
                 add_link(req, 'alternate',
                          req.href.report(id=id, format='sql'),
@@ -683,7 +699,25 @@ class ReportModule(Component):
                     args=", ".join(missing_args)))
             return 'report_view.html', data, None
 
-    def execute_paginated_report(self, req, id, sql, args, limit=0, offset=0):
+    @staticmethod
+    def _row_resource(cols, row):
+        realm = TicketSystem.realm
+        resource_id = parent_realm = parent_id = None
+        for col, value in zip(cols, row):
+            if col in ('ticket', 'id', '_id'):
+                resource_id = cell_value(value)
+            elif col.strip('_') == 'realm':
+                realm = cell_value(value)
+            elif col.strip('_') == 'parent_realm':
+                parent_realm = cell_value(value)
+            elif col.strip('_') == 'parent_id':
+                parent_id = cell_value(value)
+        parent = Resource(parent_realm, parent_id or '') \
+                 if parent_realm else None
+        return Resource(realm, resource_id, parent=parent)
+
+    def execute_paginated_report(self, req, id, sql, args, limit=0, offset=0,
+                                 authorized_only=False):
         """
         :param req: `Request` object.
         :param id: Integer id of the report.
@@ -691,8 +725,11 @@ class ReportModule(Component):
         :param args: SQL query arguments.
         :param limit: Maximum number of results to return (optional).
         :param offset: Offset to start of results (optional).
+        :param authorized_only: Filter rows by resource permissions before
+                                counting and applying the page limit.
         """
-        sql, args, missing_args = self.sql_sub_vars(sql, args)
+        sql, args, missing_args = self.sql_sub_vars(sql, args,
+                                                     request_args=req.args)
         if not sql:
             raise TracError(_("Report {%(num)s} has no SQL query.", num=id))
         self.log.debug('Report {%d} with SQL "%s"', id, sql)
@@ -709,49 +746,51 @@ class ReportModule(Component):
             if id == self.REPORT_LIST_ID or limit == 0:
                 sql = base_sql
             else:
-                # The number of tickets is obtained
-                count_sql = 'SELECT COUNT(*) FROM (\n%s\n) AS tab' % base_sql
-                self.log.debug("Report {%d} SQL (count): %s", id, count_sql)
-                try:
-                    cursor.execute(count_sql, args)
-                except Exception as e:
-                    self.log.warning('Exception caught while executing '
-                                     'Report {%d}: %r, args %r%s',
-                                     id, count_sql, args,
-                                     exception_to_unicode(e, traceback=True))
-                    return e, count_sql
-                num_items = cursor.fetchone()[0]
+                if not authorized_only:
+                    # Direct callers may use SQL pagination without filtering.
+                    count_sql = 'SELECT COUNT(*) FROM (\n%s\n) AS tab' \
+                                % base_sql
+                    self.log.debug("Report {%d} SQL (count): %s", id, count_sql)
+                    try:
+                        cursor.execute(count_sql, args)
+                    except Exception as e:
+                        self.log.warning('Exception caught while executing '
+                                         'Report {%d}: %r, args %r%s',
+                                         id, count_sql, args,
+                                         exception_to_unicode(e, traceback=True))
+                        return e, count_sql
+                    num_items = cursor.fetchone()[0]
 
-                # The column names are obtained
-                colnames_sql = 'SELECT * FROM (\n%s\n) AS tab LIMIT 1' \
-                               % base_sql
-                self.log.debug("Report {%d} SQL (col names): %s",
-                               id, colnames_sql)
-                try:
-                    cursor.execute(colnames_sql, args)
-                except Exception as e:
-                    self.log.warning('Exception caught while executing '
-                                     'Report {%d}: args %r%s',
-                                     id, colnames_sql, args,
-                                     exception_to_unicode(e, traceback=True))
-                    return e, colnames_sql
-                cols = get_column_names(cursor)
-
-                # The ORDER BY columns are inserted
                 sort_col = req.args.get('sort', '')
                 asc = req.args.getint('asc', 0, min=0, max=1)
-                self.log.debug("%r %s (%s)", cols, sort_col,
-                               '^' if asc else 'v')
+                cols = []
+                if sort_col:
+                    # Only an explicit sort needs column names before the
+                    # final statement is executed.
+                    colnames_sql = ('SELECT * FROM (\n%s\n) AS tab LIMIT 1'
+                                    % base_sql)
+                    self.log.debug("Report {%d} SQL (col names): %s",
+                                   id, colnames_sql)
+                    try:
+                        cursor.execute(colnames_sql, args)
+                    except Exception as e:
+                        self.log.warning('Exception caught while executing '
+                                         'Report {%d}: args %r%s',
+                                         id, colnames_sql, args,
+                                         exception_to_unicode(e, traceback=True))
+                        return e, colnames_sql
+                    cols = get_column_names(cursor)
+                    if sort_col not in cols:
+                        raise TracError(_('Query parameter "sort=%(sort_col)s" '
+                                          ' is invalid', sort_col=sort_col))
+                    self.log.debug("%r %s (%s)", cols, sort_col,
+                                   '^' if asc else 'v')
+                    sort_col = '%s %s' % (db.quote(sort_col),
+                                          'ASC' if asc else 'DESC')
                 order_cols = []
-                if sort_col and sort_col not in cols:
-                    raise TracError(_('Query parameter "sort=%(sort_col)s" '
-                                      ' is invalid', sort_col=sort_col))
                 skel = None
                 if '__group__' in cols:
                     order_cols.append('__group__')
-                if sort_col:
-                    sort_col = '%s %s' % (db.quote(sort_col),
-                                          'ASC' if asc else 'DESC')
 
                 if SORT_COLUMN in sql:
                     # Method 1: insert sort_col at specified position
@@ -804,6 +843,17 @@ class ReportModule(Component):
             rows = cursor.fetchall() or []
             cols = get_column_names(cursor)
 
+        if authorized_only:
+            visible_rows = []
+            for row in rows:
+                resource = self._row_resource(cols, row)
+                if resource.realm.upper() + '_VIEW' in req.perm(resource):
+                    visible_rows.append(row)
+            rows = visible_rows
+            num_items = len(rows)
+            if limit_offset is not None and num_items > limit:
+                rows = rows[offset:offset + limit]
+
         return cols, rows, num_items, missing_args, limit_offset
 
     # Regular expression for default values of report variables,
@@ -833,7 +883,7 @@ class ReportModule(Component):
             report_args.setdefault(fullmatch.group(1), fullmatch.group(2))
         return self.arg_default_re.sub(extract_default_var, sql)
 
-    def sql_sub_vars(self, sql, args):
+    def sql_sub_vars(self, sql, args, *, request_args=()):
         """Extract $XYZ-style variables from the `sql` query.
         """
         names = set()
@@ -848,6 +898,11 @@ class ReportModule(Component):
                 if arg.startswith('$'):
                     arg = arg[1:]
                     if not arg.startswith('$'):  # $$ quotes for $
+                        # Keep explicit overrides in links and the arguments
+                        # form, but let implicit defaults (notably $USER)
+                        # resolve again for each request.
+                        if arg.isupper() and arg in request_args:
+                            names.add(arg)
                         arg = args[arg]
             except KeyError:
                 arg = args[str(aname)] = ''
@@ -882,18 +937,27 @@ class ReportModule(Component):
                 else:
                     sql_io.write(sub_vars_re.sub(repl, expr))
 
-        # Remove arguments that don't appear in the SQL query
+        # Remove arguments not used by the query.
         for name in set(args) - names:
             del args[name]
         return sql_io.getvalue(), values, missing_args
 
     def _send_csv(self, req, cols, rows, sep=',', mimetype='text/plain',
                   filename=None):
-        def iso_time(t):
-            return format_time(from_utimestamp(t), 'iso8601')
+        def iso_datetime(value, formatter=format_datetime):
+            if value is None or value == '':
+                return ''
+            # Custom time fields contain zero-padded microseconds as text.
+            try:
+                ts = int(value) if isinstance(value, str) else value
+                dt = from_utimestamp(ts)
+            except (ValueError, OverflowError):
+                # Keep the original report value if it isn't a timestamp.
+                return cell_value(value)
+            return formatter(dt, 'iso8601')
 
-        def iso_datetime(dt):
-            return format_datetime(from_utimestamp(dt), 'iso8601')
+        def iso_time(value):
+            return iso_datetime(value, format_time)
 
         col_conversions = {
             'time': iso_time,
@@ -912,7 +976,7 @@ class ReportModule(Component):
                                 delimiter=sep, quoting=csv.QUOTE_MINIMAL)
 
             def writerow(values):
-                writer.writerow(values)
+                writer.writerow(map(escape_spreadsheet_cell, values))
                 rv = out.getvalue()
                 out.truncate(0)
                 out.seek(0)

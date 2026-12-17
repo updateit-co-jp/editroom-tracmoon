@@ -507,6 +507,17 @@ class RequestDispatcherTestCase(unittest.TestCase):
         self.assertRaises(ConfigurationError, getattr,
                           RequestDispatcher(self.env), 'default_date_format')
 
+    def test_https_form_token_and_session_cookies_are_secure(self):
+        req = MockRequest(self.env, authname='anonymous')
+        req.environ['wsgi.url_scheme'] = 'https'
+        dispatcher = RequestDispatcher(self.env)
+        dispatcher._get_form_token(req)
+        dispatcher._get_session(req)
+
+        for name in ('trac_form_token', 'trac_session'):
+            with self.subTest(cookie=name):
+                self.assertTrue(req.outcookie[name]['secure'])
+
     def test_get_session_returns_session(self):
         """Session is returned when database is reachable."""
         sid, name, email = self._insert_session()
@@ -659,6 +670,29 @@ class RequestDispatcherTestCase(unittest.TestCase):
                                   "'x-custom-1': '\\x00custom1', "
                                   "'x-custom-(3)': 'custom3'"),
                       self.env.log_messages)
+
+    def test_frame_options(self):
+        for enabled, configured, expected in (
+                (True, None, 'SAMEORIGIN'),
+                (True, 'DENY', 'DENY'),
+                (False, None, None)):
+            with self.subTest(enabled=enabled, configured=configured):
+                self.env.config.set('trac', 'restrict_frame_embedding',
+                                    enabled)
+                if configured:
+                    self.env.config.set('http-headers', 'X-Frame-Options',
+                                        configured)
+                else:
+                    self.env.config.remove('http-headers', 'X-Frame-Options')
+                dispatcher = RequestDispatcher(self.env)
+                del dispatcher._configurable_headers
+                req = MockRequest(self.env)
+                dispatcher.set_default_callbacks(req)
+
+                self.assertRaises(RequestDone, req.send, self._content())
+                values = [value for name, value in req.headers_sent.items()
+                          if name.lower() == 'x-frame-options']
+                self.assertEqual([expected] if expected else [], values)
 
     def test_send_configurable_headers(self):
         def send(req):

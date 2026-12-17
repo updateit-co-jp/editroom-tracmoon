@@ -15,6 +15,46 @@ Arguments:
  - `preview` a preview usually obtained from calling Mimeview.preview_data()
 
 #}
+# if preview.encoding:
+<form method="get" action="${req.request_path}" class="trac-preview-encoding">
+  # for name, value in preview.encoding_query:
+  <input type="hidden" name="${name}" value="${value}" />
+  # endfor
+  # with encoding_choice = preview.encoding_choice, encoding_options = preview.encoding_options
+  #   include 'preview_encoding.html'
+  # endwith
+  # if preview.properties_unicode:
+  #   with properties_unicode = preview.properties_unicode
+  #     include 'preview_properties.html'
+  #   endwith
+  # endif
+  <input type="submit" value="${_('Apply')}" />
+  <span>${_("Displayed as %(encoding)s", encoding=preview.encoding)}</span>
+  # if preview.encoding_source == 'fallback':
+  <span>${_("Encoding could not be determined. Try selecting it manually.")}</span>
+  # elif preview.encoding_source == 'replacement':
+  <span>${_("Some bytes could not be decoded with this encoding.")}</span>
+  # endif
+</form>
+<script>
+  (function(form) {
+    // Only a navigation started by this form commits a new selection.
+    // A cancelled submit, another tab or an unrelated link must not
+    // discard edits when this page is eventually left.
+    let applying = false;
+    window.navigation?.addEventListener("navigate", event => {
+      const source = event.sourceElement;
+      applying = source === form || source?.form === form;
+    });
+    form.addEventListener("input", () => { applying = false; });
+    window.addEventListener("pagehide", () => {
+      if (applying)
+        form.reset();
+      applying = false;
+    });
+  })(document.currentScript.previousElementSibling);
+</script>
+# endif
 ${preview.rendered}
 
 # if preview.size == 0:

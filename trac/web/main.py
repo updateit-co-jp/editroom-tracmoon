@@ -3,6 +3,7 @@
 # Copyright (C) 2005-2026 Edgewall Software
 # Copyright (C) 2005-2007 Christopher Lenz <cmlenz@gmx.de>
 # Copyright (C) 2005 Matthew Good <trac@matt-good.net>
+# Copyright (c) 2006-2026 update it, Inc.
 # All rights reserved.
 #
 # This software is licensed as described in the file COPYING, which
@@ -22,7 +23,6 @@ import gc
 import io
 import locale
 import os
-import pkg_resources
 from pprint import pformat, pprint
 import re
 import sys
@@ -33,15 +33,16 @@ from jinja2 import FileSystemLoader
 
 from trac import __version__ as TRAC_VERSION
 from trac.config import BoolOption, ChoiceOption, ConfigSection, \
-                        ConfigurationError, ExtensionOption, Option, \
-                        OrderedExtensionsOption
+                        ConfigurationError, ExtensionOption, IntOption, \
+                        Option, OrderedExtensionsOption
 from trac.core import *
 from trac.env import open_environment
 from trac.loader import get_plugin_info, match_plugins_to_frames
 from trac.perm import PermissionCache, PermissionError
 from trac.resource import ResourceNotFound
-from trac.util import arity, get_frame_info, get_last_traceback, hex_entropy, \
-                      lazy, read_file, safe_repr, translation
+from trac.util import (arity, get_frame_info, get_last_traceback, hex_entropy,
+                       lazy, read_file, resource_filename, safe_repr,
+                       translation)
 from trac.util.concurrency import get_thread_id
 from trac.util.datefmt import format_datetime, localtz, timezone, user_time
 from trac.util.html import tag, valid_html_bytes
@@ -49,7 +50,9 @@ from trac.util.text import (exception_to_unicode, jinja2env, shorten_line,
                             to_unicode, to_utf8, unicode_quote)
 from trac.util.translation import _, get_negotiated_locale, has_babel, \
                                   safefmt, tag_
-from trac.web.api import HTTPBadRequest, HTTPException, HTTPForbidden, \
+from trac.web.api import DEFAULT_MAX_MULTIPART_BODY_SIZE, \
+                         DEFAULT_MAX_URLENCODED_BODY_SIZE, HTTPBadRequest, \
+                         HTTPException, HTTPForbidden, \
                          HTTPInternalServerError, HTTPNotFound, IAuthenticator, \
                          IRequestFilter, IRequestHandler, Request, \
                          RequestDone, TracNotImplementedError, \
@@ -164,8 +167,36 @@ class RequestDispatcher(Component):
         """The header to use if `use_xsendfile` is enabled. If Nginx is used,
         set `X-Accel-Redirect`. (''since 1.0.6'')""")
 
+    max_urlencoded_body_size = IntOption('trac', 'max_urlencoded_body_size',
+                                         DEFAULT_MAX_URLENCODED_BODY_SIZE,
+        """Maximum size in bytes of a URL-encoded form submission body
+        (POST with `application/x-www-form-urlencoded`). A request whose
+        `Content-Length` exceeds this value is rejected with
+        `413 Request Entity Too Large` before the body is read. Form
+        submissions without a `Content-Length` are rejected with
+        `411 Length Required`. Must be a positive integer.
+        (''since 1.8.0'')""")
+
+    max_multipart_body_size = IntOption('trac', 'max_multipart_body_size',
+                                        DEFAULT_MAX_MULTIPART_BODY_SIZE,
+        """Maximum size in bytes of a multipart form submission body
+        (POST with `multipart/form-data`), including uploaded attachments.
+        The limit for a single attachment is still set by
+        `[attachment] max_size`. Requests above this value are rejected
+        with `413 Request Entity Too Large` before the body is read.
+        Must be a positive integer. (''since 1.8.0'')""")
+
+    restrict_frame_embedding = BoolOption('trac', 'restrict_frame_embedding',
+        True,
+        """Restrict framing of Trac pages to the same origin by default.
+
+        If Trac must be embedded on another origin, disable this option
+        and set a Content-Security-Policy response header with a
+        `frame-ancestors` directive listing the allowed origins.
+        (''since 1.8.0'')""")
+
     configurable_headers = ConfigSection('http-headers', """
-        Headers to be added to the HTTP request. (''since 1.2.3'')
+        Headers to be added to the HTTP response. (''since 1.2.3'')
 
         The header name must conform to
         [https://tools.ietf.org/html/rfc7230 RFC7230] and the following
@@ -189,6 +220,21 @@ class RequestDispatcher(Component):
             if authname:
                 return authname
         return 'anonymous'
+
+    def form_body_size_limits(self):
+        """Return the `(urlencoded, multipart)` form body size limits in
+        bytes. A non-positive value is a configuration error.
+        """
+        limits = []
+        for option in ('max_urlencoded_body_size',
+                       'max_multipart_body_size'):
+            value = getattr(self, option)
+            if value <= 0:
+                raise ConfigurationError(
+                    _("The [trac] %(option)s option must be a positive "
+                      "integer, not %(value)s.", option=option, value=value))
+            limits.append(value)
+        return tuple(limits)
 
     def dispatch(self, req):
         """Find a registered handler that matches the request and let
@@ -307,7 +353,7 @@ class RequestDispatcher(Component):
         return []
 
     def get_templates_dirs(self):
-        return [pkg_resources.resource_filename('trac.web', 'templates')]
+        return [resource_filename('trac.web', 'templates')]
 
     # Internal methods
 
@@ -412,7 +458,7 @@ class RequestDispatcher(Component):
         else:
             req.outcookie['trac_form_token'] = form_token = hex_entropy(24)
             req.outcookie['trac_form_token']['path'] = req.base_path or '/'
-            if self.env.secure_cookies:
+            if req.scheme == 'https' or self.env.secure_cookies:
                 req.outcookie['trac_form_token']['secure'] = True
             req.outcookie['trac_form_token']['httponly'] = True
             return form_token
@@ -447,6 +493,9 @@ class RequestDispatcher(Component):
         if invalids:
             self.log.warning('[http-headers] invalid headers are ignored: %s',
                              ', '.join('%r: %r' % i for i in invalids))
+        if self.restrict_frame_embedding and not any(
+                name.lower() == 'x-frame-options' for name, val in headers):
+            headers.append(('X-Frame-Options', 'SAMEORIGIN'))
         return tuple(headers)
 
     def _get_configurable_headers(self, req):
@@ -606,7 +655,14 @@ def dispatch_request(environ, start_response):
             raise HTTPInternalServerError(env_error)
         dispatcher = RequestDispatcher(env)
         dispatcher.set_default_callbacks(req)
+        req.max_urlencoded_body_size, req.max_multipart_body_size = \
+            dispatcher.form_body_size_limits()
         try:
+            # tracd can supply an authenticator once the project is known,
+            # before request handlers or filters evaluate Trac's authname.
+            authenticate_mcp = environ.get('trac.authenticate_mcp')
+            if authenticate_mcp and req.path_info == '/mcp':
+                authenticate_mcp(env, env_path, req, start_response)
             dispatcher.dispatch(req)
         except RequestDone as req_done:
             resp = req_done.iterable
@@ -807,7 +863,7 @@ def send_project_index(environ, start_response, parent_dir=None,
                        env_paths=None):
     req = Request(environ, start_response)
 
-    loadpaths = [pkg_resources.resource_filename('trac', 'templates')]
+    loadpaths = [resource_filename('trac', 'templates')]
     if req.environ.get('trac.env_index_template'):
         env_index_template = req.environ['trac.env_index_template']
         tmpl_path, template = os.path.split(env_index_template)

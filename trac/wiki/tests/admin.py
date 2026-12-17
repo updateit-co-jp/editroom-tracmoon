@@ -11,19 +11,23 @@
 # individuals. For the exact contribution history, see the revision
 # history and logs, available at https://trac.edgewall.org/log/.
 
+import io
 import os.path
 import sys
 import unittest
+from contextlib import redirect_stderr
 
-from trac.admin.api import console_datetime_format
+from trac.admin.api import AdminCommandError, console_datetime_format
 from trac.admin.console import TracAdmin
 from trac.admin.test import TracAdminTestCaseBase
+from trac.perm import DefaultPermissionStore, PermissionCache
 from trac.test import EnvironmentStub, makeSuite, mkdtemp, rmtree
 from trac.tests.contentgen import random_unique_camel, random_paragraph
 from trac.util import create_file
 from trac.util.datefmt import format_datetime
 from trac.wiki.admin import WikiAdmin
 from trac.wiki.model import WikiPage
+from trac.wiki.tests.model import TestWikiChangeListener
 
 
 class WikiAdminTestCase(unittest.TestCase):
@@ -49,6 +53,142 @@ class WikiAdminTestCase(unittest.TestCase):
 
     def tearDown(self):
         self.env.reset_db_and_disk()
+
+    def test_install_japanese_default_pages(self):
+        self.env.config.set('trac', 'default_language', 'ja_JP')
+        self.admin.environment_created()
+
+        start = WikiPage(self.env, 'WikiStart')
+        sandbox = WikiPage(self.env, 'SandBox')
+        self.assertIn('Trac へようこそ', start.text)
+        self.assertIn('Wiki の練習ページ', sandbox.text)
+        self.assertEqual((1, 1), (start.version, sandbox.version))
+        self.assertFalse(start.readonly)
+        self.assertFalse(sandbox.readonly)
+        self.assertTrue(WikiPage(self.env, 'TracGuide').readonly)
+        self.assertTrue(WikiPage(self.env, 'WikiFormatting').exists)
+
+    def test_upgrade_adds_readonly_help_in_one_save(self):
+        self.env.config.set('trac', 'default_language', 'ja_JP')
+        self.env.config.set('trac', 'permission_policies',
+                            'DefaultWikiPolicy,DefaultPermissionPolicy')
+        store = DefaultPermissionStore(self.env)
+        store.grant_permission('admin', 'WIKI_ADMIN')
+        store.grant_permission('editor', 'WIKI_MODIFY')
+        store.grant_permission('editor', 'WIKI_VIEW')
+        listener = TestWikiChangeListener(self.env)
+        listener.added.clear()
+
+        self.admin._do_upgrade()
+
+        for name in ('MarkdownFormatting', 'MarkdownFormatting/ja',
+                     'WikiFormatting/ja', 'TracGuide'):
+            with self.subTest(name=name):
+                page = WikiPage(self.env, name)
+                self.assertEqual((1, 1, 'trac'),
+                                 (page.version, page.readonly, page.author))
+                added = [p for p in listener.added if p.name == name]
+                self.assertEqual([1], [p.readonly for p in added])
+                editor = PermissionCache(self.env, 'editor', page.resource)
+                admin = PermissionCache(self.env, 'admin', page.resource)
+                self.assertIn('WIKI_VIEW', editor)
+                self.assertNotIn('WIKI_MODIFY', editor)
+                self.assertIn('WIKI_MODIFY', admin)
+        intermap = WikiPage(self.env, 'InterMapTxt')
+        self.assertTrue(intermap.exists)
+        self.assertFalse(intermap.readonly)
+        self.assertIn('WIKI_MODIFY',
+                      PermissionCache(self.env, 'editor', intermap.resource))
+        for name in ('WikiStart', 'SandBox'):
+            self.assertFalse(WikiPage(self.env, name).exists)
+
+    def test_upgrade_keeps_writable_setting_after_manual_load(self):
+        source = os.path.join(self.tmpdir, 'MarkdownFormatting')
+        create_file(source, 'Previous bundled version')
+        self.admin._do_load(source)
+        page = WikiPage(self.env, 'MarkdownFormatting')
+        self.assertFalse(page.readonly)
+
+        self.admin._do_upgrade()
+        page = WikiPage(self.env, page.name)
+        self.assertNotEqual('Previous bundled version', page.text)
+        self.assertEqual((2, 0), (page.version, page.readonly))
+        self.assertTrue(WikiPage(self.env, 'MarkdownFormatting/ja').readonly)
+
+    def test_upgrade_invalid_markdown_help_does_not_notify(self):
+        existing = WikiPage(self.env, 'file.txt')
+        existing.text = 'Previous content'
+        existing.save('trac', '')
+        listener = TestWikiChangeListener(self.env)
+        for target in ('MarkdownFormatting', 'MarkdownFormatting/ja'):
+            for text in (None, '  '):
+                with self.subTest(target=target, text=text):
+                    listener.added.clear()
+                    listener.changed.clear()
+                    self.admin.default_pages_dir = self.tmpdir
+                    for name in ('MarkdownFormatting', 'MarkdownFormatting/ja'):
+                        filename = name.replace('/', '%2F')
+                        path = os.path.join(self.tmpdir, filename)
+                        if name != target:
+                            create_file(path, 'Guide')
+                        elif text is not None:
+                            create_file(path, text)
+                        elif os.path.exists(path):
+                            os.remove(path)
+                    with self.assertRaises(AdminCommandError) as cm:
+                        self.admin._do_upgrade()
+                    self.assertIn("'%s'" % target, str(cm.exception))
+                    self.assertIn('before changing any pages', str(cm.exception))
+                    self.assertEqual([], listener.added)
+                    self.assertEqual([], listener.changed)
+                    for name in ('MarkdownFormatting', 'MarkdownFormatting/ja'):
+                        self.assertFalse(WikiPage(self.env, name).exists)
+                    existing = WikiPage(self.env, 'file.txt')
+                    self.assertEqual(('Previous content', 1),
+                                     (existing.text, existing.version))
+
+    def test_upgrade_warns_for_blank_custom_markdown_help(self):
+        self.env.config.set('trac', 'default_language', 'ja_JP')
+        page = WikiPage(self.env, 'MarkdownFormatting/ja')
+        page.text = '  '
+        page.save('operator', '')
+        listener = TestWikiChangeListener(self.env)
+        listener.added.clear()
+        with redirect_stderr(io.StringIO()) as warnings:
+            self.admin._do_upgrade()
+        self.assertIn('MarkdownFormatting', [p.name for p in listener.added])
+        self.assertIn("Custom Wiki page 'MarkdownFormatting/ja' is empty",
+                      warnings.getvalue())
+        page = WikiPage(self.env, page.name)
+        self.assertEqual(('  ', 1, 'operator'),
+                         (page.text, page.version, page.author))
+        self.assertTrue(WikiPage(self.env, 'MarkdownFormatting').text.strip())
+        self.assertTrue(WikiPage(self.env, 'TracGuide').exists)
+
+    def test_upgrade_preserves_custom_markdown_help(self):
+        page = WikiPage(self.env, 'MarkdownFormatting')
+        page.text = 'Local guide'
+        page.save('operator', '')
+        self.admin._do_upgrade()
+        page = WikiPage(self.env, page.name)
+        self.assertEqual(('Local guide', 1, 0),
+                         (page.text, page.version, page.readonly))
+        self.assertTrue(WikiPage(self.env, 'MarkdownFormatting/ja').text.strip())
+
+    def test_upgrade_japanese_default_pages_preserves_editable_pages(self):
+        self.admin.environment_created()
+        start = WikiPage(self.env, 'WikiStart')
+        start.text = 'Project home'
+        start.save('trac', '')
+
+        self.env.config.set('trac', 'default_language', 'ja')
+        self.admin._do_upgrade()
+
+        self.assertEqual('Project home', WikiPage(self.env, 'WikiStart').text)
+        self.assertEqual(1, WikiPage(self.env, 'SandBox').version)
+        guide = WikiPage(self.env, 'TracGuide')
+        self.assertIn('Trac 利用・管理ガイド', guide.text)
+        self.assertTrue(guide.readonly)
 
     def _import_page(self, *args, **kwargs):
         with open(os.devnull, 'w', encoding='utf-8') as devnull:
@@ -593,6 +733,10 @@ class TracAdminTestCase(TracAdminTestCaseBase):
         rv, output = self.execute('upgrade')
         self.assertEqual(0, rv, output)
         self.assertExpectedResult(output)
+        for name in ('MarkdownFormatting', 'MarkdownFormatting/ja',
+                     'WikiFormatting/ja'):
+            with self.subTest(name=name):
+                self.assertTrue(WikiPage(self.env, name).exists)
 
     def test_wiki_upgrade_up_to_date(self):
         self.execute('upgrade')

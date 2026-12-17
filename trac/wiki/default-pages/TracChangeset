@@ -54,7 +54,7 @@ There will also be navigation links to the ''Previous Changeset'' and the ''Next
 
 === Downloading a Changeset
 
-From the changeset view, the changeset can be downloaded in unified diff format using the links at the bottom of the page. The full content of each file in the changeset can also be downloaded as a zip archive.
+From the changeset view, the changeset can be downloaded in unified diff format using the links at the bottom of the page. Downloaded patches include text changes hidden by the display options for ignoring blank lines, case, or whitespace, and retain the text files' original encoding and line endings. The patch does not record changes with no text hunks, such as adding or deleting an empty file. The full content of each file in the changeset can also be downloaded as a zip archive.
 
 === Examining Differences Between Revisions
 

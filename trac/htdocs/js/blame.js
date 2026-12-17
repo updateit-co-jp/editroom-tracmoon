@@ -4,6 +4,26 @@
   window.enableBlame = function(url, reponame, original_path) {
     var message = null;
     var message_rev = null;
+    let pending = null;
+    // Match Href.changeset: escape each name, not the separating slashes.
+    const repo_path = (reponame || "").split("/").map(encodeURIComponent)
+                                      .join("/");
+
+    function highlight(rev, active) {
+      $("table.code th." + rev).parent().toggleClass("hilite", active);
+    }
+
+    function hide() {
+      if (message)
+        message.hide();
+      highlight(message_rev, false);
+      if (pending) {
+        // Invalidate callbacks before abort() can invoke the error handler.
+        const request = pending;
+        pending = null;
+        request.abort();
+      }
+    }
 
     /* for each blame cell... */
     $("table.code th.blame").each(function() {
@@ -13,18 +33,12 @@
       if (!href)
         return; // was "Rev" column title
 
-      var path = original_path;
+      var encoded_path = "";
       if (href) {
-        a.removeAttr("href");
         href = href.slice(href.indexOf("changeset/") + 10);
         var sep = href.indexOf("/");
-        if (sep > 0) {
-          path = href.slice(sep+1);
-          if (reponame)
-            path = path.substr(reponame.length);
-          if (!path)
-            path = original_path;
-        }
+        if (sep > 0)
+          encoded_path = href.slice(sep + 1);
       }
 
       // determine rev from th class, which is of the form "blame r123"
@@ -32,11 +46,23 @@
       if (!rev)
         return;
 
+      // The server sends a link for browsers without JavaScript. With
+      // annotations enabled its action is to open an inline panel instead.
+      const trigger = document.createElement("button");
+      trigger.type = "button";
+      trigger.title = a[0].title;
+      trigger.textContent = a[0].textContent;
+      a[0].replaceWith(trigger);
+
       $(this).css("cursor", "pointer").click(function() {
         var row = this.parentNode;
-        var message_is_visible = message && message.css("display") == "block";
-        var highlight_rev = null;
-        var annotate_path = decodeURI(path);
+        // Only the link is encoded. The repository name and the fallback
+        // path come directly from the template and may contain literal '%'.
+        var annotate_path = decodeURIComponent(encoded_path);
+        if (reponame)
+          annotate_path = annotate_path.slice(reponame.length);
+        if (!annotate_path)
+          annotate_path = original_path;
 
         function show() {
           /* Display commit message for the selected revision */
@@ -55,59 +81,68 @@
           var row_offset = $(row).offset();
           var left = row_offset.left + row.offsetWidth - message_w;
           message.css({display: "block", top: row_offset.top+"px", left: left-2+"px"});
+
+          // A cached panel can be opened from a different line of this
+          // revision. Return to that line, not the one first clicked.
+          const panel = message[0];
+          const close = panel.querySelector(".inlinebuttons input");
+          close.onclick = () => trigger.focus();
+          panel.onkeydown = event => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              close.click();
+            }
+          };
+          // A late response must not steal focus after Tab moved elsewhere.
+          if (trigger.matches(":focus-visible"))
+            close.focus();
         }
 
-        function hide() {
-          /* Hide commit message */
-          message.css({display: "none"});
-
-          /* Remove highlighting for lines of the current revision */
-          $("table.code th."+message_rev).each(function() {
-            $(this.parentNode).removeClass("hilite")
-          });
-        }
-
-        if (message_rev != rev) {              // fetch a new revision
-          if (message_is_visible) {
-            hide();
-          }
-          message_rev = rev;
-          highlight_rev = message_rev;
-
-          $.get(url + [rev.substr(1), reponame].join("/"),
-                {annotate: annotate_path}, function(data) {
-            // remove former message panel if any
-            if (message)
-              message.remove();
-            // create new message panel
-            if (!data)
-              data = $.htmlFormat("<strong>$1</strong>",
-                                  _("(no changeset information)"));
-            var button = $("<input>")
-                         .attr({type: "button", value: _("Close")})
-                         .click(hide);
-            message = $("<div>")
-                      .addClass("message")
-                      .css("position", "absolute")
-                      .append(
-                        $('<div class="inlinebuttons"></div>').append(button),
-                        $('<div class="embedded"></div>').html(data))
-                      .appendTo("body");
-
-            show();
-          }, 'html');
-        } else if (message_is_visible) {
+        if (pending || (message && message.is(":visible"))) {
           hide();
-        } else {
-          show();
-          highlight_rev = message_rev;
+          if (message_rev === rev)
+            return;
         }
 
-        /* Highlight all lines of the current revision */
-        $("table.code th."+highlight_rev).each(function() {
-          $(this.parentNode).addClass("hilite")
-        });
+        highlight(rev, true);
+        if (message && message_rev === rev) {
+          show();
+          return;
+        }
 
+        if (message) {
+          message.remove();
+          message = null;
+        }
+        message_rev = rev;
+        const request = $.get(url + [rev.substr(1), repo_path].join("/"),
+                              {annotate: annotate_path}, null, "html");
+        pending = request;
+        request.done(function(data) {
+          // Compare requests, not revisions: A -> B -> A can overlap.
+          if (pending !== request)
+            return;
+          pending = null;
+          if (!data)
+            data = $.htmlFormat("<strong>$1</strong>",
+                                _("(no changeset information)"));
+          var button = $("<input>")
+                       .attr({type: "button", value: _("Close")})
+                       .click(hide);
+          message = $("<div>")
+                    .addClass("message")
+                    .css("position", "absolute")
+                    .append(
+                      $('<div class="inlinebuttons"></div>').append(button),
+                      $('<div class="embedded"></div>').html(data))
+                    .appendTo("body");
+          show();
+        }).fail(function() {
+          if (pending !== request)
+            return;
+          pending = null;
+          hide();
+        });
       });
     });
   }

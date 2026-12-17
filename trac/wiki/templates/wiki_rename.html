@@ -55,7 +55,8 @@
         </div>
         <div class="field">
           <label>
-            <input type="checkbox" id="redirect" name="redirect" />
+            <input type="checkbox" id="redirect" name="redirect"${
+                   {'checked': redirect}|htmlattr} />
             ${_("Leave a redirection page at the old location")}
           </label>
         </div>

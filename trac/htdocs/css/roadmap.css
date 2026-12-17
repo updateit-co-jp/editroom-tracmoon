@@ -29,33 +29,84 @@ p.percent {
 }
 
 /* Styles for the roadmap view */
-.milestones { margin: 2em 0 0; padding: 0 }
-.milestone { margin-bottom: 4em }
+.roadmap-heading {
+ display: flex;
+ align-items: center;
+ flex-wrap: wrap;
+ justify-content: space-between;
+ gap: .5rem 1rem;
+ margin-bottom: .75rem;
+}
+.roadmap-heading h1 { margin: 0 }
+.roadmap-heading #prefs {
+ display: flex;
+ float: none;
+ flex-wrap: wrap;
+ align-items: center;
+ gap: .25rem .75rem;
+ margin: 0;
+ padding: .35rem .65rem;
+ box-shadow: none;
+}
+.roadmap-heading #prefs > div { margin: 0 }
+.roadmap-heading #prefs .buttons, .roadmap-heading #prefs .buttons input { margin: 0 }
+.roadmap .milestones { margin-bottom: 1rem }
+.roadmap .milestones > .milestone {
+ display: grid;
+ grid-template-columns: minmax(0, 2fr) minmax(0, 2fr) minmax(0, 3fr);
+ align-items: center;
+ column-gap: 1.25rem;
+ padding: .75rem .5rem;
+ border-radius: .4em;
+ overflow-wrap: anywhere;
+}
+.roadmap .milestones > .milestone:hover { background: #f6f6f6 }
+.roadmap .milestones > .milestone > h2 {
+ border: 0;
+ font-size: 1.05rem;
+ margin: 0;
+}
+.roadmap .milestones > .milestone > h2 em { font-style: normal }
+.roadmap .milestones > .milestone > .date, .roadmap-no-tickets {
+ margin: 0;
+ color: #666;
+}
+.roadmap .milestones > .milestone > .roadmap-progress {
+ grid-column: 3;
+ grid-row: 1 / span 2;
+}
+.roadmap-description { grid-column: 1 / span 2; grid-row: 2; min-width: 0 }
+.roadmap-description[open] { grid-column: 1 / -1; grid-row: 3 }
+.roadmap-description summary {
+ cursor: pointer;
+ width: fit-content;
+ padding: .2rem 0;
+}
+.roadmap-description .description {
+ margin: 0;
+ padding: 0 .5rem;
+ overflow-x: auto;
+}
+.roadmap-description .description img { max-width: 100%; height: auto }
+@media (max-width: 48em) {
+ .roadmap .milestones > .milestone {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: .2rem;
+ }
+ .roadmap .milestones > .milestone > .roadmap-progress,
+ .roadmap-description, .roadmap-description[open] {
+  grid-column: 1;
+  grid-row: auto;
+ }
+}
 .milestone .info { white-space: nowrap }
-.milestone .info h2 {
- background: #f7f7f7;
- border-bottom: 1px solid #d7d7d7;
- margin: .5em 0;
- box-shadow: .2em .3em .5em 0 #f6f6f6; /* wiki_h2_box_shadow */
- border-radius: .2em; /* sep_border_radius */
-}
-.milestone .info h2 :link, .milestone .info h2 :visited {
- color: #000;
- display: block;
- border-bottom: none;
- padding: .2em .4em;
-}
-.milestone .info h2 :link:hover, .milestone .info h2 :visited:hover {
- color: #000;
-}
-.milestone .info h2 em { color: #b00; font-style: normal }
 .milestone .info .date {
  color: #888;
  font-size: .9em;
  font-style: italic;
  margin: 0 0 1em 0;
 }
-.milestone .description { margin: 1em 0 2em }
+#content.milestone .description { margin: 1em 0 2em }
 
 #stats {
  float: right;
@@ -64,7 +115,38 @@ p.percent {
  width: 400px;
  max-width: 40%;
 }
-#stats legend { white-space: nowrap }
+#stats fieldset { min-width: 0 }
+#stats legend {
+ box-sizing: border-box;
+ max-width: 100%;
+ margin-left: 0;
+ overflow-wrap: anywhere;
+}
+#stats select { margin-inline: 0; max-width: 100% }
+#stats th {
+ white-space: normal;
+ overflow-wrap: anywhere;
+ width: 40%;
+}
+#stats th + td { width: auto }
+/* Keep the relative widths of grouped bars. If the count does not fit
+   alongside its bar, let it wrap instead of shrinking the bar. */
+#stats .progress-bar {
+ display: flex;
+ flex-wrap: wrap;
+ align-items: center;
+ column-gap: .4em;
+}
+#stats .progress-bar table.progress, #stats .progress-bar p.percent { margin: 0 }
+@media (max-width: 48em) {
+ .milestone .info, .milestone .info .legend { white-space: normal }
+ #stats {
+  float: none;
+  width: auto;
+  max-width: none;
+  margin: 0 0 1em;
+ }
+}
 
 /* Styles for progress bars */
 .trac-progress .progress, .trac-groupprogress { margin: 0 1em; width: 40em; max-width: 70% }
@@ -91,3 +173,49 @@ p.percent {
 }
 .trac-groupprogress table.progress td  { padding: 0 }
 .trac-groupprogress p.percent { margin-top: 3px; white-space: nowrap }
+
+/* Show the percentage inside the progress bar of the roadmap and of the
+   milestone page. Grouped progress bars keep the percentage next to the bar. */
+.trac-progress .progress-bar {
+ position: relative;
+ margin: 0 1em;
+ width: 40em;
+ max-width: 70%;
+}
+.trac-progress .progress-bar .progress {
+ float: none;
+ width: 100%;
+ max-width: none;
+ margin: 0;
+ box-shadow: none;
+}
+.trac-progress .progress-bar .progress a { height: 1.6em }
+.trac-progress .progress-bar .percent {
+ position: absolute;
+ top: 0;
+ left: 0;
+ width: 100%;
+ line-height: 1.6em;
+ font-size: .85em;
+ font-variant-numeric: tabular-nums;
+ text-align: center;
+ color: #333;
+ text-shadow: 0 0 3px #fff, 0 0 3px #fff;
+ pointer-events: none;
+}
+.trac-progress .legend a { border-bottom: 1px dotted currentColor }
+
+/* Keep the roadmap's ticket links compact without changing progress bars
+   in milestone details or ticket queries. */
+.roadmap-progress .progress-bar { margin: 0; width: 100%; max-width: none }
+.roadmap-progress .legend {
+ display: flex;
+ flex-wrap: wrap;
+ gap: .15em .75em;
+ margin: .4em 0 0;
+ font-size: .85em;
+ font-style: normal;
+ white-space: normal;
+ color: #666;
+}
+.roadmap-progress .legend .interval { margin: 0 }

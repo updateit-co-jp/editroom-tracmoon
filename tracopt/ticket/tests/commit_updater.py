@@ -13,14 +13,22 @@
 import textwrap
 import unittest
 from datetime import datetime
+from unittest.mock import Mock as SpecMock, patch
 
-from trac.test import EnvironmentStub, Mock, makeSuite
+from trac.perm import PermissionSystem
+from trac.test import EnvironmentStub, Mock, MockRequest, makeSuite
+from trac.ticket import Ticket
 from trac.tests.contentgen import random_sentence
 from trac.ticket.test import insert_ticket
 from trac.util.datefmt import utc
 from trac.versioncontrol.api import Repository, RepositoryManager
+from trac.versioncontrol.web_ui.changeset import ChangesetModule
+from trac.web.chrome import web_context
+from trac.wiki.formatter import format_to_html
 from trac.wiki.tests import formatter
 from tracopt.ticket.commit_updater import CommitTicketUpdater
+from tracopt.versioncontrol.svn.svn_fs import (
+    SubversionRepository, SvnCachedRepository)
 
 
 class CommitTicketUpdaterTestCase(unittest.TestCase):
@@ -123,6 +131,141 @@ class CommitTicketUpdaterTestCase(unittest.TestCase):
                 self.assertEqual(comment, change['fields']['comment']['new'])
 
 
+class SvnPrefixCommentTestCase(unittest.TestCase):
+
+    def setUp(self):
+        self.env = EnvironmentStub(enable=['trac.*',
+                                            'tracopt.ticket.commit_updater.*'])
+        self.updater = CommitTicketUpdater(self.env)
+        self.ticket = insert_ticket(self.env, summary='Example', status='new')
+        self.second = insert_ticket(self.env, summary='Second', status='new')
+        self.repos = self._repo()
+        PermissionSystem(self.env).grant_permission('joe', 'TICKET_APPEND')
+
+    def tearDown(self):
+        self.env.reset_db()
+
+    def _repo(self, cls=SvnCachedRepository, name='svn repo', uuid='svn-a'):
+        repo = SpecMock(spec=cls)
+        repo.reponame = name
+        repo.get_base.return_value = uuid
+        repo.get_changeset_uid.side_effect = lambda rev: (uuid, rev)
+        repo.display_rev.side_effect = str
+        return repo
+
+    def _event(self, message, repo=None, rev=456, author='joe'):
+        if repo is None:
+            repo = self.repos
+        change = Mock(repos=repo, rev=rev, message=message, author=author,
+                      date=datetime(2026, 12, 14, tzinfo=utc),
+                      is_viewable=lambda perm: True)
+        repo.get_changeset.return_value = change
+        return change
+
+    def _enable(self):
+        self.env.config.set('ticket', 'svn_commit_prefix_comment', True)
+
+    def _comments(self, ticket=None):
+        if ticket is None:
+            ticket = self.ticket
+        return [new for _, _, field, _, new, _ in ticket.get_changelog()
+                if field == 'comment']
+
+    def test_off_by_default_and_can_be_disabled(self):
+        self.updater.changeset_added(self.repos, self._event('#1 First'))
+        self.assertEqual([], self._comments())
+        self._enable()
+        self.updater.changeset_added(self.repos, self._event('#1: Second', rev=2))
+        self.env.config.set('ticket', 'svn_commit_prefix_comment', False)
+        self.updater.changeset_added(self.repos, self._event('#1 Third', rev=3))
+        self.assertEqual(['[changeset:"2/svn repo" r2]'], self._comments())
+
+    def test_post_commit_notification_adds_a_link_without_status_change(self):
+        self._enable()
+        self._event('#1：文書を直す\nRefs #2')
+        manager = RepositoryManager(self.env)
+        with patch.object(manager, 'get_repository',
+                          return_value=self.repos), \
+                patch.object(manager, 'get_real_repositories',
+                             return_value=[self.repos]), \
+                patch.object(self.updater, '_notify') as notify:
+            self.assertEqual([], manager.notify('changeset_added', 'svn repo',
+                                                [456]))
+            self.repos.get_changeset.assert_called_with(456)
+            self.assertEqual(2, notify.call_count)
+        comment, = self._comments()
+        self.assertEqual('[changeset:"456/svn repo" r456]', comment)
+        self.assertIn('Refs #2', self._comments(self.second)[0])
+        self.assertEqual('new', Ticket(self.env, self.ticket.id)['status'])
+        with patch.object(manager, 'get_repository_by_path',
+                          return_value=('svn repo', self.repos, '/')):
+            ChangesetModule(self.env)
+            context = web_context(MockRequest(self.env), self.ticket.resource)
+            html = str(format_to_html(self.env, context, comment))
+        self.assertIn('href="/trac.cgi/changeset/456/svn%20repo"', html)
+        self.assertIn('>r456</a>', html)
+
+    def test_non_prefix_git_and_modified_events(self):
+        self._enable()
+        for rev, message in enumerate(('Work #1', '\n#1: New line', '#1abc',
+                                       '#1#comment:1', '#999 Fix', '#0 Nope',
+                                       '#99999999999999999999 Nope'), 1):
+            self.updater.changeset_added(self.repos, self._event(message, rev=rev))
+        git = self._repo(Repository, 'git')
+        self.updater.changeset_added(git, self._event('#1 Git', git, rev=100))
+        self.updater.changeset_modified(
+            self.repos, self._event('#1 Added in edit', rev=101), None)
+        self.assertEqual([], self._comments())
+        self.assertEqual([], self._comments(self.second))
+
+    def test_append_permission_and_author_required(self):
+        self._enable()
+        self.env.config.set('ticket', 'commit_ticket_update_check_perms', False)
+        for author in ('bob', None):
+            event = self._event('#1 No permission', author=author)
+            self.updater.changeset_added(self.repos, event)
+        self.assertEqual([], self._comments())
+
+    def test_existing_close_command_takes_precedence(self):
+        self._enable()
+        PermissionSystem(self.env).grant_permission('joe', 'TICKET_MODIFY')
+        event = self._event('#1 文書を直す\nFixes #1')
+        self.updater.changeset_added(self.repos, event)
+        self.assertEqual([self.updater.make_ticket_comment(self.repos, event)],
+                         self._comments())
+        self.assertEqual('closed', Ticket(self.env, self.ticket.id)['status'])
+
+    def test_retry_and_scoped_repositories_do_not_duplicate(self):
+        self._enable()
+        event = self._event('#1')
+        self.updater.changeset_added(self.repos, event)
+        # Simulate a new updater process with the same ticket database.
+        self.updater._last_cset_id = None
+        self.updater.changeset_added(self.repos, event)
+        scope = self._repo(SubversionRepository, name='svn scope')
+        self.updater.changeset_added(scope, self._event('#1', scope))
+        another = self._repo(name='', uuid='svn-b')
+        self.updater.changeset_added(another, self._event('#1', another))
+        self.assertEqual(['[changeset:"456/svn repo" r456]',
+                          '[changeset:"456" r456]'], self._comments())
+
+    def test_batch_and_other_process_do_not_duplicate_across_scopes(self):
+        self._enable()
+        scope = self._repo(SubversionRepository, name='svn scope')
+        # RepositoryManager.notify() walks the scopes first, then revisions.
+        for repo in (self.repos, scope):
+            for rev in (456, 457):
+                self.updater.changeset_added(repo, self._event('#1', repo, rev))
+        self.assertEqual(['[changeset:"456/svn repo" r456]',
+                          '[changeset:"457/svn repo" r457]'],
+                         self._comments())
+        # A separate process knows only the database.
+        other = CommitTicketUpdater(self.env)
+        renamed = self._repo(SubversionRepository, name='renamed')
+        other.changeset_added(renamed, self._event('#1', renamed, 456))
+        self.assertEqual(2, len(self._comments()))
+
+
 def macro_setup(tc):
     tc.env = EnvironmentStub(enable=('trac.*',
                                      'tracopt.ticket.commit_updater.*',))
@@ -162,6 +305,7 @@ MACRO_NEWTICKET_TEST_CASES = """\
 def test_suite():
     suite = unittest.TestSuite()
     suite.addTest(makeSuite(CommitTicketUpdaterTestCase))
+    suite.addTest(makeSuite(SvnPrefixCommentTestCase))
     suite.addTest(formatter.test_suite(MACRO_TICKET_TEST_CASES,
                                        macro_setup, __file__,
                                        context=('ticket', 1)))

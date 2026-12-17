@@ -1,5 +1,12 @@
 @charset "UTF-8"; /* -*- coding: utf-8 -*- */
 
+:root {
+ --trac-font-sans-default: Roboto,'Segoe UI',Verdana,'Bitstream Vera Sans',Helvetica,sans-serif;
+ --trac-font-mono-default: 'Open Sans Mono',Consolas,'Lucida Console',monospace;
+ --trac-font-sans: var(--trac-font-sans-default);
+ --trac-font-mono: var(--trac-font-mono-default);
+}
+
 html { overflow-y: scroll }
 body {
  font-size: 100%;
@@ -10,16 +17,21 @@ body {
 }
 body, th, tr {
  font-style: normal;
- font-family: Roboto,'Segoe UI',Verdana,'Bitstream Vera Sans',Helvetica,sans-serif; /* trac_sans_serif */
+ font-family: var(--trac-font-sans); /* trac_sans_serif */
 }
-h1, h2, h3, h4 {
+h1, h2, h3, h4, h5, h6 {
  font-weight: bold;
  letter-spacing: -0.018em;
+ line-height: 1.25;
+ margin: .8em 0 .35em;
  page-break-after: avoid;
 }
-h1 { font-size: 1.8em; margin: .15em 1em 0.5em 0 }
-h2 { font-size: 1.6em; }
-h3 { font-size: 1.2em; }
+h1 { font-size: 1.6em; margin: .15em 1em .4em 0 }
+h2 { font-size: 1.4em }
+h3 { font-size: 1.2em }
+h4 { font-size: 1.1em }
+h5 { font-size: 1em }
+h6 { font-size: .95em }
 
 hr { border: none;  border-top: 1px solid #ccb; margin: 2em 0 }
 address { font-style: normal }
@@ -109,7 +121,7 @@ input, textarea, select, .trac-button { margin: 2px }
 input, select, button {
  font-style: normal;
  font-size: .9em;
- font-family: Roboto,'Segoe UI',Verdana,'Bitstream Vera Sans',Helvetica,sans-serif; /* trac_sans_serif */
+ font-family: var(--trac-font-sans); /* trac_sans_serif */
 }
 
 textarea {
@@ -245,7 +257,7 @@ input[type=submit].trac-delete:hover,
  color: #e31313;
 }
 textarea {
- font-family: 'Open Sans Mono',Consolas,'Lucida Console',monospace; /* code_monospace */
+ font-family: var(--trac-font-mono); /* code_monospace */
 }
 textarea.trac-fullwidth, input.trac-fullwidth, button.trac-fullwidth {
  -moz-box-sizing: border-box;
@@ -262,6 +274,18 @@ form.mod .field.description { margin-top: 1em; }
 form.mod .field label { padding-left: .2em }
 form.mod #changeinfo .field { margin: 0.25em 0 0.75em 0 }
 form.mod #changeinfo .options { padding: 0 0 0.5em 1em }
+
+/* Keep the keyboard shortcut out of the layout until focused. */
+#trac-skip-nav {
+ position: fixed;
+ z-index: 1000;
+ top: .5em;
+ left: .5em;
+ padding: .5em 1em;
+ background: var(--tm-surface, #fff);
+ border: 1px solid currentColor;
+}
+#trac-skip-nav:not(:focus) { transform: translateY(calc(-100% - 1em)) }
 
 /* Header */
 #header hr { display: none }
@@ -421,11 +445,11 @@ form.mod #changeinfo .options { padding: 0 0 0.5em 1em }
  margin-top: .4em;
  text-align: center;
 }
-#altlinks h3 { font-size: 1.1em; letter-spacing: normal; margin: 0 }
-#altlinks ul { list-style: none; margin: 0; padding: 0 }
+#altlinks h3 { display: inline; font-size: 1.1em; letter-spacing: normal; margin: 0 }
+#altlinks ul { display: inline; list-style: none; margin: 0; padding: 0 }
 #altlinks li {
  border-right: 1px solid #d7d7d7;
- display: inline;
+ display: inline-block;
  font-size: 1.1em;
  line-height: 1.5;
  padding: 0 1em;
@@ -448,28 +472,65 @@ form.mod #changeinfo .options { padding: 0 0 0.5em 1em }
 }
 
 /* Footer */
+@media screen {
+ body.trac-layout {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - 1em);
+ }
+ body.trac-layout > #main { flex: 1 0 auto; min-width: 0 }
+}
 #footer {
  clear: both;
- color: #bbb;
+ display: flex;
+ flex-wrap: wrap;
+ justify-content: space-between;
+ align-items: center;
+ gap: .25em 1em;
+ color: #666;
  font-size: .9em;
- height: 31px;
  padding: .25em 0;
 }
-#footer :link, #footer :visited { color: #bbb; }
+#footer :link, #footer :visited { color: inherit }
 #footer hr { display: none }
-#footer #tracpowered { border: 0; float: left }
-#footer #tracpowered:hover { background: transparent }
 #footer p { margin: 0 }
-#footer p.left {
- float: left;
- margin-left: 1em;
- padding: 0 1em;
- border-left: 1px solid #d7d7d7;
- border-right: 1px solid #d7d7d7;
-}
 #footer p.right {
- float: right;
+ margin-left: auto;
  text-align: right;
+}
+#footer .trac-github {
+ display: inline-block;
+ width: 16px;
+ height: 16px;
+ border: 0;
+ vertical-align: middle;
+}
+#footer .trac-github::before {
+ content: "";
+ display: block;
+ width: 100%;
+ height: 100%;
+ background: url(../github.svg) center / contain no-repeat;
+ filter: var(--trac-github-filter, none);
+}
+#footer .trac-theme-toggle {
+ margin-inline-start: .5em;
+ min-inline-size: 36px;
+ min-block-size: 36px;
+ padding: 4px;
+}
+#footer .trac-theme-toggle svg { vertical-align: middle }
+@media (pointer: coarse) {
+ #footer .trac-theme-toggle {
+  min-inline-size: 44px;
+  min-block-size: 44px;
+ }
+}
+@media (forced-colors: active) {
+ #footer .trac-github::before { --trac-github-filter: none }
+}
+@media (forced-colors: active) and (prefers-color-scheme: dark) {
+ #footer .trac-github::before { --trac-github-filter: invert(1) }
 }
 
 /* Container for all the elements in the page, usually single child of the body element */
@@ -665,9 +726,72 @@ div.wiki-code {
  margin: 1em 1.75em;
 }
 
+.trac-code-block {
+ position: relative;
+ margin: 1em 1.75em;
+}
+.trac-code-block > :is(pre.wiki, .wiki-code) { margin: 0 }
+.trac-code-copy {
+ position: absolute;
+ top: .4em;
+ right: .4em;
+ z-index: 1;
+ display: flex;
+ align-items: center;
+ justify-content: center;
+ width: 2em;
+ height: 2em;
+ padding: 0;
+ margin: 0;
+ color: #666;
+ background: rgba(247, 247, 247, .9);
+ border: 1px solid #d7d7d7;
+ border-radius: .3em;
+ cursor: pointer;
+ opacity: .55;
+ transition: opacity .15s;
+}
+.trac-code-block:hover > .trac-code-copy,
+.trac-code-copy:focus-visible,
+.trac-code-copy[data-state] { opacity: 1 }
+.trac-code-copy:hover { color: #000; background: #fff }
+.trac-code-copy svg {
+ display: none;
+ fill: none;
+ stroke: currentColor;
+ stroke-width: 2;
+ stroke-linecap: round;
+ stroke-linejoin: round;
+}
+.trac-code-copy:not([data-state]) .trac-code-copy-icon-copy,
+.trac-code-copy[data-state=done] .trac-code-copy-icon-done,
+.trac-code-copy[data-state=failed] .trac-code-copy-icon-failed { display: block }
+.trac-code-copy[data-state=done] { color: #2a7a2a }
+.trac-code-copy[data-state=failed] { color: #c00 }
+.trac-code-copy-status {
+ position: absolute;
+ width: 1px;
+ height: 1px;
+ overflow: hidden;
+ clip-path: inset(50%);
+ white-space: nowrap;
+}
+.trac-code-copy-buffer {
+ position: fixed;
+ top: 0;
+ left: 0;
+ width: 1px;
+ height: 1px;
+ opacity: 0;
+ pointer-events: none;
+}
+@media print {
+ .trac-code-copy { display: none }
+}
+
 code, tt {
  color: #600;
- font-family: 'Open Sans Mono',Consolas,'Lucida Console',monospace; /* code_monospace */
+ font-family: var(--trac-font-mono); /* code_monospace */
  border: 1px solid #edc;
  border-radius: .25em;
  padding: 0 0.15em;
@@ -681,7 +805,7 @@ h1 code, h2 code, h3 code, h4 code, h5 code, h6 code {
 }
 
 pre {
- font-family: 'Open Sans Mono',Consolas,'Lucida Console',monospace; /* code_monospace */
+ font-family: var(--trac-font-mono); /* code_monospace */
  font-size: .9em;
 }
 
@@ -713,35 +837,46 @@ table.wiki tbody tr.even { background-color: #fcfcfc }
 table.wiki tbody tr.odd { background-color: #f7f7f7 }
 
 .wikitoolbar {
- margin-top: 0.3em;
- border: solid #d7d7d7;
- border-width: 1px 1px 1px 0;
- height: 18px;
- width: 234px;
+ display: flex;
+ flex-wrap: wrap;
+ gap: 2px;
+ width: fit-content;
+ max-width: 100%;
+ box-sizing: border-box;
+ margin: .3em 0 .2em;
+ padding: 2px;
+ border: 1px solid #d7d7d7;
+ border-radius: 6px;
 }
-.wikitoolbar :link, .wikitoolbar :visited {
- background: transparent url(../edit_toolbar.png) no-repeat;
- border: 1px solid #fff;
- border-left-color: #d7d7d7;
- cursor: default;
- display: block;
- float: left;
- width: 24px;
- height: 16px;
+.wikitoolbar > .trac-wikitoolbar-button {
+ appearance: none;
+ display: inline-grid;
+ place-items: center;
+ box-sizing: border-box;
+ inline-size: 36px;
+ block-size: 36px;
+ margin: 0;
+ padding: 0;
+ background: transparent;
+ border: 1px solid transparent;
+ border-radius: 4px;
+ box-shadow: none;
+ color: #252833;
+ cursor: pointer;
 }
-.wikitoolbar :link:hover, .wikitoolbar :visited:hover {
- background-color: transparent;
- border: 1px solid #fb2;
+.wikitoolbar > .trac-wikitoolbar-button:hover {
+ background-color: #edf0fa;
 }
-.wikitoolbar a.trac-wikitoolbar-em { background-position: 0 0 }
-.wikitoolbar a.trac-wikitoolbar-strong { background-position: 0 -16px }
-.wikitoolbar a.trac-wikitoolbar-heading { background-position: 0 -32px }
-.wikitoolbar a.trac-wikitoolbar-link { background-position: 0 -48px }
-.wikitoolbar a.trac-wikitoolbar-code { background-position: 0 -64px }
-.wikitoolbar a.trac-wikitoolbar-hr { background-position: 0 -80px }
-.wikitoolbar a.trac-wikitoolbar-np { background-position: 0 -96px }
-.wikitoolbar a.trac-wikitoolbar-br { background-position: 0 -112px }
-.wikitoolbar a.trac-wikitoolbar-img { background-position: 0 -128px }
+.wikitoolbar > .trac-wikitoolbar-button:focus-visible {
+ outline: 2px solid #3546a1;
+ outline-offset: -2px;
+}
+@media (pointer: coarse) {
+ .wikitoolbar > .trac-wikitoolbar-button {
+  inline-size: 44px;
+  block-size: 44px;
+ }
+}
 
 /* Textarea resizer */
 div.trac-resizable { display: inline-table; width: 100% }
@@ -945,7 +1080,7 @@ div.system-message .trac-close-msg:hover {
 #content.error #traceback div { margin-left: 1em; }
 #content.error #traceback h3 { font-size: 95%; margin: .5em 0 0; }
 #content.error #traceback :link var, #content.error #traceback :visited var {
-  font-family: 'Open Sans Mono',Consolas,'Lucida Console',monospace; /* code_monospace */
+  font-family: var(--trac-font-mono); /* code_monospace */
   font-style: normal;
   font-weight: bold;
 }
@@ -959,7 +1094,7 @@ div.system-message .trac-close-msg:hover {
  padding: 1px;
 }
 #content.error #traceback th var {
-  font-family: 'Open Sans Mono',Consolas,'Lucida Console',monospace; /* code_monospace */
+  font-family: var(--trac-font-mono); /* code_monospace */
   font-style: normal;
 }
 #content.error #traceback td code { white-space: pre; }
@@ -996,7 +1131,6 @@ div.system-message .trac-close-msg:hover {
 /* Styles for the About page */
 #content.about a.logo { border: none; float: right; margin-left: 2em; }
 #content.about a.logo img { display: block; }
-#content.about #python-logo img { width: 140px; height: 56px; }
 #content.about p.copyright { color: #999; font-size: 90%; }
 
 /* Styles for environment info (error and about pages) */

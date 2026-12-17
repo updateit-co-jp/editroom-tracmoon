@@ -329,9 +329,9 @@ msgstr " (マージには影響しません)"
 msgid "Property %(prop)s changed"
 msgstr "%(prop)s プロパティ変更"
 
-#: trac/about.py:47 trac/templates/about.html:17 trac/templates/about.html:31
-msgid "About Trac"
-msgstr "Trac について"
+#: trac/about.py:47 trac/templates/about.html:17 trac/templates/about.html:32
+msgid "About trac moon"
+msgstr "trac moon について"
 
 #: trac/attachment.py:178
 msgid "Bad request"
@@ -620,14 +620,6 @@ msgstr "セクション '%(section)s' は存在しません。"
 #: trac/core.py:35
 msgid "Trac Error"
 msgstr "Trac エラー"
-
-#: trac/env.py:196
-msgid ""
-"Visit the Trac open source project at<br /><a "
-"href=\"https://trac.edgewall.org/\">https://trac.edgewall.org/</a>"
-msgstr ""
-"Trac オープンソースプロジェクトのページへ<br /><a "
-"href=\"https://trac.edgewall.org/\">https://trac.edgewall.org/</a>"
 
 #: trac/env.py:404
 #, python-format
@@ -1082,7 +1074,7 @@ msgstr "不明な管理画面"
 msgid "Your changes have been saved."
 msgstr "変更を保存しました。"
 
-#: trac/admin/web_ui.py:155 trac/ticket/admin.py:68
+#: trac/admin/web_ui.py:155 trac/ticket/admin.py:69
 msgid ""
 "Error writing to trac.ini, make sure it is writable by the web server. "
 "Your changes have not been saved."
@@ -1904,6 +1896,7 @@ msgid "Subscriptions"
 msgstr "購読"
 
 #: trac/notification/templates/prefs_notification.html:115
+#: trac/templates/macros.html:67
 msgid "Format:"
 msgstr "フォーマット:"
 
@@ -2278,6 +2271,10 @@ msgstr "前のページ"
 msgid "Search Results"
 msgstr "検索結果"
 
+#: trac/search/templates/search.html:71
+msgid "Show excerpts"
+msgstr "抜粋を表示"
+
 #: trac/search/templates/search.html:66
 #: trac/ticket/templates/report_view.html:134
 msgid "Results"
@@ -2304,37 +2301,49 @@ msgstr "%(note)s 検索について詳しくは %(page)s を参照してくだ�
 
 #: trac/templates/about.html:33
 msgid ""
-"Trac is a web-based software project management and bug/issue tracking "
-"system emphasizing ease of use and low ceremony. It provides an "
-"integrated Wiki, an interface to version control systems, and a number of"
-" convenient ways to stay on top of events and changes within a project."
+"Trac is a web app for tracking requirements, bugs, tasks, and other work "
+"in software projects. It emphasizes ease of use and low ceremony.<br /> "
+"It includes a Wiki, interfaces with version control systems, and provides"
+" tools for keeping up with project events and changes."
 msgstr ""
-"Trac "
-"はソフトウェアプロジェクトの管理およびバグや案件のトラッキングを行うためのウェブベースのソフトウェアであり、使いやすく形式張らないことに重点を置いています。Wiki"
-" 機能を備え、バージョン管理システムへのインターフェースを持ち、プロジェクト内での出来事や変更を把握するのに役立つたくさんの方法を提供します。"
+"Trac はソフトウェアプロジェクトにおける、要件・バグ・タスクなどのトラッキングを行うための"
+"ウェブベースアプリであり、使いやすく形式張らないことに重点を置いています。<br />"
+"Wiki を備え、バージョン管理システムへのIFを持ち、"
+"プロジェクト内での出来事や変更を把握するのに役立つ機能を提供します。"
+
+#: trac/templates/about.html:46
+#, python-format
+msgid ""
+"This version is a fork maintained by update it, Inc. Official site: "
+"%(site)s<br /> Its development and maintenance follow a separate process "
+"from upstream Trac."
+msgstr ""
+"そして、本バージョンは update it, Inc. が保守するフォーク版です。公式サイト: %(site)s<br />"
+"本家と違う体系で開発・保守がなされています。"
 
 #: trac/templates/about.html:45
 msgid "online"
 msgstr "オンライン"
 
-#: trac/templates/about.html:47
+#: trac/templates/about.html:57
 #, python-format
 msgid ""
-"Trac is distributed under the modified BSD License.<br /> The complete "
-"text of the license can be found %(online)s as well as in the "
-"<code>COPYING</code> file included in the distribution."
+"Like upstream Trac, this version is distributed under the modified BSD "
+"License.<br /> The full license text is available %(online)s and in the "
+"<code>COPYING</code> file included with the distribution."
 msgstr ""
-"Trac は BSD ライセンスのもとで配布されています。<br />このライセンスの全文は、配布ファイルに含まれている "
-"<code>COPYING</code> ファイルと同じものが%(online)sで参照できます。"
+"本家 Trac に倣い、本バージョンも BSD ライセンスのもとで配布されています。<br />"
+"このライセンスの全文は、配布ファイルに含まれている "
+"<code>COPYING</code> ファイルと同じものが %(online)s で参照できます。"
 
 #: trac/templates/about.html:57
 msgid "python powered"
 msgstr "python powered"
 
-#: trac/templates/about.html:63
+#: trac/templates/about.html:69
 #, python-format
-msgid "Please visit the Trac open source project: %(teo)s"
-msgstr "Trac オープンソースプロジェクトのページ: %(teo)s"
+msgid "Upstream Trac open source project: %(teo)s"
+msgstr "本家 Trac オープンソースプロジェクトのページ: %(teo)s"
 
 #: trac/templates/about.html:73
 #, python-format
@@ -2405,6 +2414,19 @@ msgstr "添付ファイルを追加"
 #: trac/templates/attachment.html:118
 msgid "Are you sure you want to delete this attachment?"
 msgstr "この添付ファイルを削除しますか?"
+
+#: trac/templates/list_of_attachments.html
+#, python-format
+msgid "Actions for %(filename)s"
+msgstr "%(filename)s の操作"
+
+#: trac/templates/list_of_attachments.html
+msgid "Insert image into comment"
+msgstr "コメントに画像として挿入"
+
+#: trac/templates/list_of_attachments.html
+msgid "Insert link into comment"
+msgstr "コメントにリンクとして挿入"
 
 #: trac/templates/attachment.html:129 trac/templates/attachment.html:186
 msgid "Delete attachment"
@@ -2879,15 +2901,6 @@ msgstr "検索:"
 msgid "Context Navigation"
 msgstr "コンテキストナビゲーション"
 
-#: trac/templates/theme.html:148
-msgid "Trac Powered"
-msgstr "Trac Powered"
-
-#: trac/templates/theme.html:157
-#, python-format
-msgid "Powered by %(trac_version)s By %(eo)s."
-msgstr "Powered by %(trac_version)s By %(eo)s."
-
 #: trac/ticket/admin.py:39
 msgid "(Undefined)"
 msgstr "(不明)"
@@ -2989,9 +3002,21 @@ msgstr "%s を選択していません"
 msgid "The selected %(field)s values have been removed."
 msgstr "選択した%(field)sを削除しました。"
 
-#: trac/ticket/admin.py:695
+#: trac/ticket/admin.py:704
 msgid "Order numbers must be unique"
 msgstr "順序数はユニークでなくてはなりません"
+
+#: trac/ticket/admin.py:718
+msgid ""
+"The list has changed. Review the current values and apply your changes "
+"again."
+msgstr "一覧が変更されました。現在の内容を確認し、もう一度変更を適用してください。"
+
+#: trac/ticket/admin.py:736
+msgid ""
+"The order was saved, but the default value was not. Make sure the web "
+"server can write to trac.ini."
+msgstr "順序は保存しましたが、既定値は保存できませんでした。ウェブサーバから trac.ini に書き込めるか確認してください。"
 
 #: trac/ticket/admin.py:767
 msgid "Possible Values"
@@ -4309,7 +4334,6 @@ msgstr "コンポーネントの変更:"
 #: trac/ticket/templates/batch_modify.html:57
 #: trac/ticket/templates/milestone_edit_form.html:147
 #: trac/ticket/templates/report_edit.html:81
-#: trac/ticket/templates/ticket.html:328 trac/ticket/templates/ticket.html:538
 #: trac/versioncontrol/templates/admin_repositories.html:184
 #, python-format
 msgid "You may use %(wikiformatting)s here."
@@ -7487,6 +7511,14 @@ msgstr "Wiki"
 msgid "Help/Guide"
 msgstr "ヘルプ/ガイド"
 
+#: trac/templates/macros.html:78
+msgid "Formatting help:"
+msgstr "書式のヘルプ:"
+
+#: trac/templates/macros.html:85
+msgid "Converting…"
+msgstr "変換中…"
+
 #: trac/wiki/web_ui.py:132
 #, python-format
 msgid "No version \"%(num)s\" for Wiki page \"%(name)s\""
@@ -7998,3 +8030,314 @@ msgstr "また、上位の階層にページを作成することもできます
 msgid "The following pages have a name similar to this page, and may be related:"
 msgstr "以下のページはこのページの名前に似ているので、関係があるかもしれません。"
 
+#: trac/templates/macros.html:70
+msgid "Trac Wiki"
+msgstr "Trac Wiki"
+
+#: trac/templates/macros.html:73
+msgid "Markdown"
+msgstr "Markdown"
+
+#: trac/ticket/web_ui.py:533 trac/ticket/web_ui.py:554
+#: trac/ticket/web_ui.py:746
+msgid "Invalid text format"
+msgstr "無効な入力形式です。"
+
+#: trac/ticket/web_ui.py:541
+#, python-format
+msgid "%(field)s: %(reason)s"
+msgstr "%(field)s: %(reason)s"
+
+#: trac/ticket/web_ui.py:573
+msgid "Invalid field to convert"
+msgstr "変換対象の入力欄が無効です。"
+
+#: trac/wiki/markdown_convert.py:117
+msgid "Images with a link are not supported."
+msgstr "リンク付き画像は変換できません。"
+
+#: trac/wiki/markdown_convert.py:119
+msgid "Link labels must be plain text."
+msgstr "リンクのラベルには書式を指定できません。"
+
+#: trac/wiki/markdown_convert.py:299
+msgid "Reference link definitions are not supported. Use an inline link instead."
+msgstr "参照リンクの定義は変換できません。インラインリンクを使ってください。"
+
+#: trac/wiki/markdown_convert.py:331
+#, python-format
+msgid "Unsupported code block language: %(language)s"
+msgstr "コードブロックの言語に対応していません: %(language)s"
+
+#: trac/wiki/markdown_convert.py:334 trac/wiki/markdown_convert.py:632
+msgid "Empty code blocks are not supported."
+msgstr "空のコードブロックは変換できません。"
+
+#: trac/wiki/markdown_convert.py:341 trac/wiki/markdown_convert.py:552
+msgid "Horizontal rules are not supported."
+msgstr "水平線は変換できません。"
+
+#: trac/wiki/markdown_convert.py:343 trac/wiki/markdown_convert.py:440
+msgid "Raw HTML is not supported."
+msgstr "HTML を直接記述した箇所は変換できません。"
+
+#: trac/wiki/markdown_convert.py:345 trac/wiki/markdown_convert.py:360
+#: trac/wiki/markdown_convert.py:442
+#, python-format
+msgid "Unsupported Markdown syntax: %(name)s"
+msgstr "この Markdown 記法には対応していません: %(name)s"
+
+#: trac/wiki/markdown_convert.py:365
+msgid ""
+"List items must be a single paragraph, optionally followed by nested "
+"lists."
+msgstr "リスト項目は1段落にしてください。段落の後にリストを入れ子にできます。"
+
+#: trac/wiki/markdown_convert.py:383 trac/wiki/markdown_convert.py:673
+msgid "Column alignment in tables is not supported."
+msgstr "表の列の配置指定は変換できません。"
+
+#: trac/wiki/markdown_convert.py:389
+msgid "Tables need a header row."
+msgstr "表には見出し行が必要です。"
+
+#: trac/wiki/markdown_convert.py:393 trac/wiki/markdown_convert.py:650
+msgid "Table rows must all have the same number of cells."
+msgstr "表の各行のセル数をそろえてください。"
+
+#: trac/wiki/markdown_convert.py:398
+msgid "Line breaks in table cells are not supported."
+msgstr "表のセル内の改行は変換できません。"
+
+#: trac/wiki/markdown_convert.py:411
+msgid "Image sizes are not supported."
+msgstr "画像のサイズ指定は変換できません。"
+
+#: trac/wiki/markdown_convert.py:414
+msgid "Image attributes are not supported."
+msgstr "画像の属性指定は変換できません。"
+
+#: trac/wiki/markdown_convert.py:448
+msgid "Link titles are not supported."
+msgstr "リンクのタイトル指定は変換できません。"
+
+#: trac/wiki/markdown_convert.py:454 trac/wiki/markdown_convert.py:458
+#, python-format
+msgid "Link targets must be a URL or a Trac link: %(target)s"
+msgstr "リンク先には URL または TracLinks を指定してください: %(target)s"
+
+#: trac/wiki/markdown_convert.py:461
+msgid "Links need a label."
+msgstr "リンクにはラベルが必要です。"
+
+#: trac/wiki/markdown_convert.py:467 trac/wiki/markdown_convert.py:834
+#, python-format
+msgid ""
+"Image sources must be a web URL or the name of an attachment of the "
+"ticket: %(src)s"
+msgstr "画像には Web の URL またはチケットの添付ファイル名を指定してください: %(src)s"
+
+#: trac/wiki/markdown_convert.py:539 trac/wiki/markdown_convert.py:689
+msgid "The text has too many nested blocks."
+msgstr "ブロックの入れ子が深すぎます。"
+
+#: trac/wiki/markdown_convert.py:561
+msgid "Definition lists are not supported."
+msgstr "定義リストは変換できません。"
+
+#: trac/wiki/markdown_convert.py:562
+msgid "Indented text is not supported."
+msgstr "字下げされたテキストは変換できません。"
+
+#: trac/wiki/markdown_convert.py:564 trac/wiki/markdown_convert.py:704
+msgid "Lists with letters or roman numerals are not supported."
+msgstr "英字やローマ数字で番号を付けたリストは変換できません。"
+
+#: trac/wiki/markdown_convert.py:578
+msgid "Table row separators are not supported."
+msgstr "表の行区切りは変換できません。"
+
+#: trac/wiki/markdown_convert.py:589
+msgid "Heading anchors are not supported."
+msgstr "見出しのアンカー指定は変換できません。"
+
+#: trac/wiki/markdown_convert.py:610 trac/wiki/markdown_convert.py:614
+msgid "This Wiki processor cannot be converted."
+msgstr "この Wiki プロセッサーは変換できません。"
+
+#: trac/wiki/markdown_convert.py:626
+msgid "The code block is not closed."
+msgstr "コードブロックが閉じられていません。"
+
+#: trac/wiki/markdown_convert.py:630
+msgid "Nested code blocks are not supported."
+msgstr "入れ子のコードブロックは変換できません。"
+
+#: trac/wiki/markdown_convert.py:644
+msgid "Tables need a header row as the first row."
+msgstr "表の先頭行を見出し行にしてください。"
+
+#: trac/wiki/markdown_convert.py:647
+msgid "Header cells are only supported in the first row of a table."
+msgstr "見出しセルは表の先頭行にのみ指定できます。"
+
+#: trac/wiki/markdown_convert.py:658
+msgid "Table rows continued on the next line are not supported."
+msgstr "複数行にまたがって記述した表の行は変換できません。"
+
+#: trac/wiki/markdown_convert.py:667
+msgid "Merged table cells are not supported."
+msgstr "表の結合セルは変換できません。"
+
+#: trac/wiki/markdown_convert.py:678
+msgid "Unsupported table syntax."
+msgstr "この表の記法には対応していません。"
+
+#: trac/wiki/markdown_convert.py:716
+msgid "The list start number is too long."
+msgstr "リストの開始番号の桁数が多すぎます。"
+
+#: trac/wiki/markdown_convert.py:775
+msgid "Overlapping bold and italic text is not supported."
+msgstr "太字と斜体が交差する書式は変換できません。"
+
+#: trac/wiki/markdown_convert.py:791
+#, python-format
+msgid "Unsupported text style: %(markup)s"
+msgstr "この文字書式には対応していません: %(markup)s"
+
+#: trac/wiki/markdown_convert.py:794
+msgid "Anchors are not supported."
+msgstr "アンカー指定は変換できません。"
+
+#: trac/wiki/markdown_convert.py:806
+msgid "Bold or italic text is not closed."
+msgstr "太字または斜体の指定が閉じられていません。"
+
+#: trac/wiki/markdown_convert.py:819
+msgid "Link targets with spaces are not supported."
+msgstr "空白を含むリンク先は変換できません。"
+
+#: trac/wiki/markdown_convert.py:826 trac/wiki/markdown_convert.py:830
+#, python-format
+msgid "Unsupported macro or link: %(markup)s"
+msgstr "このマクロまたはリンクには対応していません: %(markup)s"
+
+#: trac/wiki/markdown_convert.py:844
+#, python-format
+msgid "Unsupported image option: %(option)s"
+msgstr "この画像オプションには対応していません: %(option)s"
+
+#: trac/wiki/markdown_convert.py:855
+msgid "Images with a link are not supported. Add nolink to the Image macro."
+msgstr "リンク付き画像は変換できません。Image マクロに nolink を追加してください。"
+
+#: trac/wiki/markdown_convert.py:1127
+#, python-format
+msgid "The text is too long to convert (maximum %(num)s characters)."
+msgstr "変換できる文字数は %(num)s 文字までです。"
+
+#: trac/wiki/markdown_convert.py:1137
+msgid "The text has too much content on long lines to convert."
+msgstr "長い行があるため変換できません。行を分割してください。"
+
+#: trac/wiki/markdown_convert.py:1155
+#, python-format
+msgid "The text can't be converted without changing it: %(reason)s"
+msgstr "元の内容を保ったまま変換できません: %(reason)s"
+
+#: trac/wiki/markdown_convert.py:1161
+#, python-format
+msgid ""
+"The text can't be converted without changing its content or formatting: "
+"%(where)s"
+msgstr "この箇所の内容や書式を保ったまま変換できません: %(where)s"
+
+#: trac/wiki/markdown_convert.py:276
+msgid ""
+"Markdown editing is unavailable. Ask the site administrator to install "
+"markdown-it-py."
+msgstr "Markdown 編集を利用できません。サイト管理者に markdown-it-py の導入を依頼してください。"
+
+#: trac/ticket/web_ui.py:488
+msgid ""
+"The saved text changed after you switched to Markdown. Reload to edit the"
+" latest text."
+msgstr "Markdown に切り替えた後で保存済みの本文が変更されました。最新の本文を編集するには再読み込みしてください。"
+
+msgid "Text encoding:"
+msgstr "文字コード:"
+
+msgid "Unicode escapes"
+msgstr "Unicode エスケープ"
+
+msgid "Original"
+msgstr "原文"
+
+msgid "Auto-converted"
+msgstr "自動変換"
+
+msgid "Automatic"
+msgstr "自動判定"
+
+msgid "System default"
+msgstr "システム設定"
+
+msgid "Apply"
+msgstr "適用"
+
+#, python-format
+msgid "Displayed as %(encoding)s"
+msgstr "現在の表示: %(encoding)s"
+
+msgid "Encoding could not be determined. Try selecting it manually."
+msgstr "文字コードを判定できませんでした。手動で選択してください。"
+
+msgid "Some bytes could not be decoded with this encoding."
+msgstr "この文字コードで読み取れないバイトが含まれています。"
+
+#, python-format
+msgid "Text encoding: before %(old)s, after %(new)s"
+msgstr "文字コード: 変更前 %(old)s、変更後 %(new)s"
+
+#, python-format
+msgid "Too many files selected for this ticket (maximum %(count)s)."
+msgstr "このチケットに添付できるファイルは %(count)s 件までです。"
+
+msgid "One or more attachments are invalid."
+msgstr "添付できないファイルがあります。"
+
+#, python-format
+msgid "Ticket #%(id)s was created with its attachments."
+msgstr "添付ファイルとともにチケット #%(id)s を作成しました。"
+
+#, python-format
+msgid "The ticket was created, but a creation listener failed: %(error)s"
+msgstr "チケットは作成されましたが、作成時の処理に失敗しました: %(error)s"
+
+msgid "Could not save the attached files. The ticket was not created."
+msgstr "添付ファイルを保存できなかったため、チケットは作成されませんでした。"
+
+#, python-format
+msgid "Could not find a unique name for %(file)s."
+msgstr "「%(file)s」に重複しない名前を付けられませんでした。"
+
+#: trac/templates/theme.html
+msgid "Skip to main content"
+msgstr "本文へ移動"
+
+#: trac/templates/theme.html
+msgid "Theme: System"
+msgstr "テーマ: システム設定に従う"
+
+#: trac/templates/theme.html
+msgid "Theme: Light"
+msgstr "テーマ: ライト"
+
+#: trac/templates/theme.html
+msgid "Theme: Dark"
+msgstr "テーマ: ダーク"
+
+#: trac/ticket/web_ui.py:1840
+msgid "The ticket was created, but a workflow action did not finish."
+msgstr "チケットは作成されましたが、ワークフローの処理が完了しませんでした。"

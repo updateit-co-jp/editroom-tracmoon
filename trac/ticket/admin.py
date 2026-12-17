@@ -56,7 +56,7 @@ class TicketAdminPanel(Component):
         except AssertionError as e:
             raise TracError(e) from e
 
-    def _save_config(self, req):
+    def _save_config(self, req, failure_message=None):
         """Try to save the config, and display either a success notice or a
         failure warning.
         """
@@ -65,9 +65,11 @@ class TicketAdminPanel(Component):
         except EnvironmentError as e:
             self.log.error("Error writing to trac.ini: %s",
                            exception_to_unicode(e))
-            add_warning(req, _("Error writing to trac.ini, make sure it is "
-                               "writable by the web server. Your changes "
-                               "have not been saved."))
+            if failure_message is None:
+                failure_message = _("Error writing to trac.ini, make sure it "
+                                    "is writable by the web server. Your "
+                                    "changes have not been saved.")
+            add_warning(req, failure_message)
         else:
             add_notice(req, _("Your changes have been saved."))
 
@@ -677,33 +679,7 @@ class AbstractEnumAdminPanel(TicketAdminPanel):
 
                 # Apply changes
                 elif req.args.get('apply'):
-                    # Set default value
-                    name = req.args.get('default')
-                    if name and name != default:
-                        self.log.info("Setting default %s to %s",
-                                      self._type, name)
-                        self.config.set('ticket', 'default_%s' % self._type,
-                                        name)
-                        self._save_config(req)
-
-                    # Change enum values
-                    order = {str(int(key[6:])): str(req.args.getint(key))
-                             for key in req.args
-                             if key.startswith('value_')}
-                    values = {val: True for val in order.values()}
-                    if len(order) != len(values):
-                        raise TracError(_("Order numbers must be unique"))
-                    changed = False
-                    with self.env.db_transaction:
-                        for enum in self._enum_cls.select(self.env):
-                            new_value = order[enum.value]
-                            if new_value != enum.value:
-                                enum.value = new_value
-                                enum.update()
-                                changed = True
-
-                    if changed:
-                        add_notice(req, _("Your changes have been saved."))
+                    self._apply_changes(req, default)
 
                 # Clear default
                 elif req.args.get('clear'):
@@ -719,6 +695,50 @@ class AbstractEnumAdminPanel(TicketAdminPanel):
                              default=default, view='list'))
 
         return 'admin_enums.html', data
+
+    def _apply_changes(self, req, default):
+        name = req.args.get('default')
+        order = {key[6:]: str(req.args.getint(key))
+                 for key in req.args if key.startswith('value_')}
+        if len(order) != len(set(order.values())):
+            add_warning(req, _("Order numbers must be unique"))
+            return
+
+        with self.env.db_transaction:
+            # Positions alone don't identify rows after a sort or rename.
+            # Older forms have no old_name_* or old_default fields.
+            enums = list(self._enum_cls.select(self.env))
+            names = {enum.value: enum.name for enum in enums}
+            if (order.keys() != names.keys() or
+                    set(order.values()) != names.keys() or
+                    (name and name not in names.values()) or
+                    req.args.get('old_default', default) != default or
+                    any(req.args.get('old_name_' + key, old) != old
+                        for key, old in names.items())):
+                add_warning(req, _("The list has changed. Review the current "
+                                   "values and apply your changes again."))
+                return
+
+            changed = False
+            for enum in enums:
+                new_value = order[enum.value]
+                if new_value != enum.value:
+                    enum.value = new_value
+                    enum.update()
+                    changed = True
+
+        # Don't write trac.ini if validation or the database update failed.
+        if name and name != default:
+            self.log.info("Setting default %s to %s", self._type, name)
+            self.config.set('ticket', 'default_%s' % self._type, name)
+            failure_message = None
+            if changed:
+                failure_message = _("The order was saved, but the default "
+                                    "value was not. Make sure the web "
+                                    "server can write to trac.ini.")
+            self._save_config(req, failure_message)
+        elif changed:
+            add_notice(req, _("Your changes have been saved."))
 
     # IAdminCommandProvider methods
 

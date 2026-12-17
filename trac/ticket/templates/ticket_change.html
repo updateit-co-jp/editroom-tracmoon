@@ -152,8 +152,8 @@
                        if field.old is sameas(empty) else field.old)
         (<button type="submit" name="revert_${field_name}" class="trac-revert"
                  title="${_('Revert this change')}">${
-          _("revert")}<div id="revert-${field_name}">${
-            '0' if 'cc_update' in field else old}</div></button>)
+          _("revert")}<span class="trac-revert-value" id="revert-${field_name}" hidden>${
+            '0' if 'cc_update' in field else old}</span></button>)
         # endif
       </td>
     </tr>
@@ -170,11 +170,15 @@
   ${jmacros.form_token_input()}
 
   <div>
+    # set edited_input = ((text_inputs|default({})).get('edited_comment')
+      or initial_ticket_text(edited_comment if edited_comment is not none
+                             else change.comment, true))
+    ${jmacros.format_switch('edited_comment', edited_input.format,
+                            edited_input.get('baseline', ''))}
     <textarea name="edited_comment"
               class="wikitext trac-fullwidth trac-resizable trac-autofocus"
               rows="10" cols="78">
-${edited_comment if edited_comment is not none else change.comment
-      }</textarea>
+${edited_input.text}</textarea>
     <input type="hidden" name="cnum_edit" value="${cnum}"/>
   </div>
   <div class="buttons">

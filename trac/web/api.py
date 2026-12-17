@@ -2,6 +2,7 @@
 #
 # Copyright (C) 2005-2026 Edgewall Software
 # Copyright (C) 2005-2006 Christopher Lenz <cmlenz@gmx.de>
+# Copyright (c) 2006-2026 update it, Inc.
 # All rights reserved.
 #
 # This software is licensed as described in the file COPYING, which
@@ -26,6 +27,7 @@ import os
 import re
 import sys
 import tempfile
+import traceback
 import urllib.parse
 
 try:
@@ -267,6 +269,12 @@ for code in [code for code in HTTP_STATUS if code >= 400]:
     _HTTPException_subclass_names.append(exc_name)
 del code, exc_name
 
+# Defined explicitly: the generated name follows the stdlib status text,
+# which changed for 413 in Python 3.14 ("Content Too Large").
+HTTPRequestEntityTooLarge = HTTPException.subclass(
+    'HTTPRequestEntityTooLarge', 413)
+_HTTPException_subclass_names.append('HTTPRequestEntityTooLarge')
+
 
 class _RequestArgs(dict):
     """Dictionary subclass that provides convenient access to request
@@ -502,11 +510,122 @@ def _raise_if_null_bytes(value):
         raise HTTPBadRequest(_("Invalid request arguments."))
 
 
+# Default upper bounds for the body of a URL-encoded or multipart form
+# submission. Overridable with [trac] max_urlencoded_body_size and
+# max_multipart_body_size.
+DEFAULT_MAX_URLENCODED_BODY_SIZE = 8 * 1024 * 1024
+DEFAULT_MAX_MULTIPART_BODY_SIZE = 128 * 1024 * 1024
+
+_content_length_re = re.compile(r'[0-9]+\Z')
+
+
+_READ_CHUNK_SIZE = 64 * 1024
+# Form bodies are kept in memory up to this size, then spooled to a
+# temporary file.
+_SPOOL_MAX_SIZE = 64 * 1024
+
+
+def _release_unfinished_parts(tb):
+    """Close the upload the multipart parser was writing when it failed.
+
+    The parser yields a part only once it is complete, so a part that is
+    still being written exists only as a local variable of the parser's
+    frames. Those frames are in the traceback of the parse error. Each
+    such part is closed explicitly, and the frames' locals are then
+    cleared, so the temporary file does not wait for garbage collection.
+    """
+    frame_tb = tb
+    while frame_tb is not None:
+        frame = frame_tb.tb_frame
+        if frame.f_globals is vars(multipart):
+            unfinished = frame.f_locals.get('part')
+            if isinstance(unfinished, multipart.MultipartPart):
+                unfinished.close()
+        frame_tb = frame_tb.tb_next
+    traceback.clear_frames(tb)
+
+
+def _read_form_body(environ, limit):
+    """Read the whole body of a form submission into a spooled temporary
+    file, before any parsing starts.
+
+    Returns `(spool, length)` with the file rewound to the start; the caller
+    must close it. The body is validated first: a declared length larger
+    than `limit` is rejected with 413 without reading, a malformed length
+    with 400, and a missing length with 411 unless the server signals the
+    end of input (`wsgi.input_terminated`), in which case the body is read
+    up to `limit`.
+
+    Read errors from the server's input stream are raised as they are, so
+    the caller can tell a client disconnect from a server-side failure. A
+    body shorter than its declared length is rejected with 400 here, before
+    the parser creates any temporary file of its own.
+    """
+    value = (environ.get('CONTENT_LENGTH') or '').strip()
+    stream = environ['wsgi.input']
+    if value:
+        if not _content_length_re.match(value):
+            raise HTTPBadRequest(_("Invalid Content-Length header."))
+        # Compare by digit count first: a very long value must not reach
+        # int(), and leading zeros do not change the number.
+        digits = value.lstrip('0') or '0'
+        if len(digits) > len(str(limit)) or int(digits) > limit:
+            raise HTTPRequestEntityTooLarge(
+                _("Form body exceeds the limit of %(limit)s bytes.",
+                  limit=limit))
+        expected = int(digits)
+    elif environ.get('wsgi.input_terminated'):
+        expected = None
+    else:
+        raise HTTPLengthRequired(_("Form submissions must include a "
+                                   "Content-Length header."))
+
+    spool = tempfile.SpooledTemporaryFile(max_size=_SPOOL_MAX_SIZE)
+    try:
+        length = _copy_body(stream, spool, expected, limit)
+        if expected is not None and length < expected:
+            raise HTTPBadRequest(_("Incomplete request body."))
+        spool.seek(0)
+    except BaseException:
+        spool.close()
+        raise
+    return spool, length
+
+
+def _copy_body(stream, spool, expected, limit):
+    """Copy `expected` bytes (or everything up to end of input when
+    `expected` is None) from `stream` to `spool`. Stops early at end of
+    input. Returns the number of bytes copied.
+    """
+    total = 0
+    while True:
+        if expected is None:
+            # Never ask for more than one byte past the limit, so an
+            # oversized body is detected without being read in full
+            want = min(_READ_CHUNK_SIZE, limit + 1 - total)
+        else:
+            want = min(_READ_CHUNK_SIZE, expected - total)
+        if want <= 0:
+            break
+        chunk = stream.read(want)
+        if not chunk:
+            break
+        spool.write(chunk)
+        total += len(chunk)
+        if total > limit:
+            raise HTTPRequestEntityTooLarge(
+                _("Form body exceeds the limit of %(limit)s bytes.",
+                  limit=limit))
+    return total
+
+
 if multipart:
     def parse_header(header):
         return multipart.parse_options_header(header)
 
-    def parse_form_data(environ):
+    def parse_form_data(environ,
+                        max_urlencoded_size=DEFAULT_MAX_URLENCODED_BODY_SIZE,
+                        max_multipart_size=DEFAULT_MAX_MULTIPART_BODY_SIZE):
         if environ['REQUEST_METHOD'] != 'POST':
             query_string = environ.get('QUERY_STRING', '')
             for name, value in parse_arg_list(query_string):
@@ -520,8 +639,11 @@ if multipart:
             ctype, options = parse_header(ctype)
 
         if ctype == 'application/x-www-form-urlencoded':
-            length = int(environ.get('CONTENT_LENGTH', -1))
-            data = environ['wsgi.input'].read(length)
+            spool, _length = _read_form_body(environ, max_urlencoded_size)
+            try:
+                data = spool.read()
+            finally:
+                spool.close()
             pairs = urllib.parse.parse_qsl(
                 str(data, 'utf-8'), keep_blank_values=True,
                 strict_parsing=False, encoding='utf-8', errors='strict')
@@ -532,27 +654,40 @@ if multipart:
             return
 
         if ctype == 'multipart/form-data':
+            # The body is complete in the spool before the parser runs, so
+            # the parser never sees a short or failing stream.
+            spool, length = _read_form_body(environ, max_multipart_size)
             try:
-                forms, files = multipart.parse_form_data(
-                    environ, charset='utf-8', strict=False)
-            except multipart.MultipartError:
-                raise HTTPBadRequest(_("Invalid request arguments."))
-            try:
-                for name in forms:
-                    _raise_if_null_bytes(name)
-                    for value in forms.getall(name):
-                        _raise_if_null_bytes(value)
-                        yield name, value
-                for name in files:
-                    _raise_if_null_bytes(name)
-                    for item in files.getall(name):
-                        _raise_if_null_bytes(item.filename)
-                        yield name, item
-            except:
-                for name in files:
-                    for item in files.getall(name):
+                form_environ = dict(environ, **{
+                    'wsgi.input': spool, 'CONTENT_LENGTH': str(length)})
+                try:
+                    # ignore_errors=False: a structurally invalid body is an
+                    # error, not a partial form to be processed
+                    forms, files = multipart.parse_form_data(
+                        form_environ, charset='utf-8', strict=False,
+                        ignore_errors=False)
+                except multipart.MultipartError as e:
+                    _release_unfinished_parts(e.__traceback__)
+                    raise HTTPBadRequest(_("Invalid request arguments."))
+                items = [item for name in files
+                         for item in files.getall(name)]
+                try:
+                    for name in forms:
+                        _raise_if_null_bytes(name)
+                        for value in forms.getall(name):
+                            _raise_if_null_bytes(value)
+                            yield name, value
+                    for name in files:
+                        _raise_if_null_bytes(name)
+                        for item in files.getall(name):
+                            _raise_if_null_bytes(item.filename)
+                            yield name, item
+                except:
+                    for item in items:
                         item.close()
-                raise
+                    raise
+            finally:
+                spool.close()
             return
 
 else:
@@ -573,9 +708,12 @@ else:
                 # possibly an upload of a .mht file? See #9880.
                 self.read_single()
 
-    def parse_form_data(environ):
+    def parse_form_data(environ,
+                        max_urlencoded_size=DEFAULT_MAX_URLENCODED_BODY_SIZE,
+                        max_multipart_size=DEFAULT_MAX_MULTIPART_BODY_SIZE):
         environ = environ.copy()
         fp = environ['wsgi.input']
+        spool = None
 
         # Avoid letting cgi.FieldStorage consume the input stream when the
         # request does not contain form data
@@ -585,23 +723,34 @@ else:
         if ctype not in ('application/x-www-form-urlencoded',
                          'multipart/form-data'):
             fp = io.BytesIO()
+        elif environ['REQUEST_METHOD'] == 'POST':
+            limit = (max_urlencoded_size
+                     if ctype == 'application/x-www-form-urlencoded'
+                     else max_multipart_size)
+            spool, length = _read_form_body(environ, limit)
+            environ['CONTENT_LENGTH'] = str(length)
+            fp = spool
 
         # Python 2.6 introduced a backwards incompatible change for
         # FieldStorage where QUERY_STRING is no longer ignored for POST
         # requests. We'll keep the pre 2.6 behaviour for now...
         if environ['REQUEST_METHOD'] == 'POST':
             environ.pop('QUERY_STRING', '')
-        fs = _FieldStorage(fp, environ=environ, keep_blank_values=True,
-                           errors='strict')
-        for value in fs.list or ():
-            name = value.name
-            _raise_if_null_bytes(name)
-            if value.filename:
-                _raise_if_null_bytes(value.filename)
-            else:
-                value = value.value
-                _raise_if_null_bytes(value)
-            yield name, value
+        try:
+            fs = _FieldStorage(fp, environ=environ, keep_blank_values=True,
+                               errors='strict')
+            for value in fs.list or ():
+                name = value.name
+                _raise_if_null_bytes(name)
+                if value.filename:
+                    _raise_if_null_bytes(value.filename)
+                else:
+                    value = value.value
+                    _raise_if_null_bytes(value)
+                yield name, value
+        finally:
+            if spool is not None:
+                spool.close()
 
 
 class RequestDone(TracBaseError):
@@ -656,6 +805,11 @@ class Request(object):
                          'etag', 'pragma', 'cache-control', 'expires'}
     # RFC7230 3.2 Header Fields
     _valid_header_re = re.compile(r"[-0-9A-Za-z!#$%&'*+.^_`|~]+\Z")
+
+    # Upper bounds for form submission bodies; the request dispatcher
+    # overrides them from the [trac] configuration section.
+    max_urlencoded_body_size = DEFAULT_MAX_URLENCODED_BODY_SIZE
+    max_multipart_body_size = DEFAULT_MAX_MULTIPART_BODY_SIZE
 
     def __init__(self, environ, start_response):
         """Create the request wrapper.
@@ -1051,17 +1205,31 @@ class Request(object):
         """Parse the supplied request parameters into a list of
         `(name, value)` tuples.
         """
+        # The body can only be read once, so a failed parse is remembered
+        # and raised again for later accesses instead of parsing the body
+        # a second time.
+        if '_arg_list_error' in self.__dict__:
+            raise self.__dict__['_arg_list_error']
         try:
-            return list(parse_form_data(self.environ))
+            return list(parse_form_data(
+                self.environ,
+                max_urlencoded_size=self.max_urlencoded_body_size,
+                max_multipart_size=self.max_multipart_body_size))
         except UnicodeDecodeError as e:
-            raise HTTPBadRequest(_("Invalid encoding in form data: %(msg)s",
-                                   msg=exception_to_unicode(e)))
+            error = HTTPBadRequest(_("Invalid encoding in form data: %(msg)s",
+                                     msg=exception_to_unicode(e)))
         except IOError as e:
-            if is_client_disconnect_exception(e):
-                raise HTTPBadRequest(
-                    _("Exception caught while reading request: %(msg)s",
-                      msg=exception_to_unicode(e)))
+            if not is_client_disconnect_exception(e):
+                self.__dict__['_arg_list_error'] = e
+                raise
+            error = HTTPBadRequest(
+                _("Exception caught while reading request: %(msg)s",
+                  msg=exception_to_unicode(e)))
+        except Exception as e:
+            self.__dict__['_arg_list_error'] = e
             raise
+        self.__dict__['_arg_list_error'] = error
+        raise error
 
     def _parse_cookies(self):
         cookies = Cookie()

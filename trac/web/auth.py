@@ -15,18 +15,20 @@
 # Author: Jonas Borgström <jonas@edgewall.com>
 
 from abc import ABCMeta, abstractmethod
-from base64 import b64decode, b64encode
-from hashlib import md5, sha1
+from base64 import b64decode
+from binascii import Error as Base64Error
+from hashlib import md5, sha256
 import hmac
 import os
 import re
 import sys
+from time import monotonic
 import urllib.parse
 import urllib.request
 
 from trac.config import BoolOption, IntOption, Option
 from trac.core import *
-from trac.web.api import IAuthenticator, IRequestHandler
+from trac.web.api import HTTPBadRequest, IAuthenticator, IRequestHandler
 from trac.web.chrome import Chrome, INavigationContributor
 from trac.util import hex_entropy, md5crypt
 from trac.util.compat import verify_hash
@@ -35,6 +37,15 @@ from trac.util.datefmt import time_now
 from trac.util.html import tag
 from trac.util.text import exception_to_unicode
 from trac.util.translation import _, tag_
+
+
+# Cookies of the search page that are reset when a login starts
+SEARCH_FILTERS_COOKIE = 'trac_search_filters'
+SEARCH_EXCERPTS_COOKIE = 'trac_search_excerpts'
+
+
+def _auth_cookie_hash(value):
+    return sha256(value.encode('utf-8')).hexdigest()
 
 
 class LoginModule(Component):
@@ -74,11 +85,9 @@ class LoginModule(Component):
     auth_cookie_lifetime = IntOption('trac', 'auth_cookie_lifetime', 0,
         """Lifetime of the authentication cookie, in seconds.
 
-        This value determines how long the browser will cache
-        authentication information, and therefore, after how much
-        inactivity a user will have to log in again. The value
-        of 0 makes the cookie expire at the end of the browsing
-        session.
+        A positive value sets both the browser and server-side lifetime,
+        measured from login. The value of 0 makes the cookie expire at
+        the end of the browsing session.
         """)
 
     auth_cookie_path = Option('trac', 'auth_cookie_path', '',
@@ -175,10 +184,16 @@ class LoginModule(Component):
             raise TracError(_("Already logged in as %(user)s.",
                               user=req.authname))
 
+        now = int(time_now())
+        lifetime = self.auth_cookie_lifetime
         with self.env.db_transaction as db:
-            # Delete cookies older than 10 days
-            db("DELETE FROM auth_cookie WHERE time < %s",
-               (int(time_now()) - 86400 * 10,))
+            # Preserve the 10-day cleanup window for session cookies.
+            if lifetime > 0:
+                db("DELETE FROM auth_cookie WHERE time <= %s",
+                   (now - lifetime,))
+            else:
+                db("DELETE FROM auth_cookie WHERE time < %s",
+                   (now - 86400 * 10,))
             # Insert a new cookie if we haven't already got one
             cookie = None
             trac_auth = req.incookie.get('trac_auth')
@@ -190,19 +205,32 @@ class LoginModule(Component):
                 db("""
                     INSERT INTO auth_cookie (cookie, name, ipnr, time)
                          VALUES (%s, %s, %s, %s)
-                   """, (cookie, remote_user, req.remote_addr,
-                         int(time_now())))
+                   """, (_auth_cookie_hash(cookie), remote_user,
+                          req.remote_addr, now))
+            elif lifetime > 0:
+                db("UPDATE auth_cookie SET time=%s WHERE cookie=%s",
+                   (now, _auth_cookie_hash(cookie)))
         req.authname = remote_user
         req.outcookie['trac_auth'] = cookie
         if self.auth_cookie_domain:
             req.outcookie['trac_auth']['domain'] = self.auth_cookie_domain
         req.outcookie['trac_auth']['path'] = self.auth_cookie_path \
                                              or req.base_path or '/'
-        if self.env.secure_cookies:
+        if req.scheme == 'https' or self.env.secure_cookies:
             req.outcookie['trac_auth']['secure'] = True
         req.outcookie['trac_auth']['httponly'] = True
-        if self.auth_cookie_lifetime > 0:
-            req.outcookie['trac_auth']['expires'] = self.auth_cookie_lifetime
+        req.outcookie['trac_auth']['samesite'] = 'Lax'
+        if lifetime > 0:
+            req.outcookie['trac_auth']['expires'] = lifetime
+        # A successful login can reuse the existing auth cookie.
+        for name in (SEARCH_FILTERS_COOKIE, SEARCH_EXCERPTS_COOKIE):
+            req.outcookie[name] = ''
+            preference = req.outcookie[name]
+            preference['path'] = req.href.search()
+            preference['max-age'] = 0
+            preference['samesite'] = 'Lax'
+            if req.scheme == 'https' or self.env.secure_cookies:
+                preference['secure'] = True
 
     def _do_logout(self, req):
         """Log the user out.
@@ -213,9 +241,14 @@ class LoginModule(Component):
         if req.method != 'POST' or not req.is_authenticated:
             return
 
+        token = req.args.get('__FORM_TOKEN')
+        if not token or token != req.form_token:
+            raise HTTPBadRequest(_('Missing or invalid form token.'))
+
         if 'trac_auth' in req.incookie:
+            cookie_hash = _auth_cookie_hash(req.incookie['trac_auth'].value)
             self.env.db_transaction("DELETE FROM auth_cookie WHERE cookie=%s",
-                                    (req.incookie['trac_auth'].value,))
+                                    (cookie_hash,))
         else:
             self.env.db_transaction("DELETE FROM auth_cookie WHERE name=%s",
                                     (req.authname,))
@@ -236,19 +269,25 @@ class LoginModule(Component):
         req.outcookie['trac_auth']['path'] = self.auth_cookie_path \
                                              or req.base_path or '/'
         req.outcookie['trac_auth']['expires'] = -10000
-        if self.env.secure_cookies:
+        if req.scheme == 'https' or self.env.secure_cookies:
             req.outcookie['trac_auth']['secure'] = True
         req.outcookie['trac_auth']['httponly'] = True
+        req.outcookie['trac_auth']['samesite'] = 'Lax'
 
     def _cookie_to_name(self, req, cookie):
         # This is separated from _get_name_for_cookie(), because the
         # latter is overridden in AccountManager.
+        cookie_hash = _auth_cookie_hash(cookie.value)
         if self.check_ip:
             sql = "SELECT name FROM auth_cookie WHERE cookie=%s AND ipnr=%s"
-            args = (cookie.value, req.remote_addr)
+            args = (cookie_hash, req.remote_addr)
         else:
             sql = "SELECT name FROM auth_cookie WHERE cookie=%s"
-            args = (cookie.value,)
+            args = (cookie_hash,)
+        lifetime = self.auth_cookie_lifetime
+        if lifetime > 0:
+            sql += " AND time > %s"
+            args += (int(time_now()) - lifetime,)
         for name, in self.env.db_query(sql, args):
             return name
 
@@ -340,6 +379,11 @@ class BasicAuthentication(PasswordFileAuthentication):
                           'without the "crypt" module. Install the passlib '
                           'package from PyPI' % u, file=sys.stderr)
 
+        if any(h.startswith('{SHA}') for h in self.hash.values()):
+            print('Warning: %s contains unsupported unsalted SHA-1 password '
+                  'hashes. Regenerate those entries with bcrypt.' % filename,
+                  file=sys.stderr)
+
         if self.hash == {}:
             print("Warning: found no users in file:", filename,
                   file=sys.stderr)
@@ -350,11 +394,9 @@ class BasicAuthentication(PasswordFileAuthentication):
         if the_hash is None:
             return False
 
-        # SHA-1
+        # Refuse unsalted SHA-1 even when a verifier is available.
         if the_hash.startswith('{SHA}'):
-            hash_ = str(b64encode(sha1(password.encode('utf-8')).digest()),
-                        'ascii')
-            return hmac.compare_digest(hash_, the_hash[5:])
+            return False
 
         # MD5
         if the_hash.startswith('$apr1$'):
@@ -372,12 +414,17 @@ class BasicAuthentication(PasswordFileAuthentication):
             return False
 
     def do_auth(self, environ, start_response):
-        header = environ.get('HTTP_AUTHORIZATION')
-        if header and header.startswith('Basic'):
-            auth = str(b64decode(header[6:]), 'utf-8').split(':', 1)
-            if len(auth) == 2:
-                user, password = auth
-                if self.test(user, password):
+        header = environ.get('HTTP_AUTHORIZATION') or ''
+        scheme, _, credentials = header.partition(' ')
+        if scheme.lower() == 'basic' and credentials:
+            try:
+                decoded = b64decode(credentials.strip().encode('ascii'),
+                                    validate=True).decode('utf-8')
+            except (Base64Error, UnicodeError):
+                pass
+            else:
+                user, separator, password = decoded.partition(':')
+                if separator and self.test(user, password):
                     return user
 
         headers = [('WWW-Authenticate', 'Basic realm="%s"' % self.realm),
@@ -390,11 +437,14 @@ class DigestAuthentication(PasswordFileAuthentication):
     """A simple HTTP digest authentication implementation
     (:rfc:`2617`)."""
 
-    MAX_NONCES = 100
+    NONCE_LIFETIME = 300
 
     def __init__(self, htdigest, realm):
         # FIXME pass a logger
-        self.active_nonces = []
+        self._nonce_key = os.urandom(32)
+        self._nonce_lock = threading.Lock()
+        self._used_nonces = {}
+        self._nonce_cleanup_at = 0
         self.realm = realm
         self.hash = {}
         PasswordFileAuthentication.__init__(self, htdigest)
@@ -425,21 +475,53 @@ class DigestAuthentication(PasswordFileAuthentication):
     def parse_auth_header(self, authorization):
         values = {}
         for value in urllib.request.parse_http_list(authorization):
-            n, v = value.split('=', 1)
+            n, sep, v = value.partition('=')
+            n, v = n.strip(), v.strip()
+            if not sep or not n or not v or n in values:
+                return {}
             if v[0] == '"' and v[-1] == '"':
                 values[n] = v[1:-1]
             else:
                 values[n] = v
         return values
 
+    def _new_nonce(self):
+        payload = '%016x%s' % (int(monotonic()), hex_entropy())
+        signature = hmac.digest(self._nonce_key, payload.encode('ascii'),
+                                'sha256').hex()
+        return payload + signature
+
+    def _consume_nonce(self, nonce):
+        if not re.fullmatch('[0-9a-f]{112}', nonce):
+            return False
+        payload, signature = nonce[:48], nonce[48:]
+        expected = hmac.digest(self._nonce_key, payload.encode('ascii'),
+                               'sha256').hex()
+        if not hmac.compare_digest(signature, expected):
+            return False
+
+        issued = int(payload[:16], 16)
+        with self._nonce_lock:
+            now = int(monotonic())
+            if not 0 <= now - issued < self.NONCE_LIFETIME:
+                return False
+            # Nonces issued in the same second expire together.
+            if now >= self._nonce_cleanup_at:
+                cutoff = now - self.NONCE_LIFETIME
+                expired = [second for second in self._used_nonces
+                           if second <= cutoff]
+                for second in expired:
+                    del self._used_nonces[second]
+                self._nonce_cleanup_at = now + 1
+            used = self._used_nonces.setdefault(issued, set())
+            if nonce in used:
+                return False
+            used.add(nonce)
+            return True
+
     def send_auth_request(self, environ, start_response, stale='false'):
-        """Send a digest challenge to the browser. Record used nonces
-        to avoid replay attacks.
-        """
-        nonce = hex_entropy()
-        self.active_nonces.append(nonce)
-        if len(self.active_nonces) > self.MAX_NONCES:
-            self.active_nonces = self.active_nonces[-self.MAX_NONCES:]
+        """Send a digest challenge to the browser."""
+        nonce = self._new_nonce()
         headers = [('WWW-Authenticate',
                     'Digest realm="%s", nonce="%s", qop="auth", stale="%s"' %
                     (self.realm, nonce, stale)),
@@ -447,23 +529,75 @@ class DigestAuthentication(PasswordFileAuthentication):
         write = start_response('401 Unauthorized', headers)
         write(b'')
 
+    @staticmethod
+    def _matches_request_target(uri, environ):
+        target = environ.get('trac.request_target')
+        public_url = environ.get('trac.digest_public_url')
+        try:
+            target_url = (urllib.parse.urlsplit(target)
+                          if target and not target.startswith('/') else None)
+            uri_url = (urllib.parse.urlsplit(uri)
+                       if not uri.startswith('/') else None)
+        except ValueError:
+            return False
+
+        if target_url is not None and (
+                target_url.scheme not in ('http', 'https') or
+                not target_url.netloc or '#' in target):
+            return False
+
+        if uri_url is not None:
+            origin = public_url or target_url
+            if origin:
+                scheme, host = origin.scheme, origin.netloc
+            else:
+                scheme = environ.get('wsgi.url_scheme')
+                host = environ.get('HTTP_HOST')
+            if (uri_url.scheme not in ('http', 'https') or
+                    uri_url.scheme != scheme or not host or
+                    uri_url.netloc.lower() != host.lower() or '#' in uri):
+                return False
+            path = uri_url.path or '/'
+            uri = path + ('?' + uri_url.query if '?' in uri else '')
+
+        prefix = public_url.path.rstrip('/') if public_url else ''
+        if target is not None:
+            if target_url is not None:
+                path = target_url.path or '/'
+                target = path + ('?' + target_url.query if '?' in target else '')
+            return uri == prefix + target
+
+        # External WSGI gateways may only expose the decoded path.
+        path, _, query = uri.partition('?')
+        if not path.startswith('/') or \
+                (prefix and not path.startswith(prefix + '/')):
+            return False
+        path = path[len(prefix):]
+        request_path = environ.get('SCRIPT_NAME', '') + \
+                       environ.get('PATH_INFO', '')
+        return (urllib.parse.unquote(path, 'iso-8859-1') == request_path and
+                query == environ.get('QUERY_STRING', ''))
+
     def do_auth(self, environ, start_response):
         header = environ.get('HTTP_AUTHORIZATION')
-        if not header or not header.startswith('Digest'):
+        if not header or not header.startswith('Digest '):
             self.send_auth_request(environ, start_response)
             return None
 
         auth = self.parse_auth_header(header[7:])
         required_keys = ['username', 'realm', 'nonce', 'uri', 'response',
                          'nc', 'cnonce']
-        # Invalid response?
-        for key in required_keys:
-            if key not in auth:
-                self.send_auth_request(environ, start_response)
-                return None
+        if auth.get('qop') != 'auth' or \
+                any(key not in auth for key in required_keys):
+            self.send_auth_request(environ, start_response)
+            return None
         # Unknown user?
         self.check_reload()
         if auth['username'] not in self.hash:
+            self.send_auth_request(environ, start_response)
+            return None
+
+        if not self._matches_request_target(auth['uri'], environ):
             self.send_auth_request(environ, start_response)
             return None
 
@@ -473,12 +607,11 @@ class DigestAuthentication(PasswordFileAuthentication):
         # Is the response correct?
         correct = kd([a1, auth['nonce'], auth['nc'],
                       auth['cnonce'], auth['qop'], a2])
-        if auth['response'] != correct:
+        response = auth['response']
+        if not (response.isascii() and hmac.compare_digest(response, correct)):
             self.send_auth_request(environ, start_response)
             return None
-        # Is the nonce active, if not ask the client to use a new one
-        if not auth['nonce'] in self.active_nonces:
+        if not self._consume_nonce(auth['nonce']):
             self.send_auth_request(environ, start_response, stale='true')
             return None
-        self.active_nonces.remove(auth['nonce'])
         return auth['username']

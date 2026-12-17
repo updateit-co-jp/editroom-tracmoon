@@ -67,6 +67,19 @@ Arguments:
         &nbsp;
         # endif
       </h2>
+      #   if item.get('encodings'):
+      #     set old_encoding, new_encoding = item.encodings
+      <p class="trac-diff-encoding">
+        ${_("Text encoding: before %(old)s, after %(new)s",
+            old=old_encoding[0], new=new_encoding[0])}
+        # if old_encoding[1] == 'fallback' or new_encoding[1] == 'fallback':
+        ${_("Encoding could not be determined. Try selecting it manually.")}
+        # endif
+        # if old_encoding[1] == 'replacement' or new_encoding[1] == 'replacement':
+        ${_("Some bytes could not be decoded with this encoding.")}
+        # endif
+      </p>
+      #   endif
       #   if comments:
       <pre>${comments}</pre>
       #   endif
@@ -122,7 +135,7 @@ Arguments:
       </ul>
       #   endif
       #   if item.diffs and item.diffs[0]:
-      <table class="trac-diff ${diff.style}" cellspacing="0">
+      <table class="trac-diff ${diff.style}">
         #   with
         #     set fromline = item.diffs[0][0].base.offset+1
         #     set toline = item.diffs[0][0].changed.offset+1

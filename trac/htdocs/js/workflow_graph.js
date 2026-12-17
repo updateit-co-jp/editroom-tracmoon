@@ -38,10 +38,12 @@
     });
   }
 
-  function drawNode(ctx, node) {
+  function drawNode(ctx, node, inkColor) {
     ctx.font = '13px Arial';
     ctx.textBaseline = 'middle';
     var x = node.bx, y = node.by, r = node.br, w = node.bw, h = node.bh;
+    ctx.fillStyle = inkColor;
+    ctx.strokeStyle = inkColor;
     ctx.fillText(node.label, x + r, y + h / 2);
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -142,7 +144,7 @@
     }
   }
 
-  function drawEdgeLabel(ctx, edge) {
+  function drawEdgeLabel(ctx, edge, haloColor) {
     ctx.save();
 
     var l = edge.labelLayout;
@@ -159,8 +161,8 @@
     // Halo effect
     ctx.save();
     ctx.shadowBlur = 5;
-    ctx.shadowColor = 'White';
-    ctx.fillStyle = 'White';
+    ctx.shadowColor = haloColor;
+    ctx.fillStyle = haloColor;
     for (var i = 0; i < 5; i++)
       ctx.fillText(edge.label, -measured.width / 2, l.margin);
     ctx.restore();
@@ -188,9 +190,7 @@
     return hexColor(r, g, b);
   }
 
-  var colors = ['Black', 'Blue', 'Red', 'Green', 'Fuchsia'];
-
-  function getActionColor(i) {
+  function getActionColor(i, colors) {
     if (i < colors.length)
       return colors[i];
     return saturatedColor(((i+70) * 30269) % 253, ((i+71) * 30307) % 253,
@@ -205,7 +205,20 @@
     });
   }
 
-  $.documentReady(function() {
+  var printing = false;
+
+  function drawGraphs() {
+    // Without theme.js (e.g. a custom theme.html) follow the OS setting.
+    var theme = document.documentElement.getAttribute('data-trac-theme');
+    if (!theme && window.matchMedia)
+      theme = window.matchMedia('(prefers-color-scheme: dark)').matches ?
+              'dark' : 'light';
+    var darkMode = !printing && theme === 'dark';
+    var inkColor = darkMode ? '#e4e8f3' : 'Black';
+    var haloColor = darkMode ? '#10162a' : 'White';
+    var colors = darkMode ?
+      [inkColor, '#7ea6ff', '#ff7b86', '#6fd39a', '#f08cf0'] :
+      ['Black', 'Blue', 'Red', 'Green', 'Fuchsia'];
     $('.trac-workflow-graph').each(function (index) {
       var data = window['graph_' + this.id.slice(-12)];
       var width = data.width, height = data.height;
@@ -213,7 +226,7 @@
       for (var i = 0; i < data.nodes.length; ++i)
         nodes.push({label: data.nodes[i]});
       for (var i = 0; i < data.actions.length; ++i)
-        actions.push({label: data.actions[i], color: getActionColor(i)});
+        actions.push({label: data.actions[i], color: getActionColor(i, colors)});
       for (var i = 0; i < data.edges.length; ++i) {
         var edge = data.edges[i];
         var sourceindex = edge[0], targetindex = edge[1], action = edge[2];
@@ -239,14 +252,28 @@
       computeBoundsAndJustify(ctx, nodes, width, height);
 
       $.each(nodes, function (index, node) {
-        drawNode(ctx, node);
+        drawNode(ctx, node, inkColor);
       });
       $.each(edges, function (index, edge) {
         drawEdge(ctx, edge);
       });
       $.each(edges, function (index, edge) {
-        drawEdgeLabel(ctx, edge);
+        drawEdgeLabel(ctx, edge, haloColor);
       });
+    });
+  }
+
+  $.documentReady(function() {
+    drawGraphs();
+    // CSS follows OS changes automatically, but existing canvas pixels don't.
+    document.addEventListener('trac:themechange', drawGraphs);
+    window.addEventListener('beforeprint', function () {
+      printing = true;
+      drawGraphs();
+    });
+    window.addEventListener('afterprint', function () {
+      printing = false;
+      drawGraphs();
     });
   });
 

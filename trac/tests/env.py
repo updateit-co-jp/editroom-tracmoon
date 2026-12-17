@@ -20,6 +20,7 @@ import os
 import sys
 import textwrap
 import unittest
+from unittest.mock import patch
 
 from trac import db_default
 from trac.admin.console import TracAdmin
@@ -27,7 +28,7 @@ from trac.admin.test import TracAdminTestCaseBase
 from trac.api import IEnvironmentSetupParticipant, ISystemInfoProvider
 from trac.attachment import Attachment
 from trac.config import ConfigurationError, Option
-from trac.core import Component, TracError, implements
+from trac.core import Component, ComponentMeta, TracError, implements
 from trac.db.api import DatabaseManager, get_column_names
 from trac.env import Environment, EnvironmentAdmin, open_environment
 from trac.test import EnvironmentStub, get_dburi, makeSuite, mkdtemp, rmtree
@@ -60,6 +61,26 @@ class EnvironmentWithoutDataTestCase(unittest.TestCase):
             for table, columns, default_data in db_default.get_data(db):
                 table_data = db("SELECT * FROM %s" % db.quote(table))
                 self.assertEqual([], table_data)
+
+    def test_environment_created_hook_without_default_data(self):
+        calls = []
+
+        class SetupParticipant(Component):
+            implements(IEnvironmentSetupParticipant)
+
+            def environment_created(self):
+                calls.append(self.env.path)
+
+        self.addCleanup(ComponentMeta.deregister, SetupParticipant)
+        path = os.path.join(self.env_path, 'with-setup')
+        options = [('components', __name__ + '.SetupParticipant', 'enabled')]
+        env = Environment(path, create=True, options=options,
+                          default_data=False)
+        try:
+            self.assertEqual([env.path], calls)
+            self.assertEqual([], env.db_query("SELECT name FROM wiki"))
+        finally:
+            env.shutdown()
 
     def test_create_nonexistent_parent_directory(self):
         """TracError raised creating Environment at non-existent path."""
@@ -688,6 +709,88 @@ class ConvertDatabaseTestCase(unittest.TestCase):
         self._compare_records(src_records, dst_records)
         self.assertEqual(src_options, dst_options)
 
+    def test_convert_sqlite_inplace_preserves_existing_files(self):
+        uri = 'sqlite:db/trac.db'
+        self._create_env(self.src_path, uri)
+        self.src_env = Environment(self.src_path)
+        admin = EnvironmentAdmin(self.src_env)
+        target = os.path.join(self.src_path, 'db', 'existing.db')
+        create_file(target, 'reserved')
+        create_file(target + '.new-wal', 'pending')
+        with patch.object(admin, '_create_env') as create:
+            for destination in ('sqlite:db/existing.db?timeout=1',
+                                'sqlite:db/existing.db.new',
+                                'sqlite::memory:',
+                                uri + '?timeout=1'):
+                with self.subTest(destination=destination):
+                    with self.assertRaises(TracError):
+                        admin._do_convert_db_in_place(destination)
+            create.assert_not_called()
+        self.assertEqual('reserved', read_file(target))
+        self.assertEqual('pending', read_file(target + '.new-wal'))
+        self.assertEqual(uri, self.src_env.config.get('trac', 'database'))
+
+    def test_convert_sqlite_inplace_with_absolute_path(self):
+        self._create_env(self.src_path, 'sqlite:db/trac.db')
+        self.src_env = Environment(self.src_path)
+        target = os.path.join(self.path, 'new', 'target.db')
+        uri = 'sqlite:' + target + '?timeout=1'
+        expected = self._get_all_records(self.src_env)
+        self._convert_db_inplace(self.src_env, uri)
+        self.src_env.shutdown()
+        self.src_env = Environment(self.src_path)
+        self.assertEqual(uri, self.src_env.config.get('trac', 'database'))
+        self._compare_records(expected, self._get_all_records(self.src_env))
+
+    def test_convert_sqlite_interrupted_copy(self):
+        self._create_env(self.src_path, 'sqlite:db/trac.db')
+        self.src_env = Environment(self.src_path)
+        admin = EnvironmentAdmin(self.src_env)
+        source = os.path.join(self.src_path, 'db', 'trac.db')
+        target = os.path.join(self.path, 'target.db')
+
+        def interrupt(src, dst):
+            dst.write(src.read(100))
+            raise KeyboardInterrupt
+
+        with patch('trac.env.shutil.copyfileobj', side_effect=interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                admin._install_sqlite_database(source, target)
+        self.assertFalse(os.path.exists(target))
+
+        def reserve(filename, mode):
+            if filename == target:
+                create_file(target, 'reserved')
+            return open(filename, mode)
+
+        with patch('trac.env.open', side_effect=reserve):
+            with self.assertRaises(FileExistsError):
+                admin._install_sqlite_database(source, target)
+        self.assertEqual('reserved', read_file(target))
+
+    def test_convert_sqlite_config_save_error(self):
+        uri = 'sqlite:db/trac.db'
+        self._create_env(self.src_path, uri)
+        self.src_env = Environment(self.src_path)
+        config = self.src_env.config
+        previous = read_file(config.filename)
+        expected = self._get_all_records(self.src_env)
+        target = os.path.join(self.src_path, 'db', 'converted.db')
+
+        def fail_save(parser):
+            self.assertTrue(os.path.isfile(target))
+            raise OSError('Configuration write failed')
+
+        target_uri = 'sqlite:db/converted.db'
+        with patch.object(config, '_write', side_effect=fail_save):
+            with self.assertRaisesRegex(OSError, 'Configuration write failed'):
+                self._convert_db_inplace(self.src_env, target_uri)
+        self.assertEqual(uri, config.get('trac', 'database'))
+        self.assertEqual(previous, read_file(config.filename))
+        self._compare_records(expected, self._get_all_records(self.src_env))
+        self.assertTrue(os.path.isfile(target))
+        self.assertEqual([], glob(os.path.join(self.path, 'convert_db-*')))
+
     def test_convert_to_sqlite_env(self):
         dburi = get_dburi()
         if dburi == 'sqlite::memory:':
@@ -949,6 +1052,8 @@ class TracAdminInitenvTestCase(TracAdminTestCaseBase):
             'env_path': self.env_path,
             'tracini_path': tracini_path
         })
+        self.assertEqual([('WikiStart',)], self.admin.env.db_query(
+            "SELECT DISTINCT name FROM wiki WHERE name='WikiStart'"))
 
         rv, output = self.execute('component list')
         self.assertEqual(0, rv, output)
@@ -982,6 +1087,7 @@ class TracAdminInitenvTestCase(TracAdminTestCaseBase):
             'env_path': self.env_path,
             'tracini_path': tracini_path
         })
+        self.assertEqual([], self.admin.env.db_query("SELECT name FROM wiki"))
 
         rv, output = self.execute('component list')
         self.assertEqual(0, rv, output)

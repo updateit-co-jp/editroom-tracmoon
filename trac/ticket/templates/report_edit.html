@@ -27,10 +27,10 @@
     # block head
     ${ super() }
     <script>
-      jQuery(function($) {
-        $("#description").autoPreview("${href.wiki_render()}", {
+      document.addEventListener("DOMContentLoaded", function() {
+        TracPreview.autoPreview("#description", "${href.wiki_render()}", {
             realm: "report", id: "${report.id}"
-          }, $("#preview").showOnPreview());
+          }, TracPreview.showOnPreview("#preview"));
       });
     </script>
     # endblock head
@@ -99,7 +99,7 @@ ${report.description}</textarea>
 ${report.sql}</textarea>
             <label for="query" class="trac-textarea-hint">
               # set trac_query
-              <a tabindex="42" href="${href.wiki('TracQuery')
+              <a href="${href.wiki('TracQuery')
                                        + '#QueryLanguage'}">TracQuery</a>
               # endset
               # set query_prefix

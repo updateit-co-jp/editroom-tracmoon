@@ -18,9 +18,11 @@
 
 import hashlib
 import hmac
+from ipaddress import ip_address
 import os
 import re
 import smtplib
+import ssl
 from email import policy
 from email.charset import BASE64, QP, SHORTEST, Charset
 from email.header import Header
@@ -54,13 +56,14 @@ __all__ = ['AlwaysEmailSubscriber', 'EMAIL_LOOKALIKE_PATTERN',
 
 
 MAXHEADERLEN = 76
-EMAIL_LOOKALIKE_PATTERN = (
-        # the local part
-        r"[a-zA-Z0-9.'+_-]{1,200}" '@'
+_EMAIL_DOMAIN_PATTERN = (
         # the domain name part (RFC:1035)
         r'(?:[a-zA-Z0-9_-]{1,200}\.)+'  # labels (but also allow '_')
         r'[a-zA-Z](?:[-a-zA-Z0-9]{,200}[a-zA-Z0-9])?'  # TLD
         )
+# The Wiki uses a narrower heuristic when matching within arbitrary text.
+EMAIL_LOOKALIKE_PATTERN = r"[a-zA-Z0-9.'+_-]{1,200}@" + _EMAIL_DOMAIN_PATTERN
+_RECIPIENT_LOCAL_PATTERN = r"[a-zA-Z0-9.'+_!%/-]{1,200}"
 
 _mime_encoding_re = re.compile(r'=\?[^?]+\?[bq]\?[^?]+\?=', re.IGNORECASE)
 
@@ -335,14 +338,14 @@ class RecipientMatcher(object):
 
     def __init__(self, env):
         self.env = env
-        addrfmt = EMAIL_LOOKALIKE_PATTERN
         self.notify_sys = NotificationSystem(env)
+        domainfmt = _EMAIL_DOMAIN_PATTERN
         admit_domains = self.notify_sys.admit_domains_list
         if admit_domains:
-            localfmt, domainfmt = addrfmt.split('@')
             domains = [domainfmt]
             domains.extend(re.escape(x) for x in admit_domains)
-            addrfmt = r'%s@(?:%s)' % (localfmt, '|'.join(domains))
+            domainfmt = '(?:%s)' % '|'.join(domains)
+        addrfmt = '%s@%s' % (_RECIPIENT_LOCAL_PATTERN, domainfmt)
         self.shortaddr_re = re.compile(r'<?(%s)>?$' % addrfmt, re.IGNORECASE)
         self.longaddr_re = re.compile(r'(.*)\s+<\s*(%s)\s*>$' % addrfmt,
                                       re.IGNORECASE)
@@ -376,7 +379,7 @@ class RecipientMatcher(object):
             return False
         match = self.shortaddr_re.match(address)
         if match:
-            domain = address[address.find('@') + 1:].lower()
+            domain = match.group(1).rsplit('@', 1)[1].lower()
             if domain not in self.ignore_domains:
                 return True
         return False
@@ -714,13 +717,16 @@ class SmtpEmailSender(Component):
         """SMTP server port to use for email notification.""")
 
     smtp_user = Option('notification', 'smtp_user', '',
-        """Username for authenticating with SMTP server.""")
+        """Username for authenticating with SMTP server. Authentication
+        requires TLS unless the SMTP server is localhost or a loopback
+        IP address.
+        """)
 
     smtp_password = Option('notification', 'smtp_password', '',
         """Password for authenticating with SMTP server.""")
 
     use_tls = BoolOption('notification', 'use_tls', 'false',
-        """Use SSL/TLS to send notifications over SMTP.""")
+        """Use STARTTLS and verify the SMTP server certificate and hostname.""")
 
     @lazy
     def smtp_class(self):
@@ -734,6 +740,18 @@ class SmtpEmailSender(Component):
 
     def send(self, from_addr, recipients, message):
         global local_hostname
+
+        if self.smtp_user and not self.use_tls:
+            host = self.smtp_server
+            if host.lower() != 'localhost':
+                try:
+                    loopback = ip_address(host).is_loopback
+                except ValueError:
+                    loopback = False
+                if not loopback:
+                    raise ConfigurationError(
+                        _("Enable [notification] use_tls to authenticate "
+                          "with a non-loopback SMTP server."))
 
         # Ensure the message complies with RFC2822: use CRLF line endings
         message = fix_eol(message, CRLF)
@@ -761,7 +779,7 @@ class SmtpEmailSender(Component):
                 if 'starttls' not in server.esmtp_features:
                     raise ConfigurationError(_("TLS enabled but server does "
                                                "not support TLS"))
-                server.starttls()
+                server.starttls(context=ssl.create_default_context())
                 server.ehlo()
             if self.smtp_user:
                 server.login(self.smtp_user, self.smtp_password)
@@ -774,10 +792,9 @@ class SmtpEmailSender(Component):
             if self.use_tls:
                 # avoid false failure detection when the server closes
                 # the SMTP connection with TLS enabled
-                import socket
                 try:
                     server.quit()
-                except socket.sslerror:
+                except ssl.SSLEOFError:
                     pass
             else:
                 server.quit()

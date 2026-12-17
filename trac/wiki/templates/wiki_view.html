@@ -157,8 +157,8 @@
                    ${accesskey("e")}/>
             #   if templates:
             <div id="template">
-              <label for="template">${_("using the template:")}</label>
-              <select name="template">
+              <label for="wiki-template">${_("using the template:")}</label>
+              <select id="wiki-template" name="template">
                 <option ${{'selected': not default_template in templates
                         }|htmlattr}
                         value="">${_("(blank page)")}</option>

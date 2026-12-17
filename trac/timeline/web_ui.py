@@ -17,14 +17,15 @@
 # Author: Jonas Borgström <jonas@edgewall.com>
 #         Christopher Lenz <cmlenz@gmx.de>
 
-import pkg_resources
 import re
 from datetime import datetime, timedelta
+from heapq import nlargest
 
 from trac.config import IntOption, BoolOption
 from trac.core import *
 from trac.perm import IPermissionRequestor
 from trac.timeline.api import ITimelineEventProvider
+from trac.util import resource_filename
 from trac.util.datefmt import (datetime_now, format_date, format_datetime,
                                format_time, localtz, parse_date,
                                pretty_timedelta, to_datetime, to_utimestamp,
@@ -162,7 +163,8 @@ class TimelineModule(Component):
         if not filters and format != 'rss':
             filters = [f[0] for f in available_filters
                             if req.session.as_int('timeline.filter.' + f[0])]
-        if not filters:
+        use_defaults = not filters
+        if use_defaults:
             filters = [f[0] for f in available_filters if len(f) == 2 or f[2]]
 
         # save the results of submitting the timeline form to the session
@@ -189,21 +191,27 @@ class TimelineModule(Component):
                 include.add(name)
 
         # gather all events for the given period of time
-        events = []
-        for provider in self.event_providers:
-            with component_guard(self.env, req, provider):
-                for event in provider.get_timeline_events(req, start, stop,
-                                                          filters) or []:
-                    author = (event[2] or '').lower()
-                    if ((not include or author in include) and
-                        author not in exclude):
-                        events.append(
-                            self._event_data(req, provider, event, lastvisit))
+        def iter_events():
+            for provider in self.event_providers:
+                with component_guard(self.env, req, provider):
+                    for event in provider.get_timeline_events(
+                            req, start, stop, filters) or []:
+                        author = (event[2] or '').lower()
+                        if ((not include or author in include) and
+                            author not in exclude):
+                            yield self._event_data(req, provider, event,
+                                                   lastvisit)
 
-        # prepare sorted global list
-        events = sorted(events, key=lambda e: e['datetime'], reverse=True)
-        if maxrows:
-            events = events[:maxrows]
+        # Keep the provider order for events with equal timestamps.
+        def event_date(event):
+            return event['datetime']
+
+        if maxrows > 0:
+            events = nlargest(maxrows, iter_events(), key=event_date)
+        else:
+            events = sorted(iter_events(), key=event_date, reverse=True)
+            if maxrows < 0:
+                events = events[:maxrows]
 
         data['events'] = events
 
@@ -227,9 +235,9 @@ class TimelineModule(Component):
             data['context'] = html_context
 
         add_stylesheet(req, 'common/css/timeline.css')
-        rss_href = req.href.timeline([(f, 'on') for f in filters],
-                                     daysback=90, max=50, authors=authors,
-                                     format='rss')
+        filter_args = [(f, 'on') for f in filters]
+        rss_href = req.href.timeline(filter_args, daysback=90, max=50,
+                                     authors=authors, format='rss')
         add_link(req, 'alternate', auth_link(req, rss_href), _('RSS Feed'),
                  'application/rss+xml', 'rss')
         Chrome(self.env).add_jquery_ui(req)
@@ -239,22 +247,26 @@ class TimelineModule(Component):
                                     'enabled': filter_[0] in filters})
 
         # Navigation to the previous/next period of 'daysback' days
+        def period_href(date):
+            # Keep the selection even if another tab changes the session.
+            # Don't expand implicit defaults (one filter per repository).
+            limit = maxrows if 'max' in req.args else None
+            return req.href.timeline([] if use_defaults else filter_args,
+                                     from_=date, authors=authors,
+                                     daysback=daysback, max=limit)
+
         previous_start = fromdate.replace(tzinfo=None) - \
                          timedelta(days=daysback + 1)
         previous_start = format_date(previous_start, format='iso8601',
                                      tzinfo=req.tz)
-        add_link(req, 'prev', req.href.timeline(from_=previous_start,
-                                                authors=authors,
-                                                daysback=daysback),
+        add_link(req, 'prev', period_href(previous_start),
                  _("Previous Period"))
         if today - fromdate > timedelta(days=0):
             next_start = fromdate.replace(tzinfo=None) + \
                          timedelta(days=daysback + 1)
             next_start = format_date(to_datetime(next_start, req.tz),
                                      format='iso8601', tzinfo=req.tz)
-            add_link(req, 'next', req.href.timeline(from_=next_start,
-                                                    authors=authors,
-                                                    daysback=daysback),
+            add_link(req, 'next', period_href(next_start),
                      _("Next Period"))
         prevnext_nav(req, _("Previous Period"), _("Next Period"))
 
@@ -266,7 +278,7 @@ class TimelineModule(Component):
         return []
 
     def get_templates_dirs(self):
-        return [pkg_resources.resource_filename('trac.timeline', 'templates')]
+        return [resource_filename('trac.timeline', 'templates')]
 
     # IRequestFilter methods
 

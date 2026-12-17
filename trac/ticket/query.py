@@ -18,15 +18,15 @@
 from datetime import datetime, timedelta
 from itertools import groupby
 import operator
-from math import ceil
 import csv
 import io
 import re
 
-from trac.config import Option, IntOption
+from trac.config import BoolOption, IntOption, Option
 from trac.core import *
 from trac.db import get_column_names
 from trac.mimeview.api import IContentConverter, Mimeview
+from trac.perm import DefaultPermissionPolicy, PermissionCache, PermissionSystem
 from trac.resource import Resource
 from trac.ticket.api import TicketSystem, translation_deactivated
 from trac.ticket.model import Milestone, _datetime_to_db_str
@@ -37,9 +37,12 @@ from trac.util.datefmt import (datetime_now, from_utimestamp,
                                to_timestamp, to_utimestamp, utc, user_time)
 from trac.util.html import tag
 from trac.util.presentation import Paginator
-from trac.util.text import empty, shorten_line, quote_query_string
+from trac.util.text import (empty, escape_spreadsheet_cell,
+                            obfuscate_email_address, quote_query_string,
+                            shorten_line)
 from trac.util.translation import _, cleandoc_, ngettext, tag_
 from trac.web import arg_list_to_args, parse_arg_list, IRequestHandler
+from trac.web.api import HTTPBadRequest
 from trac.web.href import Href
 from trac.web.chrome import (INavigationContributor, Chrome,
                              add_ctxtnav, add_link, add_script,
@@ -52,6 +55,10 @@ from trac.wiki.macros import WikiMacroBase
 
 class QuerySyntaxError(TracError):
     """Exception raised when a ticket query cannot be parsed from a string."""
+
+
+class QueryPageError(TracError):
+    """The requested page is beyond the last matching ticket."""
 
 
 class QueryValueError(TracError):
@@ -97,6 +104,9 @@ class Query(object):
         # max=0 signifies showing all items on one page
         # max=n will show precisely n items on all pages except the last
         # max<0 is invalid
+        # CSV and TSV are unlimited only when max was not specified, even
+        # if the explicit value equals the HTML page size.
+        self._explicit_max = max is not None
         if max in ('none', ''):
             max = 0
 
@@ -130,7 +140,8 @@ class Query(object):
         if self.order != 'id' and self.order not in field_names:
             self.order = 'priority'
 
-        if self.group not in field_names:
+        # Group labels and links can expose raw CC addresses.
+        if self.group == 'cc' or self.group not in field_names:
             self.group = None
 
         constraint_cols = {}
@@ -267,11 +278,41 @@ class Query(object):
         """Get the number of matching tickets for the present query.
         """
         sql, args = self.get_sql(req, cached_ids, authname)
-        return self._count(sql, args)
+        return self._count(sql, args, self._ticket_filter(req))
 
-    def _count(self, sql, args):
-        cnt = self.env.db_query("SELECT COUNT(*) FROM (%s) AS x"
-                                % sql, args)[0][0]
+    def _ticket_filter(self, req):
+        if req is None:
+            return None
+        if type(req.perm) is PermissionCache and 'TICKET_VIEW' in req.perm(
+                TicketSystem.realm):
+            from trac.attachment import LegacyAttachmentPolicy
+            from trac.ticket.web_ui import DefaultTicketPolicy
+            from trac.wiki.web_ui import DefaultWikiPolicy
+
+            # These built-in policies cannot vary TICKET_VIEW by ticket.
+            uniform_policies = (DefaultPermissionPolicy, DefaultTicketPolicy,
+                                DefaultWikiPolicy, LegacyAttachmentPolicy)
+            if all(type(policy) in uniform_policies
+                   for policy in PermissionSystem(self.env).policies):
+                return None
+        return req.perm
+
+    def _count(self, sql, args, perm=None):
+        # get_sql appends the result ordering on a separate line. It
+        # cannot change the number of rows in the query.
+        unordered_sql, separator, _order_by = sql.rpartition("\nORDER BY ")
+        if separator:
+            sql = unordered_sql
+        if perm is None:
+            cnt = self.env.db_query("SELECT COUNT(*) FROM (%s) AS x"
+                                    % sql, args)[0][0]
+        else:
+            with self.env.db_query as db:
+                cursor = db.cursor()
+                cursor.execute("SELECT id FROM (%s) AS x" % sql, args)
+                cnt = sum('TICKET_VIEW' in perm(TicketSystem.realm,
+                                                int(ticket_id))
+                          for ticket_id, in cursor)
         # "AS x" is needed for MySQL ("Subqueries in the FROM Clause")
         self.env.log.debug("Count results in Query: %d", cnt)
         return cnt
@@ -284,20 +325,21 @@ class Query(object):
 
         self.num_items = 0
         sql, args = self.get_sql(req, cached_ids, authname)
-        self.num_items = self._count(sql, args)
+        perm = self._ticket_filter(req)
+        if self.max:
+            self.num_items = self._count(sql, args, perm)
+            self.has_more_pages = self.num_items > self.max
+            if self.num_items and self.offset >= self.num_items:
+                raise QueryPageError(
+                    _("Page %(page)s is beyond the number of pages in the "
+                      "query", page=self.page))
 
-        if self.num_items <= self.max:
-            self.has_more_pages = False
-
+        limit = offset = 0
         if self.has_more_pages:
-            max = self.max
-            if self.group:
-                max += 1
-            sql += " LIMIT %d OFFSET %d" % (max, self.offset)
-            if (self.page > int(ceil(float(self.num_items) / self.max)) and
-                self.num_items != 0):
-                raise TracError(_("Page %(page)s is beyond the number of "
-                                  "pages in the query", page=self.page))
+            limit = self.max + bool(self.group)
+            offset = self.offset
+            if perm is None:
+                sql += " LIMIT %d OFFSET %d" % (limit, offset)
 
         results = []
         with self.env.db_query as db:
@@ -305,8 +347,18 @@ class Query(object):
             cursor.execute(sql, args)
             columns = get_column_names(cursor)
             fields = [self.fields.by_name(column, None) for column in columns]
+            id_index = columns.index('id') if perm is not None else None
 
             for row in cursor:
+                if perm is not None:
+                    ticket_id = int(row[id_index])
+                    if 'TICKET_VIEW' not in perm(TicketSystem.realm, ticket_id):
+                        continue
+                    if offset:
+                        offset -= 1
+                        continue
+                    if limit and len(results) >= limit:
+                        break
                 result = {}
                 for name, field, val in zip(columns, fields, row):
                     if name == 'reporter':
@@ -323,7 +375,10 @@ class Query(object):
                         val = ''
                     result[name] = val
                 results.append(result)
-            return results
+
+        if not self.max:
+            self.num_items = len(results)
+        return results
 
     def get_href(self, href, id=None, order=None, desc=None, format=None,
                  max=None, page=None):
@@ -343,8 +398,10 @@ class Query(object):
         if format is None:
             format = self.format
         if format == 'rss':
-            max = self.items_per_page
+            max = None
             page = self.default_page
+        elif max is None and self._explicit_max:
+            max = self.max
 
         if id is None:
             id = self.id
@@ -352,22 +409,15 @@ class Query(object):
             desc = self.desc
         if order is None:
             order = self.order
-        if max is None:
-            max = self.max
         if page is None:
             page = self.page
 
         cols = self.get_columns()
-        # don't specify the columns in the href if they correspond to
-        # the default columns, page and max in the same order. That keeps the
-        # query url shorter in the common case where we just want the default
-        # columns.
+        # Omit the default columns and first page to keep the URL short.
         if cols == self.get_default_columns():
             cols = None
         if page == self.default_page:
             page = None
-        if max == self.items_per_page:
-            max = None
 
         args = []
         for idx, clause in enumerate(self.constraints):
@@ -779,7 +829,6 @@ class Query(object):
         field_names = sorted(fields, key=by_label)
 
         groups = {}
-        groupsequence = []
         for ticket in tickets:
             if orig_list and orig_time:
                 # Mark tickets added or changed since the query was first
@@ -791,9 +840,7 @@ class Query(object):
             if self.group:
                 group_key = ticket[self.group]
                 groups.setdefault(group_key, []).append(ticket)
-                if not groupsequence or group_key not in groupsequence:
-                    groupsequence.append(group_key)
-        groupsequence = [(value, groups[value]) for value in groupsequence]
+        groupsequence = list(groups.items())
 
         # detect whether the last group continues on the next page,
         # by checking if the extra (max+1)th ticket is in the last group
@@ -815,13 +862,11 @@ class Query(object):
 
         if req:
             if results.has_next_page:
-                next_href = self.get_href(req.href, max=self.max,
-                                          page=self.page + 1)
+                next_href = self.get_href(req.href, page=self.page + 1)
                 add_link(req, 'next', next_href, _("Next Page"))
 
             if results.has_previous_page:
-                prev_href = self.get_href(req.href, max=self.max,
-                                          page=self.page - 1)
+                prev_href = self.get_href(req.href, page=self.page - 1)
                 add_link(req, 'prev', prev_href, _("Previous Page"))
         else:
             results.show_index = False
@@ -853,6 +898,13 @@ class Query(object):
                 'paginator': results}
 
 
+def _page_tickets(query, tickets):
+    """Exclude the extra row used only by template_data for group boundaries."""
+    if query.group and query.max and len(tickets) == query.max + 1:
+        return tickets[:-1]
+    return tickets
+
+
 class QueryModule(Component):
 
     implements(IRequestHandler, INavigationContributor, IWikiSyntaxProvider,
@@ -879,6 +931,14 @@ class QueryModule(Component):
     items_per_page = IntOption('query', 'items_per_page', 100,
         """Number of tickets displayed per page in ticket queries,
         by default. Set to `0` to specify no limit.
+        """)
+
+    sqlite_cache_results = BoolOption('query', 'sqlite_cache_results', False,
+        """Reuse small SQLite ticket query pages while the database remains
+        unchanged. This applies to the interactive query view.
+
+        Enable only if any installed SQLite extensions preserve deterministic
+        query results.
         """)
 
     # IContentConverter methods
@@ -939,6 +999,9 @@ class QueryModule(Component):
             if qstring.startswith('?'):
                 arg_list = parse_arg_list(qstring)
                 args = arg_list_to_args(arg_list)
+                # Explicit display options override URL defaults, just
+                # as they do for query language defaults below.
+                args.update(req.args)
                 constraints = self._get_constraints(arg_list=arg_list)
             else:
                 query = Query.from_string(self.env, qstring)
@@ -946,7 +1009,10 @@ class QueryModule(Component):
                 args.setdefault('desc', query.desc)
                 args.setdefault('group', query.group)
                 args.setdefault('groupdesc', query.groupdesc)
-                args.setdefault('max', query.max)
+                # Do not turn the implicit HTML page size into a limit
+                # on generated export links. Keep direct exports unchanged.
+                if query._explicit_max or req.args.get('format'):
+                    args.setdefault('max', query.max)
                 args.setdefault('order', query.order)
                 constraints = query.constraints
 
@@ -961,12 +1027,13 @@ class QueryModule(Component):
                             del clause[field]
                             break
 
-        cols = args.getlist('col')
+        # Adding implicit columns or rows must not change request lists.
+        cols = list(args.getlist('col'))
         # Since we don't show 'id' as an option to the user,
         # we need to re-insert it here.
         if cols and 'id' not in cols:
             cols.insert(0, 'id')
-        rows = args.getlist('row')
+        rows = list(args.getlist('row'))
         format = req.args.get('format')
         max = args.get('max')
         if max is None and format in ('csv', 'tab'):
@@ -996,12 +1063,15 @@ class QueryModule(Component):
             add_link(req, 'alternate', conversion_href, conversion.name,
                      conversion.out_mimetype, format_)
 
-        if format:
-            filename = 'query' if format != 'rss' else None
-            Mimeview(self.env).send_converted(req, 'trac.ticket.Query', query,
-                                              format, filename=filename)
-
-        return self.display_html(req, query)
+        try:
+            if format:
+                filename = 'query' if format != 'rss' else None
+                Mimeview(self.env).send_converted(req, 'trac.ticket.Query',
+                                                  query, format,
+                                                  filename=filename)
+            return self.display_html(req, query)
+        except QueryPageError as e:
+            raise HTTPBadRequest(e.message) from e
 
     # Internal methods
 
@@ -1053,7 +1123,12 @@ class QueryModule(Component):
                     if mode:
                         vals = [mode + x for x in vals]
                     if fields[field]['type'] == 'time':
-                        ends = req.args.getlist(k + '_end')
+                        end_key = 'end:' + k
+                        # Accept old form URLs when the name is unambiguous.
+                        if end_key not in req.args and \
+                                field + '_end' not in fields:
+                            end_key = k + '_end'
+                        ends = req.args.getlist(end_key)
                         if ends:
                             vals = [start + '..' + end
                                     for (start, end) in zip(vals, ends)]
@@ -1089,6 +1164,28 @@ class QueryModule(Component):
 
         return clauses
 
+    def _execute_html_query(self, req, query, cached_ids=None):
+        if self.sqlite_cache_results and 0 < query.max <= 100 and \
+                query._ticket_filter(req) is None:
+            with self.env.db_query as db:
+                cached_query = getattr(db, 'cached_ticket_query', None)
+                if cached_query is not None:
+                    sql, args = query.get_sql(req, cached_ids)
+                    if len(sql) + sum(len(str(arg)) for arg in args) <= 8192:
+                        key = (req.authname, req.href(), sql, tuple(args),
+                               query.max, query.offset,
+                               tuple((field['name'], field['type'])
+                                     for field in query.fields))
+
+                        def load():
+                            tickets = query.execute(req, cached_ids=cached_ids)
+                            return query.num_items, query.has_more_pages, tickets
+
+                        query.num_items, query.has_more_pages, tickets = \
+                            cached_query(key, load)
+                        return tickets
+        return query.execute(req, cached_ids=cached_ids)
+
     def display_html(self, req, query):
         # The most recent query is stored in the user session;
         orig_list = None
@@ -1099,7 +1196,7 @@ class QueryModule(Component):
         try:
             if query_constraints != req.session.get('query_constraints') \
                     or query_time < orig_time - timedelta(hours=1):
-                tickets = query.execute(req)
+                tickets = self._execute_html_query(req, query)
                 # New or outdated query, (re-)initialize session vars
                 req.session['query_constraints'] = query_constraints
                 req.session['query_tickets'] = ' '.join(str(t['id'])
@@ -1107,7 +1204,7 @@ class QueryModule(Component):
             else:
                 orig_list = [int(id) for id
                              in req.session.get('query_tickets', '').split()]
-                tickets = query.execute(req, cached_ids=orig_list)
+                tickets = self._execute_html_query(req, query, orig_list)
                 orig_time = query_time
         except QueryValueError as e:
             tickets = []
@@ -1167,6 +1264,10 @@ class QueryModule(Component):
         return 'query.html', data
 
     def _export_csv(self, req, query, sep=',', mimetype='text/plain'):
+        # A chunked response commits HTTP 200 before consuming the iterator.
+        # Validate the page now, but keep encoding the rows on demand.
+        results = query.execute(req)
+
         def iterate():
             out = io.BytesIO()
             writer = csv.writer(io.TextIOWrapper(out, encoding='utf-8',
@@ -1175,7 +1276,8 @@ class QueryModule(Component):
                                 delimiter=sep, quoting=csv.QUOTE_MINIMAL)
 
             def writerow(values):
-                writer.writerow(map(str, values))
+                writer.writerow(str(escape_spreadsheet_cell(value))
+                                for value in values)
                 rv = out.getvalue()
                 out.truncate(0)
                 out.seek(0)
@@ -1190,9 +1292,8 @@ class QueryModule(Component):
 
             chrome = Chrome(self.env)
             context = web_context(req)
-            results = query.execute(req)
             fields = dict((f['name'], f) for f in query.fields)
-            for result in results:
+            for result in _page_tickets(query, results):
                 ticket = Resource(self.realm, result['id'])
                 if 'TICKET_VIEW' in req.perm(ticket):
                     values = []
@@ -1221,7 +1322,7 @@ class QueryModule(Component):
         results = query.execute(req)
         data = {
             'context': context,
-            'results': results,
+            'results': _page_tickets(query, results),
             'query_href': query_href
         }
         output = Chrome(self.env).render_template(req, 'query.rss', data,
@@ -1377,7 +1478,13 @@ class TicketQueryMacro(WikiMacroBase):
             raise MacroError(e) from e
 
         if format in ('count', 'rawcount'):
-            cnt = query.count(req)
+            if req is None:
+                cnt = query.count()
+            else:
+                counts = req.chrome.setdefault('ticket_query_counts', {})
+                if query_string not in counts:
+                    counts[query_string] = query.count(req)
+                cnt = counts[query_string]
             title = ngettext("%(num)s ticket matching %(criteria)s",
                              "%(num)s tickets matching %(criteria)s", cnt,
                              criteria=query_string.replace('&', ', '))
@@ -1389,7 +1496,7 @@ class TicketQueryMacro(WikiMacroBase):
 
         try:
             tickets = query.execute(req)
-        except QueryValueError as e:
+        except (QueryValueError, QueryPageError) as e:
             raise MacroError(e) from e
 
         if format == 'table':
@@ -1401,6 +1508,7 @@ class TicketQueryMacro(WikiMacroBase):
             return Chrome(self.env).render_fragment(req, 'query_results.html',
                                                     data)
 
+        tickets = _page_tickets(query, tickets)
         if format == 'progress':
             from trac.ticket.roadmap import (RoadmapModule,
                                              apply_ticket_permissions,
@@ -1426,7 +1534,10 @@ class TicketQueryMacro(WikiMacroBase):
                     constraint.update(args)
                 if not q.constraints:
                     q.constraints.append(args)
-                return q.get_href(formatter.context.href)
+                # Group and status links start a new result set. Only
+                # the unfiltered total keeps the macro's current page.
+                return q.get_href(formatter.context.href,
+                                  page=1 if args else None)
             chrome = Chrome(self.env)
             tickets = apply_ticket_permissions(self.env, req, tickets)
             stats_provider = RoadmapModule(self.env).stats_provider
@@ -1487,6 +1598,16 @@ class TicketQueryMacro(WikiMacroBase):
         def ticket_groups():
             groups = []
             for v, g in groupby(tickets, lambda t: t[query.group]):
+                members = list(g)
+                label = v
+                if query.group in ('owner', 'reporter') and \
+                        not Chrome(self.env).show_email_addresses and \
+                        any('EMAIL_VIEW' not in req.perm(self.realm, t['id'])
+                            for t in members):
+                    label = obfuscate_email_address(v)
+                if label != v:
+                    groups.append((label, members, None, None))
+                    continue
                 q = Query.from_string(self.env, query_string)
                 # produce the hint for the group
                 q.group = q.groupdesc = None
@@ -1495,12 +1616,14 @@ class TicketQueryMacro(WikiMacroBase):
                 title = _("%(groupvalue)s %(groupname)s tickets matching "
                           "%(query)s", groupvalue=v, groupname=query.group,
                           query=q.to_string())
-                # produce the href for the query corresponding to the group
+                # Produce the href even when grouping was the only criterion.
+                if not q.constraints:
+                    q.constraints.append({})
                 for constraint in q.constraints:
                     constraint[str(query.group)] = v
                 q.order = order
-                href = q.get_href(formatter.context.href)
-                groups.append((v, [t for t in g], href, title))
+                href = q.get_href(formatter.context.href, page=1)
+                groups.append((v, members, href, title))
             return groups
 
         if format == 'compact':

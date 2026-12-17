@@ -151,7 +151,7 @@ class TitleIndexMacro(WikiMacroBase):
             return [inc.strip() for inc in kw.get(name, '').split(':')
                     if inc.strip()]
 
-        includes = parse_list('include') or ['*']
+        includes = parse_list('include')
         excludes = parse_list('exclude')
 
         wiki = formatter.wiki
@@ -166,11 +166,13 @@ class TitleIndexMacro(WikiMacroBase):
         else:
             omitprefix = lambda page: page
 
+        # Check permissions only for pages that can appear in the index.
         pages = sorted(page for page in wiki.get_pages(prefix)
                        if (depth < 0 or depth >= page.count('/') - start)
-                       and 'WIKI_VIEW' in formatter.perm('wiki', page)
-                       and any(fnmatchcase(page, inc) for inc in includes)
-                       and not any(fnmatchcase(page, exc) for exc in excludes))
+                       and (not includes or
+                            any(fnmatchcase(page, inc) for inc in includes))
+                       and not any(fnmatchcase(page, exc) for exc in excludes)
+                       and 'WIKI_VIEW' in formatter.perm('wiki', page))
 
         if format == 'compact':
             return tag(
@@ -638,6 +640,7 @@ class ImageMacro(WikiMacroBase):
         parts = [i.strip('\'"')
                  for i in self._split_filespec_re.split(filespec)[1::2]]
         realm = parts[0] if parts else None
+        from trac.attachment import Attachment
         url = raw_url = desc = None
         attachment = None
         interwikimap = InterWikiMap(self.env)
@@ -650,6 +653,10 @@ class ImageMacro(WikiMacroBase):
         elif filespec.startswith('//'):       # server-relative
             raw_url = url = filespec[1:]
             desc = url.rsplit('?')[0]
+        elif filespec.startswith('./') and \
+                (filename := Attachment.decode_local_filename(filespec)) \
+                is not None:                  # escaped local attachment name
+            attachment = formatter.resource.child('attachment', filename)
         elif filespec.startswith('/'):        # project-relative
             params = ''
             if '?' in filespec:
@@ -702,9 +709,15 @@ class ImageMacro(WikiMacroBase):
         else:
             return system_message(_("No filespec given"))
         if attachment:
-            try:
-                desc = get_resource_summary(self.env, attachment)
-            except ResourceNotFound:
+            if 'ATTACHMENT_VIEW' in formatter.perm(attachment):
+                try:
+                    # An existing attachment may have an empty or NULL
+                    # description. Only an inaccessible or missing one
+                    # should fall back to the missing-image placeholder.
+                    desc = get_resource_summary(self.env, attachment) or ''
+                except ResourceNotFound:
+                    pass
+            if desc is None:
                 link = None
                 raw_url = chrome_resource_path(formatter.context.req,
                                                'common/attachment.png')
@@ -712,11 +725,12 @@ class ImageMacro(WikiMacroBase):
                          id=attachment.id,
                          parent=get_resource_name(self.env, attachment.parent))
             else:
-                if 'ATTACHMENT_VIEW' in formatter.perm(attachment):
-                    url = get_resource_url(self.env, attachment,
-                                           formatter.href)
-                    raw_url = get_resource_url(self.env, attachment,
-                                               formatter.href, format='raw')
+                url = get_resource_url(self.env, attachment, formatter.href)
+                raw_url = get_resource_url(self.env, attachment,
+                                           formatter.href, format='raw')
+                if not desc:
+                    # Drag-and-drop attachments can have no description.
+                    attr.setdefault('alt', attachment.id)
 
         if desc:
             for key in ('title', 'alt'):

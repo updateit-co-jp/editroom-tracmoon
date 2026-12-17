@@ -14,6 +14,7 @@
 #
 # Author: Christopher Lenz <cmlenz@gmx.de>
 
+from itertools import batched
 import os
 
 from trac.cache import cached
@@ -47,6 +48,7 @@ def _norm_reponame(repos):
 class CachedRepository(Repository):
 
     has_linear_changesets = False
+    _prefetch_changesets = False
 
     scope = property(lambda self: self.repos.scope)
 
@@ -75,15 +77,54 @@ class CachedRepository(Repository):
         return self.repos.get_changeset_uid(rev)
 
     def get_changesets(self, start, stop):
-        for rev, in self.env.db_query("""
-                SELECT rev FROM revision
-                WHERE repos=%s AND time >= %s AND time < %s
-                ORDER BY time DESC, rev DESC
-                """, (self.id, to_utimestamp(start), to_utimestamp(stop))):
+        revisions = self.env.db_query("""
+            SELECT rev FROM revision
+            WHERE repos=%s AND time >= %s AND time < %s
+            ORDER BY time DESC, rev DESC
+            """, (self.id, to_utimestamp(start), to_utimestamp(stop)))
+        if self._can_prefetch_changesets():
+            keys = (rev for rev, in revisions)
+            for _, changeset in self._get_prefetched_changesets(keys):
+                yield changeset
+            return
+        for rev, in revisions:
             try:
                 yield self.get_changeset(rev)
             except NoSuchChangeset:
                 pass # skip changesets currently being resync'ed
+
+    def _can_prefetch_changesets(self):
+        # Keep custom lookup and changeset types intact.
+        return self._prefetch_changesets and \
+               getattr(self.get_changeset, '__func__', None) is \
+               CachedRepository.get_changeset
+
+    def _get_prefetched_changesets(self, revisions):
+        """Yield (original key, changeset) pairs, omitting missing revisions."""
+        # Fetch one batch at a time. A concurrent resync after the SELECT
+        # is reflected on the next lookup, not in the already-read metadata.
+        for batch in batched(revisions, 128):
+            normalized = {}
+            for key in batch:
+                try:
+                    rev = self.normalize_rev(key)
+                except NoSuchChangeset:
+                    continue
+                normalized[key] = rev, self.db_rev(rev)
+            if not normalized:
+                continue
+            keys = [drev for rev, drev in normalized.values()]
+            placeholders = ','.join(['%s'] * len(keys))
+            records = {rev: (date, author, message)
+                       for rev, date, author, message in self.env.db_query("""
+                           SELECT rev, time, author, message FROM revision
+                           WHERE repos=%%s AND rev IN (%s)
+                           """ % placeholders, [self.id] + keys)}
+            # Preserve input order, not the order returned by IN.
+            for key, (rev, drev) in normalized.items():
+                if drev in records:
+                    yield key, CachedChangeset(self, rev, self.env,
+                                               records[drev])
 
     def sync_changeset(self, rev):
         cset = self.repos.get_changeset(rev)
@@ -294,18 +335,26 @@ class CachedRepository(Repository):
                       cset.author, cset.message))
             # 2. now *only* one process was able to get there (i.e. there
             # *shouldn't* be any race condition here)
+            # Large SVN imports can touch thousands of paths. Reuse one
+            # cursor per bounded batch without materializing the iterator or
+            # changing the transaction boundary for a revision.
+            insert_node = """
+                INSERT INTO node_change
+                    (repos,rev,path,node_type,change_type,base_path,base_rev)
+                VALUES (%s,%s,%s,%s,%s,%s,%s)
+                """
+            rows = []
             for path, kind, action, bpath, brev in cset.get_changes():
                 self.log.debug("Caching node change in [%s] in '%s': %r",
                                rev, _norm_reponame(self.repos),
                                (path, kind, action, bpath, brev))
-                kind = _inverted_kindmap[kind]
-                action = _inverted_actionmap[action]
-                db("""
-                    INSERT INTO node_change
-                        (repos,rev,path,node_type,change_type,base_path,
-                         base_rev)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s)
-                    """, (self.id, srev, path, kind, action, bpath, brev))
+                rows.append((self.id, srev, path, _inverted_kindmap[kind],
+                             _inverted_actionmap[action], bpath, brev))
+                if len(rows) == 128:
+                    db.executemany(insert_node, rows)
+                    rows = []
+            if rows:
+                db.executemany(insert_node, rows)
 
     def get_node(self, path, rev=None):
         return self.repos.get_node(path, self.normalize_rev(rev))
@@ -491,28 +540,28 @@ class CachedRepository(Repository):
 
 class CachedChangeset(Changeset):
 
-    def __init__(self, repos, rev, env):
+    def __init__(self, repos, rev, env, record=None):
         self.env = env
-        drev = repos.db_rev(rev)
-        for _date, author, message in self.env.db_query("""
+        if record is None:
+            drev = repos.db_rev(rev)
+            rows = self.env.db_query("""
                 SELECT time, author, message FROM revision
                 WHERE repos=%s AND rev=%s
-                """, (repos.id, drev)):
-            date = from_utimestamp(_date)
-            Changeset.__init__(self, repos, repos.rev_db(rev), message, author,
-                               date)
-            break
-        else:
-            repos.log.debug("Missing revision record (%r, %r) in '%s'",
-                            repos.id, drev, _norm_reponame(repos))
-            raise NoSuchChangeset(rev)
+                """, (repos.id, drev))
+            if not rows:
+                repos.log.debug("Missing revision record (%r, %r) in '%s'",
+                                repos.id, drev, _norm_reponame(repos))
+                raise NoSuchChangeset(rev)
+            record = rows[0]
+        timestamp, author, message = record
+        Changeset.__init__(self, repos, repos.rev_db(rev), message, author,
+                           from_utimestamp(timestamp))
 
     def get_changes(self):
         for path, kind, change, base_path, base_rev in sorted(
                 self.env.db_query("""
                 SELECT path, node_type, change_type, base_path, base_rev
                 FROM node_change WHERE repos=%s AND rev=%s
-                ORDER BY path
                 """, (self.repos.id, self.repos.db_rev(self.rev)))):
             kind = _kindmap[kind]
             change = _actionmap[change]

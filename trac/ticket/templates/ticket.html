@@ -40,6 +40,187 @@
           $("#attachments").removeClass("collapsed");
           return true;
         });
+        var $attachmentList = $("#attachments");
+        var $openAttachmentMenu = $();
+        function closeAttachmentMenu() {
+          $openAttachmentMenu.children("button").attr("aria-expanded", "false");
+          $openAttachmentMenu.children(".trac-attachment-actions-menu")
+            .prop("hidden", true);
+          $openAttachmentMenu = $();
+        }
+        $attachmentList.on("click", ".trac-attachment-actions-toggle", function() {
+          var wasOpen = $(this).attr("aria-expanded") === "true";
+          closeAttachmentMenu();
+          if (!wasOpen) {
+            $openAttachmentMenu = $(this).parent();
+            $(this).attr("aria-expanded", "true").next().prop("hidden", false);
+          }
+        }).on("keydown", ".trac-attachment-actions", function(event) {
+          if (event.key === "Escape" && $openAttachmentMenu.is(this)) {
+            event.preventDefault();
+            closeAttachmentMenu();
+            $(this).children("button").trigger("focus");
+          }
+        });
+
+        function insertAttachment(textarea, filename, href, rawHref, image, dropped, pasteOffset, edited) {
+          var pasted = pasteOffset !== undefined;
+          var target;
+          var markup;
+          var attachment = new URL(image ? rawHref : href, window.location.href);
+          var formatInput = textarea.form.elements[textarea.name + "_format"];
+          if (formatInput && formatInput.value === "markdown") {
+            var url = attachment;
+            // Keep punctuation in the path literal in both syntaxes.
+            url.pathname = url.pathname.replace(/[(),'\[\]]/g, function(c) {
+              return "%" + c.charCodeAt(0).toString(16);
+            });
+            target = "<" + url.href + ">";
+            var label = filename.replace(/[\\[\]\x60*_!<>&|~]/g, "\\$&");
+            if (image) {
+              // The Wiki Image macro cannot quote every alt value.
+              if (/["'\[\]\r\n]/.test(filename))
+                label = "";
+              markup = "![" + label + "](" + target + ")";
+            } else {
+              // A literal closing bracket cannot appear in a Wiki link label.
+              markup = /[\]\r\n]/.test(filename) || !filename.trim() ? target :
+                       "[" + label + "](" + target + ")";
+            }
+          } else {
+            // Use a server-relative URL for filenames with wiki delimiters.
+            if (/["'?#\[\]:,()]/.test(filename)) {
+              target = "/" + attachment.pathname.replace(/[()']/g,
+                function(c) { return "%" + c.charCodeAt(0).toString(16); });
+              if (!image) {
+                var quote = filename.includes('"') ? "'" : '"';
+                if (!filename.includes(quote))
+                  target += " " + quote + filename + quote;
+              }
+            } else {
+              var scheme = image ? "ticket:${ticket.id}:" : "attachment:";
+              target = scheme + '"' + filename + '"';
+            }
+            markup = image ? "[[Image(" + target + ")]]" : "[" + target + "]";
+          }
+          $(textarea).closest("#trac-add-comment").removeClass("collapsed");
+          if (!pasted)
+            textarea.focus();
+          var start = pasted ? pasteOffset : textarea.selectionStart;
+          var end = dropped ? start : textarea.selectionEnd;
+          if (dropped) {
+            var before = textarea.value.slice(0, start);
+            var after = textarea.value.slice(end);
+            markup = (before && !before.endsWith("\n") ? "\n" : "") +
+                     markup + (after.startsWith("\n") ? "" : "\n");
+          }
+          var waitingAtPaste = !edited && textarea === document.activeElement &&
+                               textarea.selectionStart === start &&
+                               textarea.selectionEnd === start;
+          textarea.setRangeText(markup, start, end,
+                                !pasted || waitingAtPaste ? "end" : "preserve");
+          $(textarea).trigger("input");
+          return {start: start, length: markup.length};
+        }
+        function insertListedAttachment(textarea, link, image) {
+          insertAttachment(textarea, link.text(), link[0].href,
+                           link.next(".trac-rawlink")[0].href, image, false);
+        }
+        $("#comment").on("trac:attachment-uploaded", function(event, data, pasteOffset, edited) {
+          return insertAttachment(this, data.filename, data.href, data.raw_href,
+                                  data.image, true, pasteOffset, edited);
+        });
+
+        $attachmentList.on("click", ".trac-attachment-actions-menu button", function() {
+          var comment = document.getElementById("comment");
+          if (!comment || comment.disabled || comment.readOnly)
+            return;
+          var link = $(this).closest("dt").children(".trac-attachment-name");
+          closeAttachmentMenu();
+          insertListedAttachment(comment, link, this.dataset.insert === "image");
+        });
+
+        var $imagePicker = $();
+        var imageButton = null;
+        function closeImagePicker() {
+          $(imageButton).attr("aria-expanded", "false");
+          $imagePicker.remove();
+          $imagePicker = $();
+          imageButton = null;
+        }
+        var $imageEditors = $("#field-description, #comment, #trac-comment-editor textarea");
+        $imageEditors.on("trac:pick-image", function(event, toolbar, insertManually) {
+          var textarea = this;
+          var button = $(toolbar).children(".trac-wikitoolbar-img")[0];
+          var wasOpen = imageButton === button;
+          closeImagePicker();
+          if (wasOpen)
+            return true;
+          var links = $attachmentList.find("dt > .trac-attachment-name");
+          if (!links.length)
+            return false;
+
+          var chooseAttachment = _("Choose an attachment");
+          var select = $("<select>", {"aria-label": chooseAttachment})
+            .append($("<option>", {value: "", text: chooseAttachment}));
+          links.each(function(index) {
+            select.append($("<option>", {value: index, text: $(this).text()}));
+          });
+          select.append($("<option>", {
+            value: "manual", text: _("Enter image source manually")
+          }));
+          var insert = $("<button>", {type: "button", text: _("Insert image")})
+            .prop("disabled", true);
+          select.on("change", function() {
+            insert.prop("disabled", select.val() === "");
+          });
+          insert.on("click", function() {
+            var selected = select.val();
+            closeImagePicker();
+            if (textarea.disabled || textarea.readOnly)
+              return;
+            if (selected === "manual")
+              insertManually();
+            else
+              insertListedAttachment(textarea, links.eq(Number(selected)), true);
+          });
+          $imagePicker = $("<div>", {"class": "trac-image-picker"})
+            .append(select, insert).insertAfter(toolbar)
+            .on("keydown", function(event) {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                closeImagePicker();
+                button.focus();
+              }
+            });
+          imageButton = button;
+          $(button).attr("aria-expanded", "true");
+          select.trigger("focus");
+          return true;
+        });
+        $(document).on("click focusin", function(event) {
+          if ($openAttachmentMenu.length &&
+              !$openAttachmentMenu[0].contains(event.target))
+            closeAttachmentMenu();
+          if (imageButton && !imageButton.contains(event.target) &&
+              !$imagePicker[0].contains(event.target))
+            closeImagePicker();
+        });
+        $("#attachfile").on("submit", function() {
+          // The inline upload panel (attachment_dnd.js) keeps the page
+          if (window.attachment_dnd)
+            return;
+          var comment = $("#comment").val();
+          var editor = $("#trac-comment-editor textarea")[0];
+          var previewedEdit = ${to_json(edited_comment is defined and
+                                         edited_comment is not none)|safe};
+          if ((comment && comment.trim()) ||
+              (editor && (previewedEdit ||
+                          editor.value !== editor.defaultValue))) {
+            return window.confirm(
+              _("Your unsaved comment will be lost. Continue to the attachment form?"));
+          }
+        });
         $("#modify").parent().toggleClass("collapsed");
         $(".trac-topnav a").click(function() {
           $("#modify").parent().removeClass("collapsed");
@@ -47,9 +228,9 @@
 
         function setRevertHandler() {
           $("button.trac-revert").click(function() {
-            var div = $("div", this);
-            var field_name = div[0].id.substr(7);
-            var field_value = div.text();
+            var value = $(this).children(".trac-revert-value");
+            var field_name = value[0].id.substr(7);
+            var field_value = value.text();
             var input = $("#propertyform *[name=field_" + field_name + "]");
             if (input.length > 0) {
               if (input.filter("input[type=radio]").length > 0) {
@@ -58,6 +239,8 @@
                 input.val(field_value == "1" ? [field_value] : []);
               } else {
                 input.val(field_value);
+                if (field_name === "description")
+                  input.triggerHandler("trac:restore-wiki");
               }
             } else { // Special case for CC checkbox
               input = $("#propertyform input[name=cc_update]").val([]);
@@ -77,7 +260,7 @@
         $("#comment").focus(function() { comment_focused = true; })
                      .blur(function() { comment_focused = false; });
       #   if not disable_submit:
-        $("#propertyform").autoSubmit({preview: '1'}, function(data, reply) {
+        TracPreview.autoSubmit("#propertyform", {preview: '1'}, function(data, reply) {
           var items = $(reply);
           // Update ticket box
           $("#ticket").replaceWith(items.filter('#ticket'));
@@ -105,8 +288,7 @@
           // Execute scripts to load stylesheets
           items.filter("script").appendTo("head");
         }, "#ticketchange .trac-loading");
-        $("#trac-comment-editor")
-            .autoSubmit({preview_comment: '1'}, function(data, reply) {
+        TracPreview.autoSubmit("#trac-comment-editor", {preview_comment: '1'}, function(data, reply) {
           var comment = $("#trac-comment-editor")
             .next("div.comment").html(reply);
           comment.toggle(comment.children().length != 0);
@@ -114,7 +296,7 @@
       #   endif
 
       # elif not disable_submit:
-        $("#propertyform").autoSubmit({preview: '1'}, function(data, reply) {
+        TracPreview.autoSubmit("#propertyform", {preview: '1'}, function(data, reply) {
           $('#ticket').replaceWith(reply);
         }, "#ticket .trac-loading");
       # endif
@@ -126,7 +308,7 @@
   <body>
     # block content
 
-    <div id="content" class="ticket">
+    <div id="content" class="ticket${' trac-ticket-detail' if ticket.exists else ''}">
       # set preview_mode = 'preview' in req.args
       # set can_append = 'TICKET_APPEND' in perm(ticket.resource)
       # set can_create = ('TICKET_CREATE' in perm(ticket.resource) and
@@ -163,9 +345,7 @@
       ##  # or for new tickets.
 
       #   if not version and version != 0 and ticket.exists:
-      #     with alist = attachments, foldable = True
-      #       include 'list_of_attachments.html'
-      #     endwith
+      #     include 'ticket_attachment_list.html'
       #   endif
 
       <div${{'style': 'display: none' if not changes}|htmlattr}>
@@ -318,18 +498,16 @@
                   <th class="trac-textarea"><label for="field-description">${
                       _("Description:")}</label></th>
                   <td class="fullrow" colspan="3">
+                    # set description_input = (text_inputs.get('description')
+                      or initial_ticket_text(ticket.description, ticket.exists))
+                    ${jmacros.format_switch('field_description',
+                      description_input.format,
+                      description_input.get('baseline', ''))}
                     <textarea id="field-description"
                               name="field_description"
                               class="wikitext trac-fullwidth trac-resizable"
-                              rows="10" cols="68">${
-                      ticket.description}</textarea>
-                    <label for="field-description" class="trac-textarea-hint">
-                      # trans wikiformatting = jmacros.wikiformatting_link()
-
-                      You may use ${wikiformatting} here.
-
-                      # endtrans
-                    </label>
+                              rows="10" cols="68">
+${description_input.text}</textarea>
                   </td>
                 </tr>
                 # endif
@@ -527,19 +705,15 @@
                 # endif
               </div>
               # endif
+              # set comment_input = (text_inputs.get('comment')
+                or initial_ticket_text(comment))
+              ${jmacros.format_switch('comment', comment_input.format)}
               <textarea id="comment" name="comment"
                         class="${classes('wikitext', 'trac-fullwidth',
                                          'trac-resizable',
                                          'trac-autofocus' if replyto)}"
-                        rows="10" cols="78">${
-                comment}</textarea>
-              <label for="comment" class="trac-textarea-hint">
-                # trans wikiformatting = jmacros.wikiformatting_link()
-
-                You may use ${wikiformatting} here.
-
-                # endtrans
-              </label>
+                        rows="10" cols="78">
+${comment_input.text}</textarea>
             </fieldset>
           </div>
         </div>

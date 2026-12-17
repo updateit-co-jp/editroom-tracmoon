@@ -14,25 +14,26 @@ import io
 import os
 import re
 from datetime import datetime
-from pkg_resources import resource_filename
 
 import pygments
 from pygments.formatters.html import HtmlFormatter
 from pygments.lexers import get_all_lexers, get_lexer_by_name
 from pygments.styles import get_all_styles, get_style_by_name
+from pygments.util import ClassNotFound
 
 from trac.api import ISystemInfoProvider
 from trac.core import *
 from trac.config import ConfigSection, ListOption, Option
 from trac.mimeview.api import IHTMLPreviewRenderer, Mimeview
 from trac.prefs import IPreferencePanelProvider
-from trac.util import get_pkginfo, lazy
+from trac.util import get_pkginfo, lazy, resource_filename
 from trac.util.datefmt import http_date, localtz
-from trac.util.html import Markup
+from trac.util.html import Markup, tag
 from trac.util.translation import _
 from trac.web.api import IRequestHandler, HTTPNotFound
 from trac.web.chrome import (
-    ITemplateProvider, add_notice, add_script_data, add_stylesheet)
+    ITemplateProvider, add_dark_stylesheet, add_notice, add_script_data,
+    add_stylesheet)
 
 __all__ = ['PygmentsRenderer']
 
@@ -49,6 +50,36 @@ else:
     def _get_style_defs(style, arg):
         formatter = HtmlFormatter(style=style)
         return formatter.get_style_defs(arg)
+
+
+# Pygments style used for the token colors in the effective dark theme.
+# Only the token colors are taken from it; the background comes from the
+# dark palette of trac.css.
+DARK_STYLE = 'monokai'
+
+
+def _get_dark_style_defs(arg):
+    """Return the CSS of the dark-mode counterpart of a Pygments style,
+    or an empty string when it isn't available.
+    """
+    try:
+        style_cls = get_style_by_name(DARK_STYLE)
+    except ClassNotFound:
+        return ''
+    formatter = HtmlFormatter(style=style_cls, nobackground=True)
+    if hasattr(formatter, 'get_token_style_defs'):
+        lines = formatter.get_token_style_defs(arg)
+    else:
+        # Older supported releases only expose the combined stylesheet API.
+        # Keep only the token rules scoped to the selectors; the combined
+        # stylesheet also has global rules (e.g. line numbers) that would
+        # otherwise leak outside of the code blocks.
+        lines = [line for line in formatter.get_style_defs(arg).splitlines()
+                 if any(line.startswith(a) for a in arg)]
+    return '\n'.join([
+        '%s { background: var(--tm-surface, #171e37);'
+        ' color: var(--tm-fg, #e4e8f3) }' % ', '.join(arg),
+        *lines])
 
 
 class PygmentsRenderer(Component):
@@ -138,7 +169,7 @@ class PygmentsRenderer(Component):
     def render(self, context, mimetype, content, filename=None, rev=None):
         req = context.req
         style = req.session.get('pygments_style', self.default_style)
-        add_stylesheet(req, '/pygments/%s.css' % style)
+        self._add_stylesheets(req, style)
         try:
             if len(content) > 0:
                 mimetype = mimetype.split(';', 1)[0]
@@ -147,6 +178,37 @@ class PygmentsRenderer(Component):
         except (KeyError, ValueError):
             raise Exception("No Pygments lexer found for mime-type '%s'."
                             % mimetype)
+
+    # Explicit lexers used by the Wiki source processor. Never interpret
+    # a language label as a MIME handler, lexer option, or Wiki macro.
+    @lazy
+    def _source_lexer_aliases(self):
+        return frozenset(alias for _, aliases, _, _ in
+                         get_all_lexers(plugins=False) for alias in aliases
+                         if re.fullmatch(r'[a-z0-9][a-z0-9_+-]*', alias)
+                         and alias not in ('text', 'txt', 'plain', 'plaintext'))
+
+    def has_source_lexer(self, language):
+        return language in self._source_lexer_aliases
+
+    def render_source(self, context, language, content):
+        if not self.has_source_lexer(language):
+            return None
+        try:
+            source = self._generate(language, content)
+        except ClassNotFound:
+            return None
+        req = context.req
+        if req:
+            style = req.session.get('pygments_style', self.default_style)
+            self._add_stylesheets(req, style)
+        return tag.div(class_='wiki-code')(
+            tag.div(class_='code')(tag.pre(source)))
+
+    def _add_stylesheets(self, req, style):
+        add_stylesheet(req, '/pygments/%s.css' % style)
+        if self._dark_style_cls:
+            add_dark_stylesheet(req, '/pygments/trac-moon/dark.css')
 
     # IPreferencePanelProvider methods
 
@@ -191,29 +253,41 @@ class PygmentsRenderer(Component):
     # IRequestHandler methods
 
     def match_request(self, req):
+        if req.path_info == '/pygments/trac-moon/dark.css':
+            return True
         match = re.match(r'/pygments/([-\w]+)\.css', req.path_info)
         if match:
             req.args['style'] = match.group(1)
             return True
 
     def process_request(self, req):
-        style = req.args['style']
-        try:
-            style_cls = get_style_by_name(style)
-        except ValueError as e:
-            raise HTTPNotFound(e) from e
+        dark = req.path_info == '/pygments/trac-moon/dark.css'
+        if dark:
+            style_cls = self._dark_style_cls
+        else:
+            try:
+                style_cls = get_style_by_name(req.args['style'])
+            except ValueError as e:
+                raise HTTPNotFound(e) from e
 
-        parts = style_cls.__module__.split('.')
-        filename = resource_filename('.'.join(parts[:-1]), parts[-1] + '.py')
-        mtime = datetime.fromtimestamp(os.path.getmtime(filename), localtz)
+        # Keep the generated stylesheet fresh when its style or code changes.
+        filenames = [resource_filename(__name__.rpartition('.')[0],
+                                       'pygments.py')]
+        if style_cls:
+            parts = style_cls.__module__.split('.')
+            filenames.append(resource_filename('.'.join(parts[:-1]),
+                                               parts[-1] + '.py'))
+        mtime = datetime.fromtimestamp(max(map(os.path.getmtime, filenames)),
+                                       localtz)
         last_modified = http_date(mtime)
         if last_modified == req.get_header('If-Modified-Since'):
             req.send_response(304)
             req.end_headers()
             return
 
-        content = _get_style_defs(style_cls, ['div.code pre', 'table.code td'])
-        content = content.encode('utf-8')
+        selectors = ['div.code pre', 'table.code td']
+        content = (_get_dark_style_defs(selectors) if dark
+                   else _get_style_defs(style_cls, selectors)).encode('utf-8')
 
         req.send_response(200)
         req.send_header('Content-Type', 'text/css; charset=utf-8')
@@ -230,6 +304,13 @@ class PygmentsRenderer(Component):
         return [resource_filename('trac.mimeview', 'templates')]
 
     # Internal methods
+
+    @lazy
+    def _dark_style_cls(self):
+        try:
+            return get_style_by_name(DARK_STYLE)
+        except ClassNotFound:
+            return None
 
     @lazy
     def _lexer_alias_name_map(self):

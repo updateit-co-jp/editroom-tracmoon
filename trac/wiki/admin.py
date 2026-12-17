@@ -12,7 +12,6 @@
 # history and logs, available at https://trac.edgewall.org/.
 
 import os
-import pkg_resources
 import sys
 
 from trac.admin import *
@@ -20,9 +19,9 @@ from trac.api import IEnvironmentSetupParticipant
 from trac.core import *
 from trac.wiki import model
 from trac.wiki.api import WikiSystem
-from trac.util import lazy, read_file
+from trac.util import lazy, read_file, resource_filename
 from trac.util.datefmt import format_datetime, from_utimestamp
-from trac.util.text import path_to_unicode, print_table, printout, \
+from trac.util.text import path_to_unicode, print_table, printerr, printout, \
                            to_unicode, unicode_quote, unicode_unquote
 from trac.util.translation import _
 
@@ -31,6 +30,8 @@ class WikiAdmin(Component):
     """trac-admin command provider for wiki administration."""
 
     implements(IAdminCommandProvider, IEnvironmentSetupParticipant)
+
+    _editable_defaults = ('InterMapTxt', 'SandBox', 'WikiStart')
 
     # IAdminCommandProvider methods
 
@@ -87,7 +88,7 @@ class WikiAdmin(Component):
 
     @lazy
     def default_pages_dir(self):
-        return pkg_resources.resource_filename('trac.wiki', 'default-pages')
+        return resource_filename('trac.wiki', 'default-pages')
 
     def get_wiki_list(self, prefix=None):
         return sorted(WikiSystem(self.env).get_pages(prefix))
@@ -106,7 +107,8 @@ class WikiAdmin(Component):
         else:
             raise AdminCommandError(_("Page '%(page)s' not found", page=page))
 
-    def import_page(self, filename, title, create_only=[], replace=False):
+    def import_page(self, filename, title, create_only=[], replace=False, *,
+                    readonly_defaults=False):
         if filename:
             if not os.path.isfile(filename):
                 raise AdminCommandError(_("'%(name)s' is not a file",
@@ -125,6 +127,11 @@ class WikiAdmin(Component):
             if data == page.text:
                 self.log.info("%s is already up to date", name)
                 return False
+        elif readonly_defaults and data and \
+                name not in self._editable_defaults:
+            # Set this on the first save so listeners see the final setting
+            # once, and never override an existing page's local setting.
+            page.readonly = 1
 
         page.text = data
         try:
@@ -135,18 +142,41 @@ class WikiAdmin(Component):
         self.log.info("%s imported from %s", name, path_to_unicode(filename))
         return True
 
-    def load_pages(self, dir, ignore=[], create_only=[], replace=False):
-        loaded = []
+    @staticmethod
+    def _page_files(directory, ignore):
+        for filename in sorted(os.listdir(directory)):
+            if filename not in ignore:
+                path = os.path.join(directory, filename)
+                if os.path.isfile(path):
+                    yield unicode_unquote(filename.encode('utf-8')), path
+
+    def _load_page_files(self, files, create_only, replace=False, *,
+                         readonly_defaults=False):
         with self.env.db_transaction:
-            for page in sorted(os.listdir(dir)):
-                if page in ignore:
-                    continue
-                filename = os.path.join(dir, page)
-                if os.path.isfile(filename):
-                    page = unicode_unquote(page.encode('utf-8'))
-                    if self.import_page(filename, page, create_only, replace):
-                        loaded.append(page)
-        return loaded
+            return [page for page, filename in files
+                    if self.import_page(filename, page, create_only, replace,
+                                        readonly_defaults=readonly_defaults)]
+
+    def load_pages(self, dir, ignore=[], create_only=[], replace=False):
+        return self._load_page_files(self._page_files(dir, ignore),
+                                     create_only, replace)
+
+    def _default_page_files(self, ignore=()):
+        language = self.config.get('trac', 'default_language')
+        language = language.strip().lower().replace('-', '_').split('_', 1)[0]
+        if language != 'ja':
+            yield from self._page_files(self.default_pages_dir, ignore)
+            return
+
+        localized_dir = os.path.join(self.default_pages_dir, 'ja')
+        localized_pages = set(os.listdir(localized_dir))
+        yield from self._page_files(self.default_pages_dir,
+                                    localized_pages.union(ignore))
+        yield from self._page_files(localized_dir, ignore)
+
+    def _load_default_pages(self, ignore=(), create_only=()):
+        return self._load_page_files(self._default_page_files(ignore),
+                                     create_only)
 
     def _complete_page(self, args):
         if len(args) == 1:
@@ -232,9 +262,33 @@ class WikiAdmin(Component):
         self._load_or_replace(paths, replace=True)
 
     def _do_upgrade(self):
-        names = self.load_pages(self.default_pages_dir,
-                                ignore=['WikiStart', 'SandBox'],
-                                create_only=['InterMapTxt'])
+        # Bundled Markdown targets of TicketModule._get_format_help.
+        help_pages = ('MarkdownFormatting', 'MarkdownFormatting/ja')
+        blank_custom = []
+        with self.env.db_transaction:
+            create_only = ['InterMapTxt']
+            files = list(self._default_page_files(ignore=('WikiStart', 'SandBox')))
+            sources = dict(files)
+            # WikiPage.save calls listeners before this outer transaction
+            # commits. Check the resulting help contents before any saves.
+            for name in help_pages:
+                page = model.WikiPage(self.env, name)
+                if page.exists and page.author != 'trac':
+                    create_only.append(name)
+                    if not page.text.strip():
+                        blank_custom.append(name)
+                    continue
+                source = sources.get(name)
+                if (read_file(source) if source else page.text).strip():
+                    continue
+                raise AdminCommandError(_(
+                    "Wiki page '%(page)s' is missing or empty. Wiki upgrade "
+                    "aborted before changing any pages.", page=name))
+            names = self._load_page_files(files, create_only,
+                                          readonly_defaults=True)
+        for name in blank_custom:
+            printerr(_("Warning: Custom Wiki page '%(page)s' is empty and "
+                       "was preserved. Check its contents.", page=name))
         printout(_("Upgrade done: %(count)s pages upgraded.",
                    count=len(names)))
 
@@ -260,10 +314,12 @@ class WikiAdmin(Component):
 
     def environment_created(self):
         """Add default wiki pages when environment is created."""
+        if not self.env._install_default_data:
+            return
         self.log.info("Installing default wiki pages")
         with self.env.db_transaction:
-            for name in self.load_pages(self.default_pages_dir):
-                if name not in ('InterMapTxt', 'SandBox', 'WikiStart'):
+            for name in self._load_default_pages():
+                if name not in self._editable_defaults:
                     page = model.WikiPage(self.env, name)
                     page.readonly = 1
                     page.save(None, None)

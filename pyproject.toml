@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=75.3.1", "wheel", "Jinja2", "Babel", "packaging>=24.2"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "Trac"
+requires-python = ">=3.13"
+dynamic = [
+    "version",
+    "description",
+    "readme",
+    "license",
+    "authors",
+    "classifiers",
+    "urls",
+    "dependencies",
+    "optional-dependencies",
+    "scripts",
+    "entry-points",
+]
+
+[dependency-groups]
+offline-auth = ["passlib", "bcrypt<4.1.0"]
+dev = [
+    {include-group = "offline-auth"},
+    "Babel",
+    "Pygments",
+    "markdown-it-py>=3.0",
+    "docutils",
+    "textile",
+    "pytz",
+    "PyMySQL",
+    "cryptography",
+    "multipart>=2.0.1",
+    "aiosmtpd",
+]
+functional = [
+    "selenium!=4.10.0",
+    "pytidylib",
+]
+
+[tool.uv]
+default-groups = ["dev"]

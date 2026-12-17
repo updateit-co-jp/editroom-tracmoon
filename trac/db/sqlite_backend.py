@@ -17,12 +17,15 @@
 import errno
 import os
 import re
+import shutil
 import weakref
 from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from trac.config import ConfigurationError, ListOption
 from trac.core import Component, TracError, implements
-from trac.db.api import ConnectionBase, IDatabaseConnector
+from trac.db.api import ConnectionBase, DatabaseManager, IDatabaseConnector
 from trac.db.schema import Table, Column, Index
 from trac.db.util import ConnectionWrapper, IterableCursor
 from trac.util import get_pkginfo, getuser, lazy
@@ -255,20 +258,46 @@ class SQLiteConnector(Component):
         return ()
 
     def backup(self, dest_file):
-        """Simple SQLite-specific backup of the database.
+        """Back up a committed SQLite snapshot, including changes in the WAL."""
+        args = DatabaseManager(self.env).get_connector()[1]
+        if args['path'] == ':memory:':
+            raise TracError(_("A file-backed SQLite database is required."))
+        source = Path(args['path']).absolute()
+        timeout = int(args.get('params', {}).get('timeout', 10))
+        dest = Path(dest_file)
+        if not dest.is_symlink() and dest.is_dir():
+            dest /= source.name
+        # Respect the configured backup directory, including a directory
+        # alias, but never follow a link in place of the backup file.
+        if dest.is_symlink():
+            raise TracError(_(
+                "SQLite backup file must not be a symbolic link."))
+        dest = dest.parent.resolve() / dest.name
+        if dest.exists() and dest.samefile(source):
+            raise shutil.SameFileError(source, dest)
+        # Replacing only the main file of an in-use destination could
+        # combine the new snapshot with pages from a previous backup.
+        if any(os.path.exists(str(dest) + suffix)
+               for suffix in ('-journal', '-wal', '-shm')):
+            raise TracError(_("Backup destination has SQLite journal files."))
 
-        :param dest_file: Destination file basename
-        """
-        import shutil
-        db_str = self.config.get('trac', 'database')
-        try:
-            db_str = db_str[:db_str.index('?')]
-        except ValueError:
-            pass
-        db_name = os.path.join(self.env.path, db_str[7:])
-        shutil.copy(db_name, dest_file)
-        if not os.path.exists(dest_file):
-            raise TracError(_("No destination file created"))
+        def check_busy(status, remaining, total):
+            # Connection.backup retries busy/locked indefinitely, even after
+            # the connection's configured lock timeout has expired.
+            if status in (getattr(sqlite, 'SQLITE_BUSY', 5),
+                          getattr(sqlite, 'SQLITE_LOCKED', 6)):
+                raise sqlite.OperationalError('database is locked')
+
+        # Never create a missing source or publish a partial backup. Keep
+        # the temporary file on the destination filesystem for os.replace.
+        uri = source.as_uri() + '?mode=ro'
+        with TemporaryDirectory(dir=dest.parent) as tmp:
+            snapshot = os.path.join(tmp, 'backup.db')
+            with closing(sqlite.connect(uri, uri=True, timeout=timeout)) as src, \
+                    closing(sqlite.connect(snapshot)) as dst:
+                src.backup(dst, progress=check_busy)
+            shutil.copymode(source, snapshot)
+            os.replace(snapshot, dest)
         return dest_file
 
     def get_system_info(self):
@@ -289,7 +318,8 @@ class SQLiteConnector(Component):
 class SQLiteConnection(ConnectionBase, ConnectionWrapper):
     """Connection wrapper for SQLite."""
 
-    __slots__ = ['_active_cursors', '_eager']
+    __slots__ = ['_active_cursors', '_eager', '_query_cache',
+                 '_query_cache_version']
 
     poolable = sqlite_version >= (3, 3, 8)
 
@@ -310,6 +340,8 @@ class SQLiteConnection(ConnectionBase, ConnectionWrapper):
                     path=tag.code(path)))
 
         self._active_cursors = weakref.WeakKeyDictionary()
+        self._query_cache = {}
+        self._query_cache_version = None
         timeout = int(params.get('timeout', 10.0))
         self._eager = params.get('cursor', 'eager') == 'eager'
         # eager is default, can be turned off by specifying ?cursor=
@@ -336,6 +368,42 @@ class SQLiteConnection(ConnectionBase, ConnectionWrapper):
         self._active_cursors[cursor] = True
         cursor.cnx = self
         return IterableCursor(cursor, self.log)
+
+    def _ticket_query_version(self):
+        if self.cnx.in_transaction:
+            return None
+        with closing(self.cnx.execute('PRAGMA main.data_version')) as cursor:
+            data_version = cursor.fetchone()
+        if data_version is None:
+            return None
+        with closing(self.cnx.execute('PRAGMA main.schema_version')) as cursor:
+            schema_version, = cursor.fetchone()
+        return data_version[0], schema_version, self.cnx.total_changes
+
+    def cached_ticket_query(self, key, load):
+        """Reuse a bounded ticket query on this SQLite connection."""
+        version = self._ticket_query_version()
+        cache = self._query_cache
+        if version != self._query_cache_version:
+            cache.clear()
+            self._query_cache_version = version
+        if version is None:
+            return load()
+
+        if key in cache:
+            count, has_more_pages, rows = cache.pop(key)
+            cache[key] = count, has_more_pages, rows
+            return count, has_more_pages, [row.copy() for row in rows]
+
+        count, has_more_pages, rows = load()
+        # Cap values as well as the number of pages retained by a connection.
+        size = sum(len(value) * 4 for row in rows for value in row.values()
+                   if isinstance(value, (str, bytes)))
+        if size <= 256 * 1024 and self._ticket_query_version() == version:
+            if len(cache) == 8:
+                del cache[next(iter(cache))]
+            cache[key] = count, has_more_pages, [row.copy() for row in rows]
+        return count, has_more_pages, rows
 
     def rollback(self):
         for cursor in self._active_cursors:

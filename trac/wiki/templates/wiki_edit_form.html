@@ -22,7 +22,7 @@ history and logs, available at https://trac.edgewall.org/.
     <div id="rows">
       # if not sidebyside:
       <label for="editrows">${_("Adjust edit area height:")}</label>
-      <select size="1" name="editrows" id="editrows" tabindex="43">
+      <select size="1" name="editrows" id="editrows">
         # for rows in range(8, 42, 4):
         <option${{'value': rows,
                   'selected': to_unicode(rows) == edit_rows

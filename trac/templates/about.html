@@ -14,7 +14,7 @@
   <head>
     <title>
     # block title
-    ${_("About Trac")}
+    ${_("About trac moon")}
     ${ super() }
     # endblock title
     </title>
@@ -24,45 +24,54 @@
     # block content
     <div id="content" class="about">
 
-      <a id="trac-logo" class="logo" href="https://trac.edgewall.org/">
-        <img src="${chrome.htdocs_location}trac_banner.png"
-             alt="Trac: Integrated SCM &amp; Project Management" />
+      # set fork_url = 'https://updateit-co-jp.github.io/udi-custom-trac/'
+      <a id="trac-logo" class="logo" href="${fork_url}">
+        <img class="trac-moon-logo"
+             src="${chrome.htdocs_location}tracmoon_logo.svg"
+             data-trac-dark-src="${chrome.htdocs_location}tracmoon_logo_dark.svg"
+             alt="trac moon" width="224" height="48" />
       </a>
-      <h1>${_("About Trac")}</h1>
+      <h1>${_("About trac moon")}</h1>
       <p>
         # trans
 
-        Trac is a web-based software project management and bug/issue
-        tracking system emphasizing ease of use and low ceremony.
-        It provides an integrated Wiki, an interface to version control
-        systems, and a number of convenient ways to stay on top of events
-        and changes within a project.
+        Trac is a web app for tracking requirements, bugs, tasks, and other
+        work in software projects. It emphasizes ease of use and low ceremony.<br />
+        It includes a Wiki, interfaces with version control systems, and
+        provides tools for keeping up with project events and changes.
+
+        # endtrans
+      </p>
+      <p>
+        # set site
+        <a href="${fork_url}">${fork_url}</a>
+        # endset
+        # trans site
+
+        This version is a fork maintained by update it, Inc. Official site: ${site}<br />
+        Its development and maintenance follow a separate process from upstream Trac.
 
         # endtrans
       </p>
       <p>
         # set online
-        <a href="https://trac.edgewall.org/wiki/TracLicense">${_("online")}</a>
+        <a href="https://github.com/updateit-co-jp/udi-custom-trac/blob/main/COPYING">${_("online")}</a>
         # endset
         # trans online
 
-        Trac is distributed under the modified BSD License.<br />  The
-        complete text of the license can be found ${online} as well as
-        in the <code>COPYING</code> file included in the distribution.
+        Like upstream Trac, this version is distributed under the modified BSD License.<br />
+        The full license text is available ${online} and in the
+        <code>COPYING</code> file included with the distribution.
 
         # endtrans
       </p>
-      <a id="python-logo" class="logo" href="https://www.python.org">
-        <img src="${chrome.htdocs_location}python.png"
-             alt="${_('python powered')}" />
-      </a>
       <p>
         # set teo
         <a href="https://trac.edgewall.org/">https://trac.edgewall.org/</a>
         # endset
         # trans teo
 
-        Please visit the Trac open source project: ${teo}
+        Upstream Trac open source project: ${teo}
 
         # endtrans
       </p>
@@ -75,6 +84,9 @@
         Copyright &copy; ${year} ${edgewall}
 
         # endtrans
+        <br />
+        # set udi_year = '2006-2026'
+        Copyright &copy; ${udi_year} <a href="https://www.updateit.co.jp">update it, Inc.</a>
       </p>
 
       # include 'environment_info.html'

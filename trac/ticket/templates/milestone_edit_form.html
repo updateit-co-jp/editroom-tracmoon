@@ -31,10 +31,10 @@
         $("#target").enable(this.checked);
         $("#retarget-comment").enable(this.checked);
       });
-      $("#description").autoPreview("${href.wiki_render()}", {
+      TracPreview.autoPreview("#description", "${href.wiki_render()}", {
           realm: "${milestone.resource.realm}",
           id: ${to_json(milestone.resource.id)|safe}
-        }, $("#preview").showOnPreview());
+        }, TracPreview.showOnPreview("#preview"));
     });
   </script>
   # with

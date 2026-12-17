@@ -18,7 +18,6 @@ jQuery(function($){
   var comments = null;
   var order = null;
   var form = $("#prefs");
-  var comment_controls_always_visible = false;
   var $trac_comments_order = form.find("input[name='trac-comments-order']");
 
   // "Show property changes" control
@@ -34,7 +33,6 @@ jQuery(function($){
       // And only hide completely the changes which are not new, have no attachments and no comments
       $("div.change:not(.trac-new):not(:has(.trac-field-attachment)):not(:has(.comment))").hide();
     }
-    changeCommentControlsVisibility();
   };
 
   // "Show comments" control
@@ -44,36 +42,7 @@ jQuery(function($){
       $("#changelog .comment, #changelog .trac-lastedit").show();
     else
       $("#changelog .comment, #changelog .trac-lastedit").hide();
-    changeCommentControlsVisibility();
   };
-
-  // When neither the comments nor the change properties are visible,
-  // it's hard to reach the change controls, so we make them always visible.
-  var changeCommentControlsVisibility = function() {
-    if (!$show_prop_changes.is(':checked') && !$show_comments.is(':checked')) {
-      comment_controls_always_visible = true;
-      $(".trac-ticket-buttons").css("visibility", "visible");
-    } else if (comment_controls_always_visible) {
-      comment_controls_always_visible = false;
-      $(".trac-ticket-buttons").css("visibility", "hidden");
-    }
-  };
-
-  // Only show the inline buttons for a change when hovered; note that
-  // we have to cope with threaded comment mode, in which the
-  // div.change are nested.
-  $("#changelog").on("mouseenter mouseleave", "div.change", function(event) {
-    if (comment_controls_always_visible)
-      return;
-    var enter = event.type == "mouseenter";
-    $(".trac-ticket-buttons", $(this)).first().css("visibility",
-                                                   enter ? "visible" : "hidden");
-    $(this).parents("div.change").first()
-      .find(".trac-ticket-buttons:first").css("visibility",
-                                              enter ? "hidden" : "visible");
-    if (enter)
-      event.stopPropagation();
-  });
 
   // "Oldest first", "Newest first", and "Threaded", the comments order controls
   window.applyCommentsOrder = function(new_order) {

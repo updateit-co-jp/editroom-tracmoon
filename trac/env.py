@@ -16,7 +16,7 @@
 
 """Trac Environment model and related APIs."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import hashlib
 import os.path
 import setuptools
@@ -48,7 +48,7 @@ from trac.util.concurrency import threading
 from trac.util.datefmt import pytz
 from trac.util.text import exception_to_unicode, path_to_unicode, printerr, \
                            printferr, printfout, printout
-from trac.util.translation import _, N_
+from trac.util.translation import _
 from trac.web.chrome import Chrome
 from trac.web.href import Href
 
@@ -83,6 +83,7 @@ class Environment(Component, ComponentManager):
 
     system_info_providers = ExtensionPoint(ISystemInfoProvider)
     setup_participants = ExtensionPoint(IEnvironmentSetupParticipant)
+    _install_default_data = True
 
     components_section = ConfigSection('components',
         """Enable or disable components provided by Trac and plugins.
@@ -152,9 +153,10 @@ class Environment(Component, ComponentManager):
     secure_cookies = BoolOption('trac', 'secure_cookies', False,
         """Restrict cookies to HTTPS connections.
 
-        When true, set the `secure` flag on all cookies so that they
-        are only sent to the server on HTTPS connections. Use this if
-        your Trac instance is only accessible through HTTPS.
+        Trac sets the `secure` flag on its cookies on HTTPS requests.
+        Enable this option to also set the flag when the web server
+        reports HTTP to Trac, for example behind a TLS-terminating
+        reverse proxy.
         """)
 
     anonymous_session_lifetime = IntOption(
@@ -193,12 +195,13 @@ class Environment(Component, ComponentManager):
         """)
 
     project_footer = Option('project', 'footer',
-                            N_('Visit the Trac open source project at<br />'
-                               '<a href="https://trac.edgewall.org/">'
-                               'https://trac.edgewall.org/</a>'),
+                            '<a href="https://github.com/updateit-co-jp/'
+                            'udi-custom-trac" target="_blank"'
+                            ' rel="noopener noreferrer" class="trac-github"'
+                            ' aria-label="GitHub"></a>',
         """Page footer text (right-aligned).""")
 
-    project_icon = Option('project', 'icon', 'common/trac.ico',
+    project_icon = Option('project', 'icon', 'common/tracmoon_favicon.svg',
         """URL of the icon of the project.""")
 
     log_type = ChoiceOption('logging', 'log_type',
@@ -251,7 +254,8 @@ class Environment(Component, ComponentManager):
         :param options: A list of `(section, name, value)` tuples that
                         define configuration options
         :param default_data: if `True` (the default), the environment is
-                             populated with default data when created.
+                             populated with default data and Wiki pages
+                             when created.
         """
         ComponentManager.__init__(self)
 
@@ -261,8 +265,12 @@ class Environment(Component, ComponentManager):
 
         if create:
             self.create(options, default_data)
-            for setup_participant in self.setup_participants:
-                setup_participant.environment_created()
+            self._install_default_data = default_data
+            try:
+                for setup_participant in self.setup_participants:
+                    setup_participant.environment_created()
+            finally:
+                del self._install_default_data
         else:
             self.verify()
             self.setup_config()
@@ -926,6 +934,22 @@ class EnvironmentAdmin(Component):
                specified.
                """,
                None, self._do_hotcopy)
+        yield ('sqlite stats', '',
+               """Show SQLite page and file usage
+
+               Reports reusable whole pages, not a prediction of space
+               savings. WAL size is not the number of pending writes.
+               """,
+               None, self._do_sqlite_stats)
+        yield ('sqlite vacuum', '--yes',
+               """Rebuild the SQLite database to reclaim free space
+
+               Stop Trac and other database users and verify a backup first.
+               Allow twice the database size in extra free space and check
+               temporary storage. VACUUM can change implicit rowids. Run
+               sqlite stats to check the target before confirming.
+               """,
+               None, self._do_sqlite_vacuum)
         yield ('upgrade', '[--no-backup]',
                """Upgrade database to current version
 
@@ -935,6 +959,91 @@ class EnvironmentAdmin(Component):
                to specify --no-backup.
                """,
                None, self._do_upgrade)
+
+    def _do_sqlite_stats(self):
+        self._sqlite_maintenance(vacuum=False)
+
+    def _do_sqlite_vacuum(self, confirm=None):
+        if confirm != '--yes':
+            raise AdminCommandError(
+                _("Stop database users, verify a backup and confirm with "
+                  "--yes."), show_usage=True)
+        self._sqlite_maintenance(vacuum=True)
+
+    def _sqlite_maintenance(self, vacuum):
+        from trac.db.sqlite_backend import (SQLiteConnection, SQLiteConnector,
+                                            sqlite)
+
+        dbm = DatabaseManager(self.env)
+        if not dbm.connection_uri.startswith('sqlite:'):
+            raise AdminCommandError(_("This command requires SQLite."))
+        connector, args = dbm.get_connector()
+        path = args['path']
+        if not isinstance(connector, SQLiteConnector) or path == ':memory:':
+            raise AdminCommandError(
+                _("A file-backed SQLite database is required."))
+        # VACUUM must not run in (or inadvertently commit) a caller's
+        # transaction. Trac defers BEGIN until the first write.
+        active = dbm._transaction_local
+        if active.wdb or active.rdb:
+            raise AdminCommandError(_("Database context already active."))
+
+        try:
+            with closing(dbm.get_connection()) as db:
+                if not isinstance(db.cnx, SQLiteConnection) or \
+                        db.in_transaction:
+                    raise AdminCommandError(
+                        _("Expected an idle SQLite connection."))
+                with closing(db.cursor()) as cursor:
+                    # An interactive session can still have a pooled
+                    # connection to the old database after a config change.
+                    cursor.execute('PRAGMA database_list')
+                    main = next((name for _, schema, name in cursor
+                                 if schema == 'main'), None)
+                if not main or not os.path.samefile(main, path):
+                    raise AdminCommandError(
+                        _("Database path changed. Restart trac-admin."))
+                size = self._print_sqlite_stats(db, main)
+                if not vacuum:
+                    return
+                if shutil.disk_usage(os.path.dirname(main)).free < 2 * size:
+                    raise AdminCommandError(
+                        _("VACUUM requires a safety margin of %(size)d "
+                          "free bytes on the database volume.",
+                          size=2 * size))
+                db('VACUUM')
+                printout(_("VACUUM completed."))
+                self._print_sqlite_stats(db, main)
+        except (sqlite.Error, OSError) as e:
+            raise AdminCommandError(_("SQLite: %(error)s", error=e)) from e
+
+    @staticmethod
+    def _print_sqlite_stats(db, path):
+        # Read related counters from a single snapshot; release it before
+        # checking filesystem sizes or running VACUUM.
+        stats = {}
+        with closing(db.cursor()) as cursor:
+            cursor.execute('BEGIN')
+            try:
+                for key in ('journal_mode', 'auto_vacuum', 'page_size',
+                            'page_count', 'freelist_count'):
+                    cursor.execute('PRAGMA main.' + key)
+                    stats[key] = cursor.fetchone()[0]
+            finally:
+                # PyFormatCursor already rolls back on database errors.
+                if db.in_transaction:
+                    cursor.execute('ROLLBACK')
+        stats['logical_bytes'] = stats['page_size'] * stats['page_count']
+        stats['freelist_bytes'] = stats['page_size'] * stats['freelist_count']
+        stats['database_bytes'] = os.path.getsize(path)
+        try:
+            stats['wal_bytes'] = os.path.getsize(path + '-wal')
+        except FileNotFoundError:
+            stats['wal_bytes'] = 0
+        printout('database=' + path)
+        for key, value in stats.items():
+            printout('%s=%s' % (key, value))
+        return stats['logical_bytes']
 
     def _do_convert_db(self, dburi, env_path=None):
         if env_path:
@@ -1007,6 +1116,39 @@ class EnvironmentAdmin(Component):
             with out:
                 out.write(text)
 
+    def _sqlite_hotcopy_paths(self, no_db):
+        # Resolve connection options exactly as the SQLite connector does.
+        db_path = DatabaseManager(self.env).get_connector()[1]['path']
+        if db_path == ':memory:':
+            if no_db:
+                return [], None
+            raise AdminCommandError(_(
+                "A file-backed SQLite database is required."))
+
+        # Omit both the configured name and the actual file from the tree.
+        # The live main file alone may miss committed changes in the WAL.
+        root = os.path.realpath(self.env.path)
+        resolved = os.path.realpath(db_path)
+        paths = {os.path.normpath(db_path)}
+        relative = None
+        if is_path_below(resolved, root):
+            relative = os.path.relpath(resolved, root)
+            paths.add(os.path.join(self.env.path, relative))
+        suffixes = ('', '-journal', '-stmtjrnl', '-shm', '-wal')
+        skip = [path + suffix for path in paths for suffix in suffixes]
+        if no_db:
+            return skip, None
+
+        # copytree preserves symlinks. Never write the snapshot through a
+        # copied link or through a relative path outside of the backup.
+        if relative is None or not is_path_below(db_path, self.env.path) or \
+                os.path.relpath(db_path, self.env.path) != relative:
+            raise AdminCommandError(_(
+                "Hotcopy requires a regular SQLite database inside the "
+                "environment. Back up the database separately and use "
+                "--no-database."))
+        return skip, relative
+
     def _do_hotcopy(self, dest, no_db=None):
         if no_db not in (None, '--no-database'):
             raise AdminCommandError(_("Invalid argument '%(arg)s'", arg=no_db),
@@ -1019,17 +1161,11 @@ class EnvironmentAdmin(Component):
         printout(_("Hotcopying %(src)s to %(dst)s ...",
                    src=path_to_unicode(self.env.path),
                    dst=path_to_unicode(dest)))
-        db_str = self.env.config.get('trac', 'database')
-        prefix, db_path = db_str.split(':', 1)
+        prefix = self.env.config.get('trac', 'database').split(':', 1)[0]
         skip = []
-
+        sqlite_path = None
         if prefix == 'sqlite':
-            db_path = os.path.join(self.env.path, os.path.normpath(db_path))
-            # don't copy the journal (also, this would fail on Windows)
-            skip = [db_path + '-journal', db_path + '-stmtjrnl',
-                    db_path + '-shm', db_path + '-wal']
-            if no_db:
-                skip.append(db_path)
+            skip, sqlite_path = self._sqlite_hotcopy_paths(no_db)
 
         # Bogus statement to lock the database while copying files
         with self.env.db_transaction as db:
@@ -1049,8 +1185,14 @@ class EnvironmentAdmin(Component):
             else:
                 retval = 0
 
-            # db backup for non-sqlite
-            if prefix != 'sqlite' and not no_db:
+            if sqlite_path and not retval:
+                target = os.path.join(dest, sqlite_path)
+                if not is_path_below(os.path.realpath(target),
+                                     os.path.realpath(dest)):
+                    raise AdminCommandError(_(
+                        "SQLite backup path is outside the destination."))
+                self.env.backup(target)
+            elif prefix != 'sqlite' and not no_db:
                 printout(_("Backing up database ..."))
                 sql_backup = os.path.join(dest, 'db',
                                           '%s-db-backup.sql' % prefix)
@@ -1111,30 +1253,72 @@ class EnvironmentAdmin(Component):
                       "same: %s", dst_dburi)
             return 1
 
+        schema, params = parse_connection_uri(dst_dburi)
+        staging_uri = dst_dburi
+        if schema == 'sqlite':
+            if params['path'] == ':memory:':
+                raise TracError(_(
+                    "A file-backed SQLite database is required."))
+            dbpath = os.path.join(self.env.path, params['path'])
+            self._check_sqlite_destination(dbpath)
+            # Never create the real target while building the temporary
+            # environment. Keep connection options, not the output path.
+            staging_uri = 'sqlite:db/trac.db'
+            if '?' in dst_dburi:
+                staging_uri += '?' + dst_dburi.split('?', 1)[1]
+
         env_path = mkdtemp(prefix='convert_db-',
                            dir=os.path.dirname(self.env.path))
         try:
-            dst_env = self._create_env(env_path, dst_dburi)
-            src_db = dbm.get_connection()
-            dst_db = DatabaseManager(dst_env).get_connection()
-            self._copy_tables(dst_env, src_db, dst_db, src_dburi, dst_dburi)
-            del src_db
-            del dst_db
-            dst_env.shutdown()
-            dst_env = None
-            schema, params = parse_connection_uri(dst_dburi)
+            dst_env = self._create_env(env_path, staging_uri)
+            try:
+                dst_dbm = DatabaseManager(dst_env)
+                with closing(dbm.get_connection()) as src_db, \
+                        closing(dst_dbm.get_connection()) as dst_db:
+                    self._copy_tables(dst_env, src_db, dst_db, src_dburi,
+                                      dst_dburi)
+            finally:
+                dst_env.shutdown()
             if schema == 'sqlite':
-                dbpath = os.path.join(self.env.path, params['path'])
-                dbdir = os.path.dirname(dbpath)
-                if not os.path.isdir(dbdir):
-                    os.makedirs(dbdir)
-                shutil.copy(os.path.join(env_path, params['path']), dbpath)
+                self._install_sqlite_database(
+                    os.path.join(env_path, 'db', 'trac.db'), dbpath)
         finally:
             shutil.rmtree(env_path)
 
         backup_config_file(self.env, '.convert_db-%d' % int(time.time()))
         self.config.set('trac', 'database', dst_dburi)
         self.config.save()
+
+    @staticmethod
+    def _check_sqlite_destination(path):
+        if os.path.lexists(path):
+            raise TracError(_("Database already exists at %(path)s",
+                              path=path))
+        for suffix in ('-journal', '-wal', '-shm'):
+            if os.path.lexists(path + suffix):
+                raise TracError(_("File '%(name)s' exists",
+                                  name=path + suffix))
+
+    def _install_sqlite_database(self, source, destination):
+        os.makedirs(os.path.dirname(destination), exist_ok=True)
+        self._check_sqlite_destination(destination)
+        # The target may have appeared during conversion. Never truncate it.
+        created = None
+        try:
+            with open(source, 'rb') as src, open(destination, 'xb') as dst:
+                created = os.fstat(dst.fileno())
+                shutil.copyfileobj(src, dst)
+            shutil.copymode(source, destination)
+        except BaseException:
+            # Include buffered close errors and Ctrl-C. Only remove a file
+            # created by this copy, never another process's replacement.
+            if created is not None:
+                try:
+                    if os.path.samestat(created, os.lstat(destination)):
+                        os.unlink(destination)
+                except FileNotFoundError:
+                    pass
+            raise
 
     def _create_env(self, env_path, dburi):
         parser = RawConfigParser()

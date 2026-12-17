@@ -22,7 +22,6 @@ import base64
 import configparser
 import locale
 import os
-import pkg_resources
 import re
 import sys
 import textwrap
@@ -44,10 +43,10 @@ del Empty # shouldn't be used outside of Trac core
 
 # -- Jinja2
 
-_jinja2_ver = pkg_resources.parse_version(jinja2.__version__)
-_jinja2_exts = ['jinja2.ext.do', 'jinja2.ext.i18n']
-if _jinja2_ver < pkg_resources.parse_version('3'):
-    _jinja2_exts.append('jinja2.ext.with_')
+import jinja2.ext as _ext
+_jinja2_exts = ['jinja2.ext.%s' % name for name in ('do', 'i18n', 'with_')
+                                       if hasattr(_ext, name)]
+del _ext
 
 def jinja2env(**kwargs):
     """Creates a Jinja2 ``Environment`` configured with Trac conventions.
@@ -277,6 +276,15 @@ def unicode_urlencode(params, safe=''):
 
 
 _qs_quote_safe = ''.join(chr(c) for c in range(0x21, 0x7f))
+
+def escape_spreadsheet_cell(value):
+    """Prefix text that a spreadsheet might interpret as a formula."""
+    if isinstance(value, str) and (
+            value.startswith(('\t', '\r', '\n')) or
+            value.lstrip().startswith(tuple('=+-@＝＋－＠'))):
+        return "'" + value
+    return value
+
 
 def quote_query_string(text):
     """Quote strings for query string

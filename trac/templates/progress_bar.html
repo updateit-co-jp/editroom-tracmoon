@@ -22,6 +22,7 @@
 #   set legend = true if legend is undefined else legend
 #   set style = none if style is undefined else style
 #   set stats_href = none if stats_href is undefined else stats_href
+  <div class="progress-bar">
   <table class="progress"${{'style': style}|htmlattr}>
     <tr>
       # for interval in stats.intervals:
@@ -43,6 +44,7 @@
 
   <p class="percent">${
     '%d%%' % stats.done_percent if percent is none else percent}</p>
+  </div>
 
   #   if legend:
   <p class="legend">

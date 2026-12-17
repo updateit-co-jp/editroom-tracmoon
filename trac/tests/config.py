@@ -18,6 +18,7 @@ import copy
 import os
 import time
 import unittest
+from unittest.mock import patch
 
 from trac.admin.console import TracAdmin
 from trac.admin.test import TracAdminTestCaseBase
@@ -70,6 +71,23 @@ class UnicodeParserTestCase(unittest.TestCase):
 
     def test_sections(self):
         self.assertEqual(['ä', 'č', 'ė'], self.parser.sections())
+
+    def test_snapshot_keeps_parser_options_and_independent_proxies(self):
+        parser = UnicodeConfigParser(ignorecase_option=False,
+                                     default_section='General',
+                                     delimiters=('=',),
+                                     converters={'upper': str.upper})
+        parser.read_string('[General]\nName = base\n[a]\nx:y = value\n')
+        snapshot = copy.deepcopy(parser)
+        self.assertEqual('General', snapshot.default_section)
+        self.assertEqual({'Name': 'base'}, snapshot.defaults())
+        self.assertFalse(snapshot.has_option('a', 'name'))
+        self.assertEqual('BASE', snapshot['a'].getupper('Name'))
+        snapshot['a']['Name'] = 'other'
+        snapshot.read_string('[b]\nz:w = item\n')
+        self.assertEqual('item', snapshot.get('b', 'z:w'))
+        self.assertEqual('OTHER', snapshot['a'].getupper('Name'))
+        self.assertEqual('BASE', parser['a'].getupper('Name'))
 
     def test_add_section(self):
         self.parser.add_section('ē')
@@ -801,6 +819,67 @@ class IntegrationTestCase(BaseTestCase):
                 'file = trac-site.ini\n'
                 '\n', read_file(self.filename))
 
+    def test_mixed_case_updates_match_persisted_values(self):
+        with self.inherited_file():
+            self._write(['[a]', 'öption = parent'], site=True)
+            config = self._read()
+            config.set('a', 'keep', 'other')
+            config.set('a', 'Öption', 'old')
+            self.assertEqual('old', config.get('a', 'öption'))
+            config.set('a', 'ÖPTION', 'new')
+            config.save()
+            self.assertEqual('new', self._read().get('a', 'öption'))
+            self.assertEqual('new', config.get('a', 'öption'))
+            self.assertEqual('new', config.get('a', 'ÖPTION'))
+            config.remove('a', 'öption')
+            config.save()
+            self.assertEqual('parent', self._read().get('a', 'ÖPTION'))
+            self.assertEqual('parent', config.get('a', 'ÖPTION'))
+
+    def test_registry_default_case_is_independent_of_lookup_order(self):
+        Option('a', 'flag', 'registry')
+        config = self._read()
+        self.assertFalse(config.has_option('a', 'FLAG'))
+        self.assertEqual('cold', config.get('a', 'FLAG', 'cold'))
+        self.assertEqual('registry', config.get('a', 'flag'))
+        self.assertEqual('warm', config.get('a', 'FLAG', 'warm'))
+        config.set('a', 'Flag', '')
+        self.assertEqual('', config.get('a', 'flag', 'fallback'))
+        self.assertEqual('', config.get('a', 'FLAG', 'fallback'))
+        config.remove('a', 'FLAG')
+        self.assertEqual('registry', config.get('a', 'flag'))
+        self.assertEqual('fallback', config.get('a', 'FLAG', 'fallback'))
+
+    def test_parent_default_does_not_hide_explicit_inherited_value(self):
+        Option('a', 'flag', 'registry')
+        self._write(['[inherit]', 'file = trac-site.ini, second.ini'])
+        self._write(['[inherit]', 'file = base.ini'], site=True)
+        _write(os.path.join(self.tmpdir, 'base.ini'), ['[a]', 'other = x'])
+        _write(os.path.join(self.tmpdir, 'second.ini'), ['[a]', 'flag = y'])
+        for key in ('flag', 'FLAG'):
+            with self.subTest(key=key):
+                self.assertEqual('y', self._read().get('a', key))
+                config = self._read()
+                first = config.parents[0]
+                base = first.parents[0]
+                self.assertEqual('registry', base.get('a', 'flag'))
+                self.assertEqual('registry', first.get('a', 'flag'))
+                self.assertEqual('y', config.get('a', key))
+
+    def test_inherited_value_tracks_changes_in_owning_section(self):
+        Option('a', 'flag', 'registry')
+        with self.inherited_file():
+            self._write(['[inherit]', 'file = base.ini'], site=True)
+            _write(os.path.join(self.tmpdir, 'base.ini'), ['[a]', 'flag = x'])
+            config = self._read()
+            base = config.parents[0].parents[0]
+            self.assertEqual('x', config.get('a', 'flag'))
+            base.set('a', 'Flag', '')
+            self.assertEqual('', config.get('a', 'FLAG', 'fallback'))
+            base.remove('a', 'FLAG')
+            self.assertEqual('registry', config.get('a', 'flag'))
+            self.assertEqual('fallback', config.get('a', 'FLAG', 'fallback'))
+
     def test_simple_remove(self):
         self._write(['[a]', 'option = x'])
         config = self._read()
@@ -1055,6 +1134,98 @@ class IntegrationTestCase(BaseTestCase):
         config.set('a', 'bool-1', 'True')
         config.save()
         self.assertEqual(expected, readlines(self.filename))
+
+    def test_failed_save_discards_cached_changes(self):
+        self._write(['[a]', 'key = saved'])
+        config = self._read()
+        section = config['a']
+        section.set('key', 'staged')
+        self.assertEqual('staged', section.get('key'))
+        with patch.object(config, '_write', side_effect=OSError):
+            self.assertRaises(OSError, config.save)
+        self.assertEqual('saved', self._read().get('a', 'key'))
+        self.assertEqual('saved', config.get('a', 'key'))
+        self.assertEqual('saved', section.get('key'))
+
+    def test_failed_save_after_removing_a_section(self):
+        Option('a', 'key', 'default')
+        self._write(['[a]', 'key = saved'])
+        for key in (None, 'key'):
+            with self.subTest(key=key):
+                config = self._read()
+                section = config['a']
+                self.assertEqual('saved', section.get('key'))
+                config.remove('a', key)
+                self.assertEqual('default', section.get('key'))
+                with patch.object(config, '_write', side_effect=OSError):
+                    self.assertRaises(OSError, config.save)
+                self.assertEqual('saved', section.get('key'))
+                self.assertEqual('saved', config.get('a', 'key'))
+
+    def test_failed_save_preserves_ini_defaults_on_retry(self):
+        self._write(['[DEFAULT]', 'flag = shared', '[a]', 'key = old',
+                     '[empty]', '[override]', 'flag = explicit'])
+        original = read_file(self.filename, 'rb')
+        config = self._read()
+        section = config['a']
+        self.assertEqual('shared', section.get('flag'))
+        section.set('flag', 'staged')
+        self.assertEqual('staged', section.get('flag'))
+        with patch.object(config, '_write', side_effect=OSError):
+            self.assertRaises(OSError, config.save)
+        self.assertEqual(original, read_file(self.filename, 'rb'))
+        self.assertEqual('shared', section.get('flag'))
+        self.assertEqual('shared', config.get('a', 'flag'))
+        self.assertEqual('shared', self._read().get('a', 'flag'))
+        config.set('a', 'key', 'retried')
+        config.save()
+        reloaded = self._read()
+        self.assertEqual({'flag': 'shared'}, reloaded.parser.defaults())
+        self.assertEqual('retried', reloaded.get('a', 'key'))
+        self.assertEqual('shared', reloaded.get('empty', 'flag'))
+        self.assertEqual('explicit', reloaded.get('override', 'flag'))
+        # The default must not have been copied to each individual section.
+        reloaded.parser.defaults()['flag'] = 'changed'
+        self.assertEqual('changed', reloaded.get('a', 'flag'))
+        reloaded.set('added', 'key', 'new')
+        self.assertEqual('changed', reloaded.get('added', 'flag'))
+
+    def test_ini_default_does_not_mask_explicit_parent_value_on_save(self):
+        with self.inherited_file():
+            self._write(['[a]', 'flag = parent'], site=True)
+            self._write(['[DEFAULT]', 'flag = local', '[inherit]',
+                         'file = trac-site.ini', '[a]', 'flag = parent'])
+            config = self._read()
+            self.assertEqual('parent', config.get('a', 'flag'))
+            config.save()
+            self.assertEqual('parent', self._read().get('a', 'flag'))
+
+    def test_retained_section_after_reload_and_failed_save(self):
+        self._write(['[a]', 'key = original'])
+        config = self._read()
+        section = config['a']
+        self.assertEqual('original', section.get('key'))
+        self._write(['[a]', 'key = updated'])
+        config.parse_if_needed(force=True)
+        self.assertEqual('updated', section.get('key'))
+        config.set('a', 'key', 'staged')
+        self.assertEqual('staged', section.get('key'))
+        with patch.object(config, '_write', side_effect=OSError):
+            self.assertRaises(OSError, config.save)
+        self.assertEqual('updated', section.get('key'))
+
+    def test_failed_initial_save_allows_retry(self):
+        os.remove(self.filename)
+        config = self._read()
+        config.set('a', 'key', 'staged')
+        self.assertEqual('staged', config.get('a', 'key'))
+        with patch.object(config, '_write', side_effect=OSError):
+            self.assertRaises(OSError, config.save)
+        self.assertFalse(os.path.exists(self.filename))
+        self.assertEqual('', config.get('a', 'key'))
+        config.set('a', 'key', 'retried')
+        config.save()
+        self.assertEqual('retried', self._read().get('a', 'key'))
 
     def test_save_changes_mtime(self):
         """Test that each save operation changes the file modification time."""

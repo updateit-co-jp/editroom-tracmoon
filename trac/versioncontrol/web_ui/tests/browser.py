@@ -14,9 +14,11 @@
 import io
 import os.path
 import posixpath
+import re
 import unittest
 import zipfile
 from datetime import datetime
+from unittest.mock import patch
 
 from trac.core import Component, TracError, implements
 from trac.perm import PermissionError
@@ -127,6 +129,12 @@ class MockPropertyRenderer(Component):
 class BrowserModulePermissionsTestCase(RequestHandlerPermissionsTestCaseBase):
 
     authz_policy = """\
+[repository:allow@*/source:trunk/dir1@*]
+anonymous = !BROWSER_VIEW
+
+[repository:allow@*/source:trunk/dir2/file.txt@*]
+anonymous = !FILE_VIEW
+
 [repository:*allow*@*/source:*deny*]
 anonymous = !BROWSER_VIEW, !FILE_VIEW
 
@@ -219,6 +227,121 @@ anonymous = !BROWSER_VIEW, !FILE_VIEW
             self.fail('ResourceNotFound not raised')
         except ResourceNotFound as e:
             self.assertEqual('No node blah-blah-file', str(e))
+
+    def test_empty_repository_no_last_change_link(self):
+        repos = RepositoryManager(self.env).get_repository('')
+        root = repos.get_node('/', repos.youngest_rev)
+        root.get_entries = lambda: iter(())
+        with patch.object(repos, 'get_node', return_value=root):
+            req = MockRequest(self.env, path_info='/browser')
+            self.process_request(req)
+            self.assertTrue(any('Last Change' in str(link)
+                                for link in req.chrome['ctxtnav']))
+            with patch.object(repos, 'get_changeset',
+                              side_effect=NoSuchChangeset(root.rev)):
+                req = MockRequest(self.env, path_info='/browser')
+                template, data = self.process_request(req)
+                self.assertEqual('browser.html', template)
+                self.assertEqual([], data['dir']['entries'])
+                self.assertFalse(any('Last Change' in str(link)
+                                     for link in req.chrome['ctxtnav']))
+                self.assertTrue(any('Revision Log' in str(link)
+                                    for link in req.chrome['ctxtnav']))
+
+    def test_properties_preview_view_modes(self):
+        repos = RepositoryManager(self.env).get_repository('')
+        source = br'message=\u524d\u63d0\u003c'
+        for path, mode, expected in (
+                ('file.properties', None, source.decode('ascii')),
+                ('file.properties', 'converted', 'message=前提&lt;'),
+                ('file.txt', 'converted', source.decode('ascii'))):
+            with self.subTest(path=path, mode=mode):
+                node = repos.get_node(path, repos.youngest_rev)
+                node.get_content_length = lambda: len(source)
+                args = {'properties_unicode': mode} if mode else {}
+                req = MockRequest(self.env, path_info='/browser/' + path,
+                                  args=args)
+                with patch.object(repos, 'get_node', return_value=node), \
+                        patch.object(node, 'get_processed_content',
+                                     return_value=io.BytesIO(source)) as read:
+                    _, data = self.process_request(req)
+                read.assert_called_once_with()
+                preview = data['file']['preview']
+                self.assertIn(expected, str(preview['rendered']))
+                self.assertEqual((mode or 'original') if path.endswith(
+                    '.properties') else None, preview.get('properties_unicode'))
+
+    def test_file_revision_links_preserve_preview_options(self):
+        for path, choice, expected in (
+                ('file.txt', 'cp932', {'encoding': 'cp932'}),
+                ('file.txt', 'system', {'encoding': 'system'}),
+                ('file.txt', 'auto', {}),
+                ('file.txt', 'unsupported', {}),
+                ('empty-file.txt', 'cp932', {}),
+                ('file.properties', 'cp932',
+                 {'encoding': 'cp932', 'properties_unicode': 'converted'}),
+                ('file.properties', 'auto',
+                 {'properties_unicode': 'converted'})):
+            with self.subTest(path=path, choice=choice):
+                req = MockRequest(self.env, path_info='/browser/' + path,
+                                  args={'encoding': choice,
+                                        'properties_unicode': 'converted'})
+                result = self.process_request(req)
+                html = str(Chrome(self.env).render_fragment(req, *result))
+                for name in ('jumprev', 'diffrev'):
+                    form = html.split('id="%s"' % name, 1)[1] \
+                               .split('</form>', 1)[0]
+                    options = re.findall(
+                        r'name="(encoding|properties_unicode)" value="([^"]*)"',
+                        form)
+                    self.assertCountEqual(expected.items(), options)
+                link = req.href.changeset(1, path, **expected)
+                self.assertIn('href="%s"' % link.replace('&', '&amp;'), html)
+                # The full changeset can cover files with other encodings.
+                self.assertIn('href="%s"' % req.href.changeset(1, ''), html)
+
+    def test_preview_uses_bounded_processed_size(self):
+        class ShortReadStream(io.BytesIO):
+            def read(self, size):
+                return super().read(min(size, 4096))
+
+        limit = 8192
+        self.env.config.set('mimeviewer', 'max_preview_size', str(limit))
+        repos = RepositoryManager(self.env).get_repository('')
+        path = 'file.txt'
+        for stored_size, processed_size in ((None, 5000), (None, limit + 40),
+                                            (5000, limit + 40), (5000, limit)):
+            with self.subTest(stored=stored_size, processed=processed_size):
+                source = b'x' * (processed_size - 3) + b'end'
+                node = repos.get_node(path, repos.youngest_rev)
+                node.get_content_length = lambda: stored_size
+                req = MockRequest(self.env, path_info='/browser/' + path)
+                with patch.object(repos, 'get_node', return_value=node), \
+                        patch.object(node, 'get_processed_content',
+                                     return_value=ShortReadStream(source)):
+                    _, data = self.process_request(req)
+                self.assertEqual(stored_size, data['file']['size'])
+                preview = data['file']['preview']
+                self.assertEqual(min(processed_size, limit + 1),
+                                 preview['size'])
+                self.assertEqual(processed_size >= limit,
+                                 preview['max_file_size_reached'])
+                if processed_size < limit:
+                    self.assertIn(source.decode(), str(preview['rendered']))
+                else:
+                    self.assertIsNone(preview['rendered'])
+
+    def test_directory_xhr_only_fetches_entry_changesets(self):
+        repos = RepositoryManager(self.env).get_repository('')
+        req = MockRequest(self.env, path_info='/browser/trunk')
+        req.environ['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest'
+        with patch.object(repos, 'get_changeset',
+                          wraps=repos.get_changeset) as changeset:
+            template, data = self.process_request(req)
+        self.assertEqual('dir_entries.html', template)
+        self.assertEqual(['dir1', 'dir2'],
+                         [entry.name for entry in data['dir']['entries']])
+        changeset.assert_called_once_with(repos.youngest_rev)
 
     def test_repository_without_browser_view(self):
         req = MockRequest(self.env, authname='anonymous',
@@ -503,6 +626,31 @@ anonymous = !BROWSER_VIEW, !FILE_VIEW
         self.assertEqual(b'Contents for trunk/dir2/file.txt',
                          z.read('trunk/dir2/file.txt'))
         self.assertEqual((2017, 3, 31, 12, 34, 56), zi.date_time)
+
+    def test_zip_archive_skips_browser_metadata(self):
+        self.env.config.set('browser', 'downloadable_paths', '*')
+        repos = RepositoryManager(self.env).get_repository('')
+        req = MockRequest(self.env, path_info='/browser', args={'format': 'zip'})
+        with patch.object(repos, 'get_changeset',
+                          wraps=repos.get_changeset) as changeset, \
+                patch.object(BrowserModule, '_render_repository_index',
+                             return_value={}) as browser_index:
+            self.assertRaises(RequestDone, self.process_request, req)
+
+        with zipfile.ZipFile(req.response_sent) as archive:
+            self.assertEqual(['dir1/', 'dir1/file.txt', 'dir2/', 'dir2/file.txt'],
+                             archive.namelist())
+        changeset.assert_not_called()
+        browser_index.assert_not_called()
+
+    def test_zip_archive_respects_node_permissions(self):
+        self.env.config.set('browser', 'downloadable_paths', '/allow/trunk')
+        req = MockRequest(self.env, path_info='/browser/allow/trunk',
+                          authname='anonymous', args={'format': 'zip'})
+        self.assertRaises(RequestDone, self.process_request, req)
+
+        with zipfile.ZipFile(req.response_sent) as archive:
+            self.assertEqual(['trunk/dir2/'], archive.namelist())
 
     def test_properties_with_property_renderer(self):
         req = MockRequest(self.env, path_info='/browser/properties/file.txt')

@@ -13,11 +13,14 @@
 
 import re
 import unittest
+from unittest.mock import patch
 
-from trac.perm import DefaultPermissionStore, PermissionCache
+from trac.core import Component, implements
+from trac.perm import DefaultPermissionStore, IPermissionPolicy, PermissionCache
 from trac.test import EnvironmentStub, MockRequest, makeSuite
 from trac.web.api import HTTPBadRequest, RequestDone
 from trac.web.chrome import Chrome
+from trac.wiki.api import WikiSystem
 from trac.wiki.model import WikiPage
 from trac.wiki.web_ui import DefaultWikiPolicy, WikiModule
 
@@ -63,6 +66,16 @@ class DefaultWikiPolicyTestCase(unittest.TestCase):
                                              self.page.resource, perm_cache))
 
 
+class WikiHistoryPermissionPolicy(Component):
+
+    implements(IPermissionPolicy)
+
+    def check_permission(self, action, username, resource, perm):
+        if action == 'WIKI_VIEW' and resource and resource.realm == 'wiki' \
+                and resource.id == 'HistoryPage' and resource.version == 2:
+            return False
+
+
 class WikiModuleTestCase(unittest.TestCase):
 
     def setUp(self):
@@ -80,6 +93,123 @@ class WikiModuleTestCase(unittest.TestCase):
 
     def tearDown(self):
         self.env.reset_db()
+
+    def test_history_fetches_only_through_next_visible_row(self):
+        page = WikiPage(self.env, 'LongHistory')
+        for number in range(1, 9):
+            page.text = 'Contents %d' % number
+            page.save('author', 'comment')
+        page.delete(6)
+        get_history = WikiPage.get_history
+
+        def count_rows(page, *args, **kwargs):
+            rows = list(get_history(page, *args, **kwargs))
+            fetched.append(len(rows))
+            return iter(rows)
+
+        for number, expected, count in ((1, [8, 7], 3), (2, [5, 4], 5)):
+            with self.subTest(number=number):
+                fetched = []
+                req = MockRequest(self.env, path_info='/wiki/LongHistory',
+                                  args={'action': 'history', 'max': 2,
+                                        'page': number})
+                module = WikiModule(self.env)
+                self.assertTrue(module.match_request(req))
+                with patch.object(WikiPage, 'get_history', count_rows):
+                    _, data = module.process_request(req)
+                self.assertEqual(expected, [row['version']
+                                            for row in data['history']])
+                self.assertEqual([count], fetched)
+                self.assertIn('next', req.chrome['links'])
+
+    def test_history_paginates_only_visible_versions(self):
+        self.env.enable_component(WikiHistoryPermissionPolicy)
+        self.env.config.set('trac', 'permission_policies',
+                            'WikiHistoryPermissionPolicy, '
+                            'DefaultPermissionPolicy')
+        DefaultPermissionStore(self.env).grant_permission('anonymous',
+                                                          'WIKI_VIEW')
+        page = WikiPage(self.env, 'HistoryPage')
+        for version in range(1, 4):
+            page.text = 'Contents %d' % version
+            page.save('author-%d' % version, 'comment-%d' % version)
+
+        for params, expected, has_prev, has_next in (
+                ({'max': 1}, [3], False, True),
+                ({'max': 1, 'page': 2}, [1], True, False),
+                ({'max': 1, 'page': 3}, [3], False, True),
+                ({'max': 0}, [3, 1], False, False)):
+            with self.subTest(params=params):
+                req = MockRequest(self.env, authname='anonymous',
+                                  path_info='/wiki/HistoryPage',
+                                  args=dict(params, action='history'))
+                module = WikiModule(self.env)
+                self.assertTrue(module.match_request(req))
+                template, data = module.process_request(req)
+                self.assertEqual('history_view.html', template)
+                self.assertEqual(expected, [row['version']
+                                            for row in data['history']])
+                self.assertEqual(has_prev, 'prev' in req.chrome['links'])
+                self.assertEqual(has_next, 'next' in req.chrome['links'])
+
+    def test_view_links_to_adjacent_visible_versions(self):
+        self.env.enable_component(WikiHistoryPermissionPolicy)
+        self.env.config.set('trac', 'permission_policies',
+                            'WikiHistoryPermissionPolicy, '
+                            'DefaultPermissionPolicy')
+        DefaultPermissionStore(self.env).grant_permission('anonymous',
+                                                          'WIKI_VIEW')
+        page = WikiPage(self.env, 'HistoryPage')
+        for version in range(1, 6):
+            page.text = 'Contents %d' % version
+            page.save('author', 'change')
+        page.delete(4)
+
+        module = WikiModule(self.env)
+        for version, previous, following in ((1, None, 3), (3, 1, 5),
+                                             (5, 3, None)):
+            with self.subTest(version=version):
+                req = MockRequest(self.env, authname='anonymous',
+                                  path_info='/wiki/HistoryPage',
+                                  args={'version': version})
+                self.assertTrue(module.match_request(req))
+                template, data = module.process_request(req)
+                self.assertEqual('wiki_view.html', template)
+                self.assertEqual(version, data['version'])
+                links = req.chrome['links']
+                for relation, adjacent in (('prev', previous),
+                                           ('next', following)):
+                    if adjacent is None:
+                        self.assertNotIn(relation, links)
+                    else:
+                        self.assertEqual(
+                            req.href.wiki('HistoryPage', version=adjacent),
+                            links[relation][0]['href'])
+
+    def test_failed_save_keeps_readonly_choice_without_saving_it(self):
+        self.env.config.set('wiki', 'max_size', '5')
+        module = WikiModule(self.env)
+        for name, initial, selected in (('NewPage', None, True),
+                                       ('Enable', 0, True),
+                                       ('Disable', 1, False)):
+            with self.subTest(page=name):
+                page = WikiPage(self.env, name)
+                if initial is not None:
+                    page.text = 'Old'
+                    page.readonly = initial
+                    page.save('admin', 'Original')
+                args = {'action': 'edit', 'page': name, 'save': 'Save',
+                        'version': page.version, 'text': 'Too long'}
+                if selected:
+                    args['readonly'] = 'on'
+                req = MockRequest(self.env, method='POST', args=args)
+                template, data = module.process_request(req)
+                self.assertEqual('wiki_edit.html', template)
+                self.assertEqual(selected, data['page'].readonly)
+                self.assertEqual(args['text'], data['page'].text)
+                saved = WikiPage(self.env, name)
+                self.assertEqual(page.version, saved.version)
+                self.assertEqual(page.readonly, saved.readonly)
 
     def test_invalid_post_request_raises_exception(self):
         req = MockRequest(self.env, method='POST', action=None)
@@ -103,6 +233,22 @@ class WikiModuleTestCase(unittest.TestCase):
             WikiModule(self.env).process_request(req)
         self.assertEqual("400 Bad Request (Invalid value for request argument "
                          "<em>old_version</em>.)", str(cm.exception))
+
+    def test_templates_are_listed_only_when_a_page_can_be_created(self):
+        self._insert_templates()
+        module = WikiModule(self.env)
+        wiki = WikiSystem(self.env)
+        with patch.object(wiki, 'get_pages', wraps=wiki.get_pages) as get_pages:
+            req = MockRequest(self.env, args={'page': 'TheTemplate'})
+            template, _ = module.process_request(req)
+            self.assertEqual('wiki_view.html', template)
+            get_pages.assert_not_called()
+
+            req = MockRequest(self.env, args={'page': 'MissingPage'})
+            template, data = module.process_request(req)
+            self.assertEqual('wiki_view.html', template)
+            self.assertEqual(['TheTemplate'], data['templates'])
+            get_pages.assert_called_once_with('PageTemplates/')
 
     def test_wiki_template_relative_path(self):
         self._insert_templates()
@@ -195,6 +341,25 @@ class WikiModuleTestCase(unittest.TestCase):
         self.assertIn('The page SandBox has been deleted.',
                       req.chrome.get('notices'))
         self.assertEqual(False, WikiPage(self.env, 'SandBox').exists)
+
+    def test_delete_page_version_range_with_gap(self):
+        page = WikiPage(self.env, 'SandBox')
+        for version in range(1, 7):
+            page.text = 'Contents for version %d' % version
+            page.save('trac', 'edit page')
+        page.delete(3)
+
+        mod = WikiModule(self.env)
+        req = MockRequest(self.env, path_info='/wiki/SandBox', method='POST',
+                          args={'action': 'delete', 'old_version': '1',
+                                'version': '5'})
+        self.assertTrue(mod.match_request(req))
+        with patch.object(WikiPage, 'delete', autospec=True,
+                          side_effect=WikiPage.delete) as delete:
+            self.assertRaises(RequestDone, mod.process_request, req)
+        self.assertEqual([2, 4, 5],
+                         [call.args[1] for call in delete.call_args_list])
+        self.assertEqual([6, 1], [entry[0] for entry in page.get_history()])
 
     def _render_template(self, req, template, data):
         content = Chrome(self.env).render_template(req, template, data,

@@ -29,49 +29,56 @@
     });
   };
 
-  /** Enable columns of a table to be hidden by clicking on the column header.
-   *
-   * +------------------+------+---- ... ---+---------------------+
-   * |column_headers[0] | ...  |            | column_headers[k-1] | <- c_h_row
-   * +==================+======+==== ... ===+=====================+
-   * | row_headers[0]   | row_headers[1]    | row_headers[1*k-1]  | <- rows[0]
-   * | row_headers[k]   | row_headers[k+1]  | row_headers[2*k-1]  | <- rows[1]
-   * ...
-   */
+  // Keep the column headings and line links, but let keyboard users
+  // skip the links by hiding their column from the preview header.
   $.fn.enableCollapsibleColumns = function(recovery_area) {
-    // column headers
-    var c_h_row = $('thead tr', this);
-    var column_headers = $('th', c_h_row).not(recovery_area);
-    var k = column_headers.length;
-    // row headers
-    var tbody = $('tbody', this);
-    var row_headers = $('th', tbody);
-    var n = row_headers.length / k;
+    const areas = $(recovery_area);
+    this.find("thead th").not(areas).each(function() {
+      const header = this;
+      const table = header.closest("table");
+      const area = areas.length === 1 ? areas[0] :
+        areas.filter((_, cell) => cell.closest("table") === table)[0];
+      if (!area || header.querySelector("button, a"))
+        return;
 
-    // add a 'hide' callback to each column header
-    column_headers.each(function(j) {
-        function hide() {
-          // remove and save column j
-          var th = $(this);
-          th.css('display', 'none');
-          for ( var i = 0; i < n; i++ )
-            row_headers.eq(i*k+j).css('display', 'none');
-          // create a recovery button and its "show" callback
-          recovery_area.prepend($("<span></span>").addClass("recover")
-            .text(_("Show %(title)s", {title: th.text()}))
-            .click(function() {
-              $(this).remove();
-              th.show();
-              for (var i = 0; i < n; i++)
-                row_headers.eq(i*k+j).css('display', 'table-cell');
-            })
-          );
+      const label = header.textContent;
+      const hide = document.createElement("button");
+      hide.type = "button";
+      hide.className = "trac-code-column";
+      hide.setAttribute("aria-label", _("Hide %(title)s", {title: label}));
+      hide.append(...header.childNodes);
+      header.append(hide);
+      header.title = _("%(title)s (click to hide column)",
+                       {title: header.title || label});
+
+      const restore = document.createElement("button");
+      restore.type = "button";
+      restore.className = "trac-code-column recover";
+      restore.textContent = _("Show %(title)s", {title: label});
+
+      function setHidden(hidden) {
+        const transfer = document.activeElement === (hidden ? hide : restore);
+        header.hidden = hidden;
+        // An unavailable annotator can leave a td in place of a th.
+        const index = header.cellIndex;
+        for (const body of table.tBodies) {
+          for (const row of body.rows) {
+            const cell = row.cells[index];
+            if (cell)
+              cell.hidden = hidden;
+          }
         }
-        $(this).click(hide)
-          .css('cursor', 'pointer')
-          .attr('title', _("%(title)s (click to hide column)",
-                           {title: $(this).attr('title')}));
-      });
-  }
+        if (hidden)
+          area.prepend(restore);
+        else
+          restore.remove();
+        if (transfer)
+          (hidden ? restore : hide).focus();
+      }
+
+      header.addEventListener("click", () => setHidden(true));
+      restore.addEventListener("click", () => setHidden(false));
+    });
+  };
 
 })(jQuery);

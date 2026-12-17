@@ -1,0 +1,16 @@
+/* Dark color scheme for roadmap.css. */
+table.progress {
+ border-color: var(--tm-border-strong);
+ box-shadow: .3em .3em .4em var(--tm-shadow);
+}
+table.progress td { background: var(--tm-surface-alt) }
+table.progress td.new { background: #8a7530 }
+table.progress td.closed { background: #2f8a55 }
+.roadmap .milestones > .milestone:hover { background: rgba(255, 255, 255, .04) }
+.roadmap .milestones > .milestone > .date, .roadmap-no-tickets,
+.milestone .info .date { color: var(--tm-fg-muted) }
+.roadmap-progress .legend, .roadmap-progress .legend a { color: var(--tm-fg-muted) }
+.trac-progress .progress-bar .percent {
+ color: var(--tm-fg);
+ text-shadow: 0 0 3px rgba(0, 0, 0, .8), 0 0 3px rgba(0, 0, 0, .8);
+}

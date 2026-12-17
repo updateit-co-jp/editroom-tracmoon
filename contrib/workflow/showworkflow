@@ -13,24 +13,42 @@
 # individuals. For the exact contribution history, see the revision
 # history and logs, available at https://trac.edgewall.org/.
 
-basedir=`dirname $0`
-options=""
-while [ $# -gt 1 ]; do
-    options="$options $1"
+basedir=$(dirname -- "$0")
+options=()
+while [ "$#" -gt 1 ]; do
+    if [ "$1" = -- ]; then
+        shift
+        break
+    fi
+    # A positional argument ends option parsing, just as in getopt.
+    [[ "$1" == -* && "$1" != - ]] || break
+    options+=("$1")
     shift
 done
-config="$1"
-if [ ! -e "$config" ]; then
-    echo "Syntax error: requires a .ini file to work with." >&2
+config=${1-}
+if [[ $# -ne 1 || "$config" != *.ini || ! -f "$config" ]]; then
+    echo "Syntax error: exactly one .ini file is required." >&2
     exit 1
 fi
 
-dot=`echo "$config" | sed 's/\.ini$/.dot/g'`
-ps=`echo "$config" | sed 's/\.ini$/.ps/g'`
-pdf=`echo "$config" | sed 's/\.ini$/.pdf/g'`
-png=`echo "$config" | sed 's/\.ini$/.png/g'`
+# The remaining tools may treat a bare "-name.dot" as an option.
+if [[ "$config" == -* ]]; then
+    config=./$config
+fi
+stem=${config%.ini}
+dot=$stem.dot
+ps=$stem.ps
+pdf=$stem.pdf
+png=$stem.png
 
-$basedir/workflow_parser.py $options "$config" "$dot"
+for output in "$dot" "$ps" "$pdf" "$png"; do
+    if [[ "$output" -ef "$config" ]]; then
+        echo "Output must not overwrite the input configuration." >&2
+        exit 1
+    fi
+done
+
+"$basedir/workflow_parser.py" "${options[@]}" -- "$config" "$dot"
 if [ $? -ne 0 ]; then
     echo "Failed to parse \"$config\", exiting." >&2
     exit 1
@@ -39,7 +57,7 @@ fi
 cat "$dot"
 if [ "$OSTYPE" = cygwin ]; then
     dot -T png -o "$png" "$dot"
-    cmd /c start $png
+    cmd /c start "" "$png"
 else
     dot -T ps -o "$ps" "$dot"
     dot -T pdf -o "$pdf" "$dot"

@@ -22,6 +22,41 @@ except ImportError:
 from trac.tests.functional import FunctionalTestCaseSetup, tc
 
 
+class TestPreviewLineNumbers(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Hide and restore line links without tabbing through the file."""
+        from selenium.webdriver.common.action_chains import ActionChains
+        from selenium.webdriver.common.keys import Keys
+
+        page = self._tester.create_wiki_page()
+        filename = self._tester.attach_file_to_wiki(
+            page, data='alpha\nbeta\ngamma\n', filename='sample.txt')
+        tc.go('%s/attachment/wiki/%s/%s' %
+              (self._tester.url, page, filename))
+        driver = tc.driver
+        preview = driver.find_element('css selector', '#preview table.code')
+        line = preview.find_element('css selector', '#L1 a')
+        driver.execute_script('arguments[0].focus()', line)
+        ActionChains(driver).key_down(Keys.SHIFT).send_keys(Keys.TAB) \
+            .key_up(Keys.SHIFT).perform()
+        hide = driver.switch_to.active_element
+        self.assertEqual('button', hide.tag_name)
+        self.assertIn('Line', hide.accessible_name)
+        hide.send_keys(Keys.ENTER)
+        self.assertFalse(line.is_displayed())
+        restore = driver.switch_to.active_element
+        self.assertEqual('button', restore.tag_name)
+        self.assertIn('Line', restore.accessible_name)
+        self.assertEqual(['alpha', 'beta', 'gamma'], [
+            cell.text for cell in preview.find_elements('css selector',
+                                                       'tbody td')])
+        restore.send_keys(Keys.SPACE)
+        self.assertEqual(hide, driver.switch_to.active_element)
+        self.assertTrue(line.is_displayed())
+        hide.send_keys(Keys.TAB)
+        self.assertEqual(line, driver.switch_to.active_element)
+
+
 class TestSyntaxHighlightingPreferences(FunctionalTestCaseSetup):
     def runTest(self):
         """Set preferences for syntax highlighting."""
@@ -37,6 +72,7 @@ def functionalSuite(suite=None):
     if not suite:
         import trac.tests.functional
         suite = trac.tests.functional.functionalSuite()
+    suite.addTest(TestPreviewLineNumbers())
     if have_pygments:
         suite.addTest(TestSyntaxHighlightingPreferences())
     return suite

@@ -123,17 +123,26 @@ class BatchModifyModule(Component):
     def _get_action_controls(self, req, ticket_data):
         tickets = [Ticket(self.env, t['id']) for t in ticket_data]
         action_weights = {}
-        action_tickets = {}
-        for t in tickets:
-            for ctrl in TicketSystem(self.env).action_controllers:
-                for weight, action in ctrl.get_ticket_actions(req, t) or []:
+        action_examples = {}
+        action_controllers = {}
+        controllers = TicketSystem(self.env).action_controllers
+        for ticket in tickets:
+            for controller in controllers:
+                seen = set()
+                actions = controller.get_ticket_actions(req, ticket) or []
+                for weight, action in actions:
                     if action in action_weights:
                         action_weights[action] = max(action_weights[action],
                                                      weight)
-                        action_tickets[action].append(t)
                     else:
                         action_weights[action] = weight
-                        action_tickets[action] = [t]
+                        action_examples[action] = ticket
+                        action_controllers[action] = []
+                    # Widgets have always been rendered for the first ticket
+                    # that offers this action, in controller order.
+                    if action_examples[action] is ticket and action not in seen:
+                        action_controllers[action].append(controller)
+                        seen.add(action)
 
         sorted_actions = [a for a, w
                             in sorted(iter(action_weights.items()),
@@ -145,9 +154,8 @@ class BatchModifyModule(Component):
             first_label = None
             hints = []
             widgets = []
-            ticket = action_tickets[action][0]
-            for controller in self._get_action_controllers(req, ticket,
-                                                           action):
+            ticket = action_examples[action]
+            for controller in action_controllers[action]:
                 label, widget, hint = controller.render_ticket_action_control(
                     req, ticket, action)
                 if not first_label:
@@ -206,21 +214,25 @@ class BatchModifyModule(Component):
                                               message=message))
                     else:
                         add_warning(req, message)
-            tickets.append(t)
+            tickets.append((id_, t))
 
         if not valid:
             return
 
         when = datetime_now(utc)
+        changed_tickets = []
         with self.env.db_transaction:
-            for t in tickets:
-                t.save_changes(req.authname, comment, when=when)
+            for id_, t in tickets:
+                if t.save_changes(req.authname, comment, when=when):
+                    changed_tickets.append(id_)
                 for ctlr in self._get_action_controllers(req, t, action):
                     ctlr.apply_action_side_effects(req, t, action)
 
-        event = BatchTicketChangeEvent(selected_tickets, when,
-                                       req.authname, comment, new_values,
-                                       action)
+        if not changed_tickets:
+            return
+
+        event = BatchTicketChangeEvent(changed_tickets, when, req.authname,
+                                       comment, new_values, action)
         try:
             NotificationSystem(self.env).notify(event)
         except Exception as e:

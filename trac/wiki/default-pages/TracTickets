@@ -8,6 +8,34 @@ As with the TracWiki, this subsystem has been designed to make user contribution
 [=#edit-permissions]
 The default installation doesn't permit to non-authenticated users ("anonymous" users) to change anything, even to comment on an issue, for obvious spam prevention reasons. Check the local contributing policy, or contact your local Trac administrator.
 
+== Dropping files into the editor
+
+If you can attach files, drop them onto the comment editor of an existing
+ticket to upload and insert them in the comment at the caret. Files dropped
+elsewhere on the ticket page are attached without changing the comment.
+
+For still JPEG and PNG images dropped directly into a comment, supported
+browsers try to fit the uploaded copy within 1920 pixels on its longest
+side, preserving the aspect ratio without enlarging smaller images.
+To keep the original resolution when the file fits the attachment limit,
+drop it outside the comment editor and insert it from the attachment menu.
+
+For a new ticket, drop files onto its description. The pending files stay in
+the current browser tab during preview and are uploaded only when you create
+the ticket. Trac adds their references to the end of the description. Remove
+any unwanted pending files before creating the ticket.
+
+Common raster image types such as PNG, JPEG, GIF and WebP are shown as images.
+Other files, including SVG, are inserted as attachment links.
+
+When an attachment exceeds the size limit, supported browsers try to make
+a smaller copy of a still JPEG or PNG before uploading it. The browser
+first tries to keep the dimensions, then reduces them if needed. The copy
+keeps the filename and format but may lose metadata or image detail. Your
+original file is unchanged. Animated or unsupported files are not converted.
+If the file is still too large, choose a smaller file. The server always
+enforces its attachment limit.
+
 == Ticket Fields
 
 A ticket contains the following information:
@@ -46,6 +74,10 @@ All edits (field changes, new comments, comment edits) update the "last changed"
  - See TracNotification for how to configure email notifications on ticket changes.
 
  - See TracWorkflow for information about the state transitions (ticket lifecycle), and customization of the workflow.
+
+== Writing in Markdown #markdown
+
+Use the //Trac Wiki// or //Markdown// button above the description or comment editor. Trac saves both formats as Trac Wiki text. See [wiki:MarkdownFormatting Markdown formatting for tickets] ([wiki:MarkdownFormatting/ja 日本語]) for examples and the limits of conversion.
 
 == Hiding Fields
 

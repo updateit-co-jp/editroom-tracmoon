@@ -49,11 +49,28 @@ table.code thead th {
 table.code thead th.content {
  text-align: left;
 }
-table.code thead th.content span.recover {
+table.code thead .trac-code-column {
+ background: transparent;
+ border: 0;
+ color: #555;
+ cursor: pointer;
+ font: inherit;
+ min-height: 24px;
+ padding: 0;
+ width: 100%;
+}
+table.code thead .trac-code-column:hover {
+ text-decoration: underline;
+}
+table.code thead .trac-code-column:focus-visible {
+ outline: 2px solid currentColor;
+ outline-offset: -2px;
+}
+table.code thead th.content .recover {
  background: #f7f7f7;
  border-left: 1px solid;
  border-right: 1px solid;
- cursor: pointer;
+ width: auto;
  margin: 0 1em 0 0;
  padding: 0 .5em;
 }
@@ -77,7 +94,7 @@ table.code tbody tr:hover td {
  background: #eed;
 }
 table.code td {
- font-family: 'Open Sans Mono',Consolas,'Lucida Console',monospace; /* code_monospace */
+ font-family: var(--trac-font-mono); /* code_monospace */
  overflow: hidden;
  padding: 1px 2px;
  vertical-align: top;
@@ -94,5 +111,5 @@ table.code tr.hilite td {
 
 /* Default XXX is that used anywhere? */
 .code-block span {
- font-family: 'Open Sans Mono',Consolas,'Lucida Console',monospace; /* code_monospace */
+ font-family: var(--trac-font-mono); /* code_monospace */
 }

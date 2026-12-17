@@ -206,6 +206,27 @@ class DiffTestCase(unittest.TestCase):
         diff_lines = list(diff.unified_diff(['a'], ['b']))
         self.assertEqual(['@@ -1,1 +1,1 @@', '-a', '+b'], diff_lines)
 
+    def test_unified_diff_skips_no_changes_in_full_context(self):
+        for lines in ([], ['unchanged', '日本語']):
+            with self.subTest(lines=lines):
+                self.assertEqual([], list(diff.unified_diff(lines, lines)))
+
+    def test_unified_diff_zero_length_ranges(self):
+        cases = [
+            ([], ['new'], ['@@ -0,0 +1,1 @@', '+new']),
+            (['old'], [], ['@@ -1,1 +0,0 @@', '-old']),
+            (['first', 'last'], ['first', 'new', 'last'],
+             ['@@ -1,0 +2,1 @@', '+new']),
+            (['first', 'old', 'last'], ['first', 'last'],
+             ['@@ -2,1 +1,0 @@', '-old']),
+            (['first', 'last'], ['first', 'last', 'new'],
+             ['@@ -2,0 +3,1 @@', '+new']),
+        ]
+        for old, new, expected in cases:
+            with self.subTest(old=old, new=new):
+                self.assertEqual(expected,
+                                 list(diff.unified_diff(old, new, context=0)))
+
     def test_quotes_not_marked_up(self):
         """Make sure that the escape calls leave quotes along, we don't need
         to escape them."""

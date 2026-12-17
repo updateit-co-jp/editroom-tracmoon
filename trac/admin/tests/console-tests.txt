@@ -63,6 +63,8 @@ severity change        Change a severity value
 severity list          Show possible ticket severities
 severity order         Move a severity value up or down in the list
 severity remove        Remove a severity value
+sqlite stats           Show SQLite page and file usage
+sqlite vacuum          Rebuild the SQLite database to reclaim free space
 ticket remove          Remove ticket
 ticket remove_comment  Remove ticket comment
 ticket_type add        Add a ticket type

@@ -35,6 +35,19 @@ h1.repoindex { margin-top: 1em; }
 /* Browser file annotations */
 table.code th.blame { width: 5em; }
 table.code th.blame a { color: #ddd; }
+table.code tbody th.blame button {
+ background: transparent;
+ border: none;
+ color: #171e37;
+ cursor: pointer;
+ font: inherit;
+ padding: 0;
+}
+table.code tbody th.blame button:hover { text-decoration: underline; }
+table.code tbody th.blame button:focus-visible {
+ outline: 2px solid currentColor;
+ outline-offset: 0;
+}
 
 div.message {
   background: #ececec;
@@ -52,13 +65,17 @@ div.message div.embedded { clear: right; }
 /* Styles for the directory entries table
    (extends the styles for "table.listing") */
 table.dirlist { margin-top: 0 }
+table.dirlist tbody td, table.chglist tbody td {
+ padding-top: .1em;
+ padding-bottom: .1em;
+}
 table.dirlist td.rev, table.dirlist td.age, table.dirlist td.author, table.dirlist td.change {
  color: #888;
  white-space: nowrap;
  vertical-align: middle;
 }
 table.dirlist td.rev {
- font-family: monospace;
+ font-family: var(--trac-font-mono-configured, monospace);
  letter-spacing: -0.01em;
  text-align: right;
 }
@@ -120,7 +137,7 @@ table.dirlist td span.loading {
 
 /* Log */
 tr.diff input { padding: 0 1em; margin: 0 }
-table.trac-graph tbody tr { height: 2em; }
+table.trac-graph tbody tr { height: 1.6em; }
 table.trac-graph tbody tr td.trac-graph { padding: 0; background-color: #fcfcfc; }
 table.trac-graph th.trac-graph, table.trac-graph td.trac-graph { display: none; }
 table.trac-graph td.summary { white-space: nowrap; }
@@ -148,7 +165,7 @@ table.chglist { margin-top: 0 }
 .chglist td.age { font-size: 85% }
 .chglist td.author { font-size: 85% }
 .chglist td.rev {
- font-family: monospace;
+ font-family: var(--trac-font-mono-configured, monospace);
  letter-spacing: -0.01em;
  text-align: right;
 }

@@ -14,8 +14,10 @@
 #
 # Author: Christopher Lenz <cmlenz@gmx.de>
 
-from datetime import datetime
+from datetime import datetime, timedelta
+from unittest.mock import patch
 
+from trac.db.util import IterableCursor
 from trac.test import EnvironmentStub, Mock, makeSuite
 from trac.util.datefmt import to_utimestamp, utc
 from trac.versioncontrol import Repository, Changeset, Node, NoSuchChangeset
@@ -116,6 +118,56 @@ class CacheTestCase(unittest.TestCase):
             self.assertEqual(('1', 'trunk', 'D', 'A', None, None), rows[0])
             self.assertEqual(('1', 'trunk/README', 'F', 'A', None, None),
                              rows[1])
+
+    def test_insert_many_node_changes(self):
+        when = datetime(2025, 2, 3, tzinfo=utc)
+        repos = self.get_repos()
+        cache = CachedRepository(self.env, repos, self.log)
+        for rev, count in enumerate((0, 1, 127, 128, 129, 256, 257)):
+            changes = [('src/文書%03d.txt' % i, Node.FILE, Changeset.COPY,
+                        'old/%d.txt' % i, 0) for i in range(count)]
+            cset = Mock(Changeset, repos, rev, 'many', 'joe', when,
+                        get_changes=lambda: iter(changes))
+            cache.insert_changeset(rev, cset)
+            rows = self.env.db_query("""
+                SELECT path,node_type,change_type,base_path,base_rev
+                FROM node_change WHERE repos=1 AND rev=%s ORDER BY path
+                """, (str(rev),))
+            self.assertEqual([(path, 'F', 'C', base, '0')
+                              for path, _, _, base, _ in changes], rows)
+
+    def test_failed_node_iterator_rolls_back_all_batches(self):
+        def changes():
+            for i in range(300):
+                yield 'src/file%d' % i, Node.FILE, Changeset.ADD, None, None
+            raise RuntimeError('repository read failed')
+
+        repos = self.get_repos()
+        cset = Mock(Changeset, repos, 1, 'many', 'joe',
+                    datetime(2025, 2, 3, tzinfo=utc), get_changes=changes)
+        cache = CachedRepository(self.env, repos, self.log)
+        with self.assertRaises(RuntimeError):
+            cache.insert_changeset(1, cset)
+        for table in ('revision', 'node_change'):
+            self.assertEqual([], self.env.db_query(
+                "SELECT rev FROM %s WHERE repos=1" % table))
+
+    def test_duplicate_revision_preserves_existing_changes(self):
+        repos = self.get_repos()
+        cache = CachedRepository(self.env, repos, self.log)
+        when = datetime(2025, 2, 3, tzinfo=utc)
+        initial = [('src/original', Node.FILE, Changeset.ADD, None, None)]
+        first = Mock(Changeset, repos, 1, 'original', 'joe', when,
+                     get_changes=lambda: iter(initial))
+        second = Mock(Changeset, repos, 1, 'duplicate', 'amy', when,
+                      get_changes=lambda: self.fail('read duplicate changes'))
+        cache.insert_changeset(1, first)
+        with self.assertRaises(self.env.db_exc.IntegrityError):
+            cache.insert_changeset(1, second)
+        self.assertEqual([('original', 'joe')], self.env.db_query(
+            "SELECT message,author FROM revision WHERE repos=1"))
+        self.assertEqual([('src/original',)], self.env.db_query(
+            "SELECT path FROM node_change WHERE repos=1"))
 
     def test_update_sync(self):
         t1 = datetime(2001, 1, 1, 1, 1, 1, 0, utc)
@@ -319,6 +371,129 @@ class CacheTestCase(unittest.TestCase):
         self.assertEqual(2, len(rows))
         self.assertEqual(('0000000000', 'joe'), rows[0])
         self.assertEqual(('0000000001', 'joe'), rows[1])
+
+    def test_prefetch_timeline_revisions(self):
+        from tracopt.versioncontrol.svn.svn_fs import SvnCachedRepository
+
+        start = datetime(2025, 1, 1, tzinfo=utc)
+        stop = start + timedelta(days=1)
+        repos = self.get_repos()
+        repos.normalize_rev = int
+        cache = SvnCachedRepository(self.env, repos, self.log)
+        self.env.db_transaction.executemany("""
+            INSERT INTO revision (repos,rev,time,author,message)
+            VALUES (%s,%s,%s,%s,%s)
+            """, [(repo, cache.db_rev(i),
+                   to_utimestamp(start if i < 258 else stop),
+                   'author%d' % i, 'message%d-%d' % (repo, i))
+                  for repo in (1, 2) for i in range(1, 259)])
+        queries = []
+        execute = IterableCursor.execute
+
+        def count(cursor, sql, args=None):
+            if 'FROM revision' in sql:
+                queries.append(sql)
+            return execute(cursor, sql, args)
+
+        with patch.object(IterableCursor, 'execute', count):
+            changesets = list(cache.get_changesets(start, stop))
+        self.assertEqual(4, len(queries))
+        self.assertEqual([(i, start, 'author%d' % i, 'message1-%d' % i)
+                          for i in range(257, 0, -1)],
+                         [(c.rev, c.date, c.author, c.message)
+                          for c in changesets])
+        self.assertEqual(cache.get_changeset(257).resource,
+                         changesets[0].resource)
+
+    def test_prefetch_browser_and_log_revisions(self):
+        from trac.versioncontrol.api import EmptyChangeset
+        from trac.versioncontrol.web_ui.util import get_changes
+        from tracopt.versioncontrol.svn.svn_fs import SvnCachedRepository
+
+        def normalize(rev):
+            if rev == 'invalid':
+                raise NoSuchChangeset(rev)
+            return 257 if rev == 'head' else int(rev)
+
+        repos = self.get_repos()
+        repos.normalize_rev = normalize
+        cache = SvnCachedRepository(self.env, repos, self.log)
+        start = datetime(2025, 1, 1, tzinfo=utc)
+        self.env.db_transaction.executemany("""
+            INSERT INTO revision (repos,rev,time,author,message)
+            VALUES (%s,%s,%s,%s,%s)
+            """, [(repo, cache.db_rev(i), to_utimestamp(start),
+                   'author%d' % i, 'message%d-%d' % (repo, i))
+                  for repo in (1, 2) for i in range(258)])
+        queries = []
+        execute = IterableCursor.execute
+
+        def count(cursor, sql, args=None):
+            if 'FROM revision' in sql:
+                queries.append(sql)
+            return execute(cursor, sql, args)
+
+        # Retain the original keys for aliases, collapse exact duplicates
+        # and keep empty entries for missing or invalid revisions.
+        revs = [257, 'head', '001', 'invalid', 258] + list(range(258))
+        with patch.object(IterableCursor, 'execute', count), \
+                patch.object(self.log, 'warning') as warning:
+            changes = get_changes(cache, iter(revs + revs), self.log)
+        self.assertEqual(3, len(queries))
+        self.assertEqual(list(dict.fromkeys(revs)), list(changes))
+        self.assertEqual(2, warning.call_count)
+        for rev in ('invalid', 258):
+            self.assertIsInstance(changes[rev], EmptyChangeset)
+            self.assertEqual(rev, changes[rev].rev)
+        for rev in ['head', '001'] + list(range(258)):
+            change = changes[rev]
+            n = normalize(rev)
+            self.assertEqual((n, start, 'author%d' % n, 'message1-%d' % n),
+                             (change.rev, change.date, change.author,
+                              change.message))
+        self.assertEqual(cache.get_changeset(1).resource,
+                         changes['001'].resource)
+
+    def test_prefetch_skips_revisions_removed_during_resync(self):
+        from tracopt.versioncontrol.svn.svn_fs import SvnCachedRepository
+
+        def normalize(rev):
+            if int(rev) == 4:
+                raise NoSuchChangeset(rev)
+            return int(rev)
+
+        start = datetime(2025, 1, 1, tzinfo=utc)
+        repos = self.get_repos()
+        repos.normalize_rev = normalize
+        cache = SvnCachedRepository(self.env, repos, self.log)
+        self.env.db_transaction.executemany("""
+            INSERT INTO revision (repos,rev,time,author,message)
+            VALUES (1,%s,%s,'joe','message')
+            """, [(cache.db_rev(i), to_utimestamp(start))
+                  for i in range(1, 133)])
+        changesets = cache.get_changesets(start, start + timedelta(days=1))
+        self.assertEqual(132, next(changesets).rev)
+        # Simulate a concurrent resync before the second batch is retrieved.
+        self.env.db_transaction("DELETE FROM revision WHERE repos=1 AND rev=%s",
+                                (cache.db_rev(3),))
+        self.assertEqual(list(range(131, 4, -1)) + [2, 1],
+                         [c.rev for c in changesets])
+
+    def test_prefetch_preserves_custom_changeset_lookup(self):
+        from trac.versioncontrol.web_ui.util import get_changes
+        from tracopt.versioncontrol.svn.svn_fs import SvnCachedRepository
+
+        class CustomRepository(SvnCachedRepository):
+            def get_changeset(self, rev):
+                return 'custom:' + rev
+
+        start = datetime(2025, 1, 1, tzinfo=utc)
+        self.preset_cache((('0000000001', to_utimestamp(start), 'joe', ''), []))
+        cache = CustomRepository(self.env, self.get_repos(), self.log)
+        self.assertEqual(['custom:0000000001'],
+                         list(cache.get_changesets(start, start + timedelta(1))))
+        self.assertEqual({'1': 'custom:1', '01': 'custom:01'},
+                         get_changes(cache, ['1', '01', '1']))
 
     def test_get_changes(self):
         t1 = datetime(2001, 1, 1, 1, 1, 1, 0, utc)

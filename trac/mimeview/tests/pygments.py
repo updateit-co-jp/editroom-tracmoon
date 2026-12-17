@@ -16,11 +16,10 @@ import re
 import sys
 import textwrap
 import unittest
-from pkg_resources import parse_version
 
 from trac.mimeview.api import ImageRenderer, LineNumberAnnotator, Mimeview
 from trac.test import EnvironmentStub, MockRequest, makeSuite
-from trac.util import get_pkginfo
+from trac.util import get_pkginfo, parse_version
 from trac.web.chrome import Chrome, web_context
 from trac.wiki.formatter import format_to_html
 
@@ -308,6 +307,61 @@ class PygmentsRendererTestCase(unittest.TestCase):
         self.assertNotIn('<img ', rendered)
         self.assertIn('<div class="code"><pre><span class="kt">int</span>',
                       rendered)
+
+    def test_dark_style_defs(self):
+        """The style sheet carries a dark color scheme counterpart."""
+        from trac.mimeview.pygments import _get_dark_style_defs
+        selectors = ['div.code pre', 'table.code td']
+        css = _get_dark_style_defs(selectors)
+        self.assertIn('div.code pre, table.code td { '
+                      'background: var(--tm-surface', css)
+        self.assertIn('div.code pre .k, table.code td .k {', css)
+
+    def test_separate_dark_stylesheet_follows_system(self):
+        req = self.context.req
+        renderer = PygmentsRenderer(self.env)
+        rendered = renderer.render_source(self.context, 'python', 'pass')
+        self.assertIsNotNone(rendered)
+        normal, dark = req.chrome['links']['stylesheet'][-2:]
+        self.assertNotIn('media', normal)
+        self.assertEqual('/trac.cgi/pygments/trac-moon/dark.css', dark['href'])
+        self.assertEqual('screen and (prefers-color-scheme: dark)',
+                         dark['media'])
+        self.assertIn('data-trac-dark-stylesheet', dark)
+
+    def test_dark_style_defs_old_api(self):
+        """Only the scoped token rules are kept without the new API."""
+        from unittest import mock
+        from trac.mimeview import pygments as trac_pygments
+
+        class OldFormatter(object):
+            def __init__(self, **kwargs):
+                pass
+
+            def get_style_defs(self, arg):
+                return '\n'.join([
+                    'pre { line-height: 125%; }',
+                    'td.linenos pre { color: #000000; }',
+                    'div.code pre .k, table.code td .k { color: #f92672 }'])
+
+        with mock.patch.object(trac_pygments, 'HtmlFormatter', OldFormatter):
+            css = trac_pygments._get_dark_style_defs(
+                ['div.code pre', 'table.code td'])
+        self.assertIn('div.code pre .k, table.code td .k { color: #f92672 }',
+                      css)
+        self.assertNotIn('line-height', css)
+        self.assertNotIn('linenos', css)
+
+    def test_dark_style_defs_unavailable(self):
+        """No dark CSS is generated when the dark style is missing."""
+        from unittest import mock
+        from pygments.util import ClassNotFound
+        from trac.mimeview import pygments as trac_pygments
+
+        with mock.patch.object(trac_pygments, 'get_style_by_name',
+                               side_effect=ClassNotFound('monokai')):
+            self.assertEqual('', trac_pygments._get_dark_style_defs(
+                ['div.code pre']))
 
 
 def test_suite():

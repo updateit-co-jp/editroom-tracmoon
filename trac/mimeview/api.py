@@ -67,6 +67,9 @@ from collections import namedtuple
 from trac.config import IntOption, ListOption, Option
 from trac.core import Component, ExtensionPoint, Interface, TracError, \
                       implements
+from trac.mimeview.encoding import ENCODINGS, decode_bomless_utf16, \
+                                   decode_viewer_text, encoding_choice, \
+                                   with_charset
 from trac.resource import Resource
 from trac.util import Ranges, content_disposition
 from trac.util.html import Fragment, Markup, tag
@@ -75,7 +78,17 @@ from trac.util.translation import _, tag_
 
 
 __all__ = ['Mimeview', 'RenderingContext', 'get_mimetype',
-           'is_binary', 'detect_unicode', 'content_to_unicode', 'ct_mimetype']
+           'is_binary', 'detect_unicode', 'content_to_unicode', 'ct_mimetype',
+           'get_pygments_renderer']
+
+
+def get_pygments_renderer(env):
+    """Return the configured syntax highlighter, if available."""
+    try:
+        from trac.mimeview.pygments import PygmentsRenderer
+    except ImportError:
+        return None
+    return env[PygmentsRenderer]
 
 
 class RenderingContext(object):
@@ -1010,11 +1023,28 @@ class Mimeview(Component):
                                  "option.", mapping, option)
         return types
 
+    def decode_preview(self, content, mimetype, choice, filename=None):
+        """Decode text for the HTML viewer, or return None for binary files."""
+        if is_binary(content):
+            # Infer from the name only: sniffing these bytes would yield
+            # application/octet-stream precisely because they contain NULs.
+            mimetype = mimetype or self.get_mimetype(filename or '')
+            if ct_mimetype(mimetype).startswith('text/'):
+                return decode_bomless_utf16(content, mimetype,
+                                            self.default_charset, choice)
+            return None
+        return decode_viewer_text(content, mimetype, self.default_charset,
+                                  detect_unicode(content), choice)
+
     def preview_data(self, context, content, length, mimetype, filename,
-                     url=None, annotations=None, force_source=False):
+                     url=None, annotations=None, force_source=False,
+                     encoding_query=None, text_transform=None):
         """Prepares a rendered preview of the given `content`.
 
         Note: `content` will usually be an object with a `read` method.
+        Pass `encoding_query` with the query parameter names to preserve
+        (possibly empty) to enable the viewer's encoding selection.
+        `text_transform`, if given, transforms the decoded text for display.
         """
         data = {'raw_href': url, 'size': length,
                 'max_file_size': self.max_preview_size,
@@ -1024,9 +1054,39 @@ class Mimeview(Component):
         if length >= self.max_preview_size:
             data['max_file_size_reached'] = True
         else:
+            if (encoding_query is not None and context.req and
+                    not self.is_binary(mimetype, filename) and
+                    not ct_mimetype(mimetype).startswith(('image/', 'audio/',
+                                                           'video/'))):
+                raw = content.read(self.max_preview_size) if \
+                    hasattr(content, 'read') else content
+                if isinstance(raw, bytes):
+                    mimetype = mimetype or self.get_mimetype(filename, raw)
+                    content = io.BytesIO(raw)
+                req = context.req
+                choice = encoding_choice(req.args.get('encoding'))
+                decoded = (self.decode_preview(raw, mimetype, choice, filename)
+                           if isinstance(raw, bytes) and raw else None)
+                if decoded is not None:
+                    data.update(encoding=decoded.label,
+                                encoding_source=decoded.source,
+                                encoding_choice=choice,
+                                encoding_options=ENCODINGS,
+                                encoding_query=[(key, req.args[key]) for key
+                                                in encoding_query
+                                                if key in req.args])
+                    mimetype = with_charset(mimetype, decoded.encoding)
+                    # Give a Unicode string to renderers when the raw bytes
+                    # would otherwise be rejected or require lossy decoding.
+                    if text_transform:
+                        content = text_transform(decoded.text)
+                    elif decoded.source == 'replacement' or is_binary(raw):
+                        content = decoded.text
             result = self.render(context, mimetype, content, filename, url,
                                  annotations, force_source=force_source)
             data['rendered'] = result
+            if not result:
+                data.pop('encoding', None)
         return data
 
     def send_converted(self, req, in_type, content, selector, filename='file'):

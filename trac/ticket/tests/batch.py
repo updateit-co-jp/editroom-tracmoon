@@ -13,8 +13,10 @@
 
 import unittest
 from datetime import datetime, timedelta
+from unittest.mock import patch
 
 from trac.core import Component, implements
+from trac.notification.api import NotificationSystem
 from trac.perm import (
     DefaultPermissionPolicy, DefaultPermissionGroupProvider,
     DefaultPermissionStore, PermissionSystem,
@@ -320,6 +322,33 @@ class BatchModifyTestCase(unittest.TestCase):
 
         self.assertFieldValue(1, 'component', 'component1')
         self.assertFieldValue(2, 'component', 'component1')
+
+    def _batch_notifications(self, **args):
+        self.env.enable_component(NotificationSystem)
+        args.update(action='leave', selected_tickets='1,2')
+        req = MockRequest(self.env, method='POST', authname='has_bm',
+                          path_info='/batchmodify', args=args)
+        with patch.object(NotificationSystem, 'notify') as notify:
+            with self.assertRaises(RequestDone):
+                BatchModifyModule(self.env).process_request(req)
+        self.assertEqual([], req.chrome['warnings'])
+        return [call.args[0].target for call in notify.call_args_list]
+
+    def test_notify_only_modified_tickets(self):
+        targets = self._batch_notifications(
+            batchmod_value_component='component1')
+        self.assertEqual([], model.Ticket(self.env, 1).get_changelog())
+        self.assertFieldValue(2, 'component', 'component1')
+        self.assertEqual([['2']], targets)
+
+    def test_no_notification_for_unchanged_tickets(self):
+        targets = self._batch_notifications(batchmod_value_priority='major',
+                                            batchmod_value_comment='   ')
+        self.assertEqual([], targets)
+
+    def test_notify_on_comment_without_property_changes(self):
+        targets = self._batch_notifications(batchmod_value_comment='Comment')
+        self.assertEqual([['1', '2']], targets)
 
     def test_list_fields_add(self):
         req = MockRequest(self.env, method='POST', authname='has_bm',
@@ -754,13 +783,19 @@ class BatchModifyTestCase(unittest.TestCase):
             """TicketActionController that directly provides an action."""
             implements(api.ITicketActionController)
 
+            def __init__(self):
+                self.lookups = []
+                self.renders = []
+
             def get_ticket_actions(self, req, ticket):
-                return [(0, 'test')]
+                self.lookups.append(ticket.id)
+                return [(0, 'test'), (-1, 'test')]
 
             def get_all_status(self):
                 return []
 
             def render_ticket_action_control(self, req, ticket, action):
+                self.renders.append(ticket.id)
                 return "test", '', "This is a null action."
 
             def get_ticket_changes(self, req, ticket, action):
@@ -785,6 +820,9 @@ class BatchModifyTestCase(unittest.TestCase):
         self.assertEqual(['leave', 'test', 'resolve', 'reassign',
                           'acknowledge', 'accept'],
                          [a[0] for a in data_out['action_controls']])
+        operation = TestOperation(self.env)
+        self.assertEqual([1, 2], operation.lookups)
+        self.assertEqual([1], operation.renders)
 
     def test_post_process_request_error_handling(self):
         """Exception not raised in post_process_request error handling.

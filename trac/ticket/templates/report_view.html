@@ -157,8 +157,14 @@ history and logs, available at https://trac.edgewall.org/.
       ${group_heading(*row_groups[0]) if row_groups}
 
       # if row_groups:
+      <div class="trac-ticket-results-scroll" tabindex="0" role="region"
+           aria-label="${_('Results')}">
       <table class="listing tickets">
 
+        # set date_formats = {'time': format_time, 'date': format_date,
+                              'datetime': format_datetime,
+                              'created': pretty_dateinfo,
+                              'modified': pretty_dateinfo}
         # for value_for_group, row_group in row_groups:
         #   if loop.first:
         <thead>
@@ -239,37 +245,12 @@ history and logs, available at https://trac.edgewall.org/.
               {% if fullrow %}<hr />{% endif %}
             </td>
 
-            #       elif col in ('created', 'modified'):
+            #       elif col in date_formats:
             #         do td_attrs['class'].append('date')
+            #         set stamp = format_report_timestamp(cell.value,
+                                                           date_formats[col])
             <td${td_attrs|htmlattr}>${
-              pretty_dateinfo(from_utimestamp(cell.value|int))
-              if cell.value != '' else '--'}
-              {% if fullrow %}<hr />{% endif %}
-            </td>
-
-            <!--! generic fields -->
-            #       elif col == 'time':
-            #         do td_attrs['class'].append('date')
-            <td${td_attrs|htmlattr}>${
-              format_time(from_utimestamp(cell.value|int)) if cell.value != ''
-              else '--'}
-              {% if fullrow %}<hr />{% endif %}
-            </td>
-
-            #       elif col == 'date':
-            #         do td_attrs['class'].append('date')
-            <td${td_attrs|htmlattr}>${
-              format_date(from_utimestamp(cell.value|int)) if cell.value != ''
-              else '--'}
-              {% if fullrow %}<hr />{% endif %}
-            </td>
-
-            #       elif col == 'datetime':
-            #         do td_attrs['class'].append('date')
-            <td${td_attrs|htmlattr}>${
-              format_datetime(from_utimestamp(cell.value|int))
-                if cell.value != ''
-                else '--'}
+              stamp if stamp is not none else cell.value or '--'}
               {% if fullrow %}<hr />{% endif %}
             </td>
 
@@ -304,6 +285,7 @@ history and logs, available at https://trac.edgewall.org/.
         </tbody>
         # endfor
       </table>
+      </div>
       #   include 'page_index.html'
       # endif
 

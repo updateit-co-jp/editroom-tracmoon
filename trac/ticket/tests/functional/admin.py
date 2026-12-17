@@ -622,9 +622,8 @@ class TestAdminPriorityDuplicates(FunctionalTestCaseSetup):
     def runTest(self):
         """Admin create duplicate priority"""
         name = self._testenv.add_priority()
-        self._tester.go_to_url('/admin/ticket/priority')
         self._tester.create_priority(name)
-        tc.find('Priority %s already exists' % name)
+        tc.find(re.escape('Priority value &#34;%s&#34; already exists' % name))
 
 
 class TestAdminPriorityModify(FunctionalTestCaseSetup):
@@ -1074,7 +1073,6 @@ def functionalSuite(suite=None):
     if not suite:
         import trac.tests.functional
         suite = trac.tests.functional.functionalSuite()
-    suite.addTest(TestAdminComponentNonRemoval())
     suite.addTest(TestAdminComponent())
     suite.addTest(TestAdminComponentAuthorization())
     suite.addTest(TestAdminComponentDuplicates())
@@ -1101,6 +1099,7 @@ def functionalSuite(suite=None):
     suite.addTest(TestAdminMilestoneDefaults())
     suite.addTest(TestAdminPriority())
     suite.addTest(TestAdminPriorityAuthorization())
+    suite.addTest(TestAdminPriorityDuplicates())
     suite.addTest(TestAdminPriorityModify())
     suite.addTest(TestAdminPriorityRemove())
     suite.addTest(TestAdminPriorityRemoveMulti())

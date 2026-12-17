@@ -18,9 +18,12 @@ import re
 import unittest
 import urllib.parse
 
+from io import BytesIO
+
+from trac.attachment import Attachment
 from trac.mimeview.rst import has_docutils
 from trac.tests.contentgen import random_sentence, random_unique_camel
-from trac.tests.functional import FunctionalTestCaseSetup, \
+from trac.tests.functional import FunctionalTestCaseSetup, b, \
                                   internal_error, tc
 from trac.util import create_file, get_pkginfo
 from trac.util.html import tag
@@ -32,6 +35,59 @@ class TestWiki(FunctionalTestCaseSetup):
         self._tester.create_wiki_page()
 
 
+class TestWikiTemplateSelection(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Select a new page template using its label."""
+        from trac.wiki.model import WikiPage
+
+        name = random_unique_camel()
+        template = WikiPage(self._testenv.get_trac_environment(),
+                            'PageTemplates/' + name)
+        template.text = 'Team meeting agenda'
+        template.save('admin', 'Create a page template')
+        self.addCleanup(template.delete)
+
+        self._tester.go_to_wiki(random_unique_camel())
+        driver = b.driver
+        label = driver.find_element('css selector', '#template label')
+        field = driver.find_element('css selector', '#template select')
+        self.assertEqual(label.text, field.accessible_name)
+        label.click()
+        self.assertEqual(field, driver.switch_to.active_element)
+        tc.formvalue('modifypage', 'template', name)
+        tc.submit(formname='modifypage')
+        editor = driver.find_element('id', 'text')
+        self.assertEqual(template.text, editor.get_property('value'))
+
+
+class TestWikiLongText(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Long identifiers wrap in Wiki prose, not in preformatted code."""
+        token = '0123456789abcdef' * 12
+        self._tester.create_wiki_page(content=token + '\n\n{{{\n' +
+                                      token + '\n}}}')
+        size = b.driver.get_window_size()
+        try:
+            for width in (520, 1280):
+                with self.subTest(width=width):
+                    b.driver.set_window_size(width, size['height'])
+                    dimensions = b.driver.execute_script("""
+                        const page = document.querySelector('#wikipage');
+                        const prose = page.querySelector('p');
+                        const code = page.querySelector('pre.wiki');
+                        return [prose.clientWidth, prose.scrollWidth,
+                                code.clientWidth, code.scrollWidth,
+                                document.documentElement.clientWidth,
+                                document.documentElement.scrollWidth];
+                    """)
+                    box, text, pre, line, viewport, page = dimensions
+                    self.assertLessEqual(text, box + 1, dimensions)
+                    self.assertGreater(line, pre, dimensions)
+                    self.assertLessEqual(page, viewport + 1, dimensions)
+        finally:
+            b.driver.set_window_size(size['width'], size['height'])
+
+
 class TestWikiEdit(FunctionalTestCaseSetup):
     def runTest(self):
         """Edit a wiki page."""
@@ -40,6 +96,53 @@ class TestWikiEdit(FunctionalTestCaseSetup):
         tc.find("Your changes have been saved in version 2")
         tc.find(r'\(<a href="/wiki/%s\?action=diff&amp;version=2">diff</a>\)'
                 % pagename)
+
+
+class TestWikiToolbarPreview(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Formatting selected text alone updates the side-by-side preview."""
+        from selenium.webdriver.common.keys import Keys
+        from trac.web.session import DetachedSession
+
+        env = self._testenv.get_trac_environment()
+        session = DetachedSession(env, 'admin')
+        previous = session.get('wiki_sidebyside')
+
+        def restore_mode():
+            session = DetachedSession(env, 'admin')
+            if previous is None:
+                session.pop('wiki_sidebyside', None)
+            else:
+                session['wiki_sidebyside'] = previous
+            session.save()
+
+        self.addCleanup(restore_mode)
+        self._tester.create_wiki_page(content='format me')
+        tc.submit(formname='modifypage')
+        driver = b.driver
+        switch = driver.find_element('id', 'sidebyside')
+        if not switch.is_selected():
+            switch.click()
+        tc.wait_for(lambda: driver.execute_script(
+            'return !!document.querySelector("#preview .trac-content")'),
+            timeout=10)
+        editor = driver.find_element('id', 'text')
+        italic = driver.find_element('css selector', '.trac-wikitoolbar-em')
+        driver.execute_script("""
+            const editor = arguments[0];
+            editor.setSelectionRange(0, 6);
+            editor.addEventListener("input", () => {
+                editor.dataset.inputs = Number(editor.dataset.inputs || 0) + 1;
+            });
+        """, editor)
+        italic.send_keys(Keys.SPACE)
+        self.assertEqual("''format'' me", editor.get_property("value"))
+        self.assertEqual("1", editor.get_attribute("data-inputs"))
+        tc.wait_for(lambda: driver.execute_script("""
+            return document.querySelector("#preview .trac-content em")
+                           ?.textContent === "format";
+        """), timeout=10)
+        self.assertEqual(editor, driver.switch_to.active_element)
 
 
 class TestWikiDelete(FunctionalTestCaseSetup):
@@ -79,6 +182,46 @@ class TestWikiDelete(FunctionalTestCaseSetup):
         tc.submit('delete', 'delete-confirm')
         tc.find("The page %s has been deleted." % name)
         tc.url(self._tester.url + '/wiki', regexp=False)
+
+
+class TestWikiCancelAttachment(FunctionalTestCaseSetup):
+
+    def runTest(self):
+        """Cancel without submitting the chosen file or its description."""
+        from selenium.webdriver.common.by import By
+        from selenium.webdriver.common.keys import Keys
+
+        name = self._tester.create_wiki_page()
+        self._tester.go_to_wiki(name)
+        tc.submit('attachfilebutton', 'attachfile')
+        tc.formfile('attachment', 'attachment', 'unsent.txt',
+                    fp=BytesIO(b'Unsent file'))
+        tc.formvalue('attachment', 'description', 'Unsent description')
+        tc.formvalue('attachment', 'replace', True)
+        driver = b.driver
+        cancel = driver.find_element(By.CSS_SELECTOR,
+                                     '#attachment input[name=cancel]')
+        # Record only field names from the actual submission across redirect.
+        driver.execute_script("""
+            arguments[0].form.addEventListener('formdata', event => {
+                sessionStorage.setItem('cancelFields', JSON.stringify(
+                    Array.from(event.formData.keys())));
+            });
+        """, cancel)
+        cancel.send_keys(Keys.SPACE)
+        parent = '%s/wiki/%s' % (self._tester.url, name)
+        tc.wait_for(lambda: driver.current_url == parent, timeout=10)
+        fields = driver.execute_script("""
+            const fields = sessionStorage.getItem('cancelFields');
+            sessionStorage.removeItem('cancelFields');
+            return JSON.parse(fields);
+        """)
+        self.assertIn('cancel', fields)
+        self.assertNotIn('attachment', fields)
+        self.assertNotIn('description', fields)
+        self.assertNotIn('replace', fields)
+        env = self._testenv.get_trac_environment()
+        self.assertEqual([], list(Attachment.select(env, 'wiki', name)))
 
 
 class TestWikiAddAttachment(FunctionalTestCaseSetup):
@@ -215,6 +358,8 @@ class TestWikiReadonlyAttribute(FunctionalTestCaseSetup):
     """Test the wiki readonly attribute, which is enforce when
     DefaultWikiPolicy is in the list of active permission policies."""
     def runTest(self):
+        # Log out from a known page, not the preceding test's last diff.
+        self._tester.go_to_front()
         self._tester.logout()
         self._tester.login('user')
         page_name = self._tester.create_wiki_page()
@@ -276,10 +421,14 @@ class TestWikiRename(FunctionalTestCaseSetup):
         base_url = self._tester.url
         page_url = base_url + "/wiki/" + pagename
 
+        def redirect_selected():
+            return b.driver.find_element('id', 'redirect').is_selected()
+
         def click_rename():
             tc.submit(formname='rename')
             tc.url(page_url + r'?action=rename', regexp=False)
             tc.find("New name:")
+            self.assertFalse(redirect_selected())
 
         tc.go(page_url)
         tc.find("Rename page")
@@ -289,6 +438,7 @@ class TestWikiRename(FunctionalTestCaseSetup):
         tc.submit('submit')
         tc.url(page_url, regexp=False)
         tc.find("A new name is mandatory for a rename")
+        self.assertFalse(redirect_selected())
         # attempt to rename the page to an invalid page name
         tc.formvalue('rename-form', 'new_name', '../WikiStart')
         tc.submit('submit')
@@ -301,15 +451,14 @@ class TestWikiRename(FunctionalTestCaseSetup):
         tc.find("The new name must be different from the old name")
         # attempt to rename the page to an existing page name
         tc.formvalue('rename-form', 'new_name', 'WikiStart')
+        tc.formvalue('rename-form', 'redirect', True)
         tc.submit('submit')
         tc.url(page_url, regexp=False)
         tc.find("The page WikiStart already exists")
-        # correct rename to new page name (old page replaced by a redirection)
-        tc.go(page_url)
-        click_rename()
+        # Correct only the name; keep the selected redirection option.
+        self.assertTrue(redirect_selected())
         newpagename = pagename + 'Renamed'
         tc.formvalue('rename-form', 'new_name', newpagename)
-        tc.formvalue('rename-form', 'redirect', True)
         tc.submit('submit')
         # check redirection page
         tc.url(page_url, regexp=False)
@@ -578,8 +727,12 @@ def functionalSuite(suite=None):
         import trac.tests.functional
         suite = trac.tests.functional.functionalSuite()
     suite.addTest(TestWiki())
+    suite.addTest(TestWikiTemplateSelection())
+    suite.addTest(TestWikiLongText())
     suite.addTest(TestWikiEdit())
+    suite.addTest(TestWikiToolbarPreview())
     suite.addTest(TestWikiDelete())
+    suite.addTest(TestWikiCancelAttachment())
     suite.addTest(TestWikiAddAttachment())
     suite.addTest(TestWikiPageManipulator())
     suite.addTest(TestWikiHistory())

@@ -56,7 +56,7 @@
           <label>File{% if max_size is greaterthanorequal 0 %}
             ${_("(size limit %(value)s)", value=pretty_size(max_size))}{%
             endif %}:<br />
-            <input type="file" name="attachment"
+            <input type="file" name="attachment" data-max-size="${max_size}"
                    class="trac-disable-determinant" />
           </label>
         </div>
@@ -106,8 +106,17 @@
           <input type="hidden" name="id" value="${parent.id}" />
           <input type="submit" class="trac-disable trac-disable-on-submit"
                  value="${_('Add attachment')}" />
-          <input type="submit" name="cancel" value="${_('Cancel')}" />
+          <input type="submit" name="cancel" form="attachment-cancel"
+                 value="${_('Cancel')}" />
         </div>
+      </form>
+      {# Cancel without including the file or other draft fields in the POST. #}
+      <form id="attachment-cancel" method="post" action="${req.request_path}"
+            hidden>
+        ${jmacros.form_token_input()}
+        <input type="hidden" name="action" value="new" />
+        <input type="hidden" name="realm" value="${parent.realm}" />
+        <input type="hidden" name="id" value="${parent.id}" />
       </form>
 
       # elif mode == 'delete':

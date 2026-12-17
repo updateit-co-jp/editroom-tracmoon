@@ -14,6 +14,9 @@
 import doctest
 import unittest
 from datetime import datetime, timedelta
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+from xml.etree import ElementTree
 
 import trac
 from trac.perm import PermissionSystem
@@ -23,7 +26,8 @@ from trac.ticket.report import Report, ReportModule
 from trac.timeline.web_ui import TimelineModule
 from trac.test import EnvironmentStub, MockRequest, makeSuite
 from trac.ticket.test import insert_ticket
-from trac.util.datefmt import time_now, to_utimestamp, utc
+from trac.util.datefmt import (format_datetime, format_time, time_now,
+                               to_utimestamp, utc)
 from trac.web.api import HTTPBadRequest, RequestDone
 from trac.web.chrome import Chrome
 
@@ -225,6 +229,41 @@ class ReportModuleTestCase(unittest.TestCase):
         self.assertEqual("Report failed: Report {%d} has no SQL query." % rid,
                          data['message'])
 
+    def test_report_page_out_of_range(self):
+        for i in range(3):
+            insert_ticket(self.env, summary='Ticket %d' % i)
+        rid = self._insert_report('Tickets',
+                                  'SELECT id AS ticket FROM ticket', '')
+        for fmt in ('', 'csv', 'tab', 'rss'):
+            for limit, page in ((3, 2), (4, 2), (2, 3), (2, 0), (2, -1)):
+                with self.subTest(fmt=fmt, limit=limit, page=page):
+                    req = MockRequest(self.env, path_info='/report/%d' % rid,
+                                      args={'format': fmt, 'max': str(limit),
+                                            'page': str(page)})
+                    self.assertRaises(HTTPBadRequest, self._process_request,
+                                      req)
+                    self.assertFalse(req.status_sent)
+                    self.assertEqual(b'', req.response_sent.getvalue())
+
+    def test_nonpositive_page_rejected_before_report_execution(self):
+        req = MockRequest(self.env, path_info='/report/1',
+                          args={'max': '2', 'page': '0'})
+        with patch.object(self.report_module, 'execute_paginated_report') as run:
+            self.assertRaises(HTTPBadRequest, self._process_request, req)
+            run.assert_not_called()
+
+    def test_empty_and_unlimited_report_pages(self):
+        rid = self._insert_report('Tickets',
+                                  'SELECT id AS ticket FROM ticket', '')
+        for limit, count in ((1, 0), (0, 1)):
+            if count:
+                insert_ticket(self.env, summary='Ticket')
+            req = MockRequest(self.env, path_info='/report/%d' % rid,
+                              args={'max': str(limit), 'page': '2'})
+            data = self._process_request(req)[1]
+            self.assertEqual(count, data['numrows'])
+            self.assertIsNone(data['paginator'])
+
     def test_render_view_sort_order_preserved_on_update(self):
         """Sort column and order are preserved on update."""
         req = MockRequest(self.env, method='GET', args={
@@ -269,16 +308,132 @@ class ReportModuleTestCase(unittest.TestCase):
         self.assertEqual(['value', '', ''], values)
         self.assertEqual(['PARAM', 'MISSING'], missing_args)
 
+    def test_export_custom_datetime_column(self):
+        self.env.config.set('ticket-custom', 'deadline', 'time')
+        when = datetime(2026, 12, 14, 5, 6, 7, tzinfo=utc)
+        first = insert_ticket(self.env, summary='未記入')
+        second = insert_ticket(self.env, summary='記入済み', deadline=when)
+        rid = self._insert_report('期限', """
+            SELECT t.id AS ticket, t.summary, d.value AS datetime
+            FROM ticket t LEFT JOIN ticket_custom d
+              ON d.ticket = t.id AND d.name = 'deadline'
+            ORDER BY t.id
+            """, '')
+        for fmt, sep in (('csv', ','), ('tab', '\t')):
+            with self.subTest(format=fmt):
+                req = MockRequest(self.env, path_info='/report/%d' % rid,
+                                  args={'format': fmt})
+                self.assertRaises(RequestDone, self._process_request, req)
+                text = req.response_sent.getvalue().decode('utf-8-sig')
+                self.assertEqual([
+                    ['ticket', 'summary', 'datetime'],
+                    [str(first.id), '未記入', ''],
+                    [str(second.id), '記入済み', format_datetime(when, 'iso8601')],
+                ], [line.split(sep) for line in text.splitlines()])
+
+    def test_export_missing_zero_and_invalid_timestamps(self):
+        req = MockRequest(self.env)
+        cols = ['time', 'date', 'created', 'modified', '_changetime']
+        invalid = ['未定', '9' * 30, 'n/a', 'なし', '2026-12-14']
+        rows = [(None, '', None, '', None), (0, 0, '0', 0, '0'), invalid]
+        self.assertRaises(RequestDone,
+                          self.report_module._send_csv, req, cols, rows)
+        text = req.response_sent.getvalue().decode('utf-8-sig')
+        epoch = datetime(1970, 1, 1, tzinfo=utc)
+        self.assertEqual([cols, [''] * len(cols),
+                          [format_time(epoch, 'iso8601')] +
+                          [format_datetime(epoch, 'iso8601')] * 4, invalid],
+                         [line.split(',') for line in text.splitlines()])
+
     def test_csv_escape(self):
         req = MockRequest(self.env)
         cols = ['TEST_COL', 'TEST_ZERO']
-        rows = [('value, needs escaped', 0)]
+        rows = [('value, needs escaped', 0), ('+heading', 0)]
 
         self.assertRaises(RequestDone,
                           self.report_module._send_csv, req, cols, rows)
         self.assertEqual(b'\xef\xbb\xbfTEST_COL,TEST_ZERO\r\n"'
-                         b'value, needs escaped",0\r\n',
+                         b'value, needs escaped",0\r\n'
+                         b"'+heading,0\r\n",
                          req.response_sent.getvalue())
+
+    def test_indirect_report_argument_follows_page_and_export_links(self):
+        ids = [insert_ticket(self.env, summary='Ticket %d' % n,
+                             owner='alice' if n % 2 == 0 else 'bob').id
+               for n in range(8)]
+        rid = self._insert_report(
+            'Tickets', '-- OWNER = $TEAM\n-- TEAM = bob\n'
+            'SELECT id AS ticket FROM ticket WHERE owner=$OWNER ORDER BY id',
+            '')
+        path = '/report/%d' % rid
+        req = MockRequest(self.env, path_info=path,
+                          args={'TEAM': 'alice', 'max': '2', 'UNUSED': 'x'})
+        data = self._process_request(req)[1]
+        self.assertEqual(ids[:4:2], [int(row['id'])
+                                    for row in data['row_groups'][0][1]])
+        links = req.chrome['links']
+        next_url = links['next'][0]['href']
+        args = {k: v[0] for k, v in parse_qs(urlsplit(next_url).query).items()}
+        page = self._process_request(MockRequest(self.env, path_info=path,
+                                                 args=args))[1]
+        self.assertEqual(ids[4::2], [int(row['id'])
+                                    for row in page['row_groups'][0][1]])
+        exports = {link.get('class'): link['href']
+                   for link in links['alternate']}
+        for href in (next_url, data['report_href'](sort='ticket'),
+                     exports['csv'], exports['tab'], exports['rss']):
+            params = parse_qs(urlsplit(href).query)
+            self.assertEqual(['$TEAM'], params['OWNER'])
+            self.assertEqual(['alice'], params['TEAM'])
+            self.assertNotIn('UNUSED', params)
+
+    def test_indirect_report_arguments_keep_only_explicit_references(self):
+        rid = self._insert_report(
+            'Tickets', '-- OWNER = $USER\n-- TEAM = bob\n'
+            'SELECT id AS ticket FROM ticket WHERE owner=$OWNER', '')
+        for args, expected in (({}, {'OWNER': '$USER'}),
+                               ({'USER': 'alice'},
+                                {'OWNER': '$USER', 'USER': 'alice'}),
+                               ({'OWNER': '$TEAM'}, {'OWNER': '$TEAM'}),
+                               ({'OWNER': '$$TEAM', 'TEAM': 'alice'},
+                                {'OWNER': '$$TEAM'})):
+            with self.subTest(args=args):
+                req = MockRequest(self.env, path_info='/report/%d' % rid,
+                                  authname='reader', args=args)
+                self.assertEqual(expected, self._process_request(req)[1]['args'])
+
+    def test_export_links_keep_explicit_default_page_size(self):
+        self.env.config.set('report', 'items_per_page', '2')
+        for i in range(5):
+            insert_ticket(self.env, summary='Ticket %d' % i, owner='alex')
+        rid = self._insert_report(
+            'Tickets', 'SELECT id AS ticket, summary FROM ticket '
+            'WHERE owner=$OWNER ORDER BY id', '')
+        path = '/report/%d' % rid
+        for limit in (None, '2', '3', '0'):
+            with self.subTest(limit=limit):
+                args = {'OWNER': 'alex', 'sort': 'ticket', 'asc': '1',
+                        'page': '2'}
+                if limit is not None:
+                    args['max'] = limit
+                req = MockRequest(self.env, path_info=path, args=args.copy())
+                data = self._process_request(req)[1]
+                href = data['report_href'](page=1)
+                params = parse_qs(urlsplit(href).query)
+                self.assertEqual([limit] if limit else None, params.get('max'))
+                links = {link.get('class'): link['href']
+                         for link in req.chrome['links']['alternate']}
+                rss = parse_qs(urlsplit(links['rss']).query)
+                self.assertNotIn('page', rss)
+                self.assertEqual([limit] if limit else None, rss.get('max'))
+                for fmt in ('csv', 'tab'):
+                    params = parse_qs(urlsplit(links[fmt]).query)
+                    expected = args.copy()
+                    if limit is None:
+                        del expected['page']
+                    expected['format'] = fmt
+                    self.assertEqual({k: [v] for k, v in expected.items()},
+                                     params)
 
     def test_send_sql(self):
         with self.env.db_query as db:
@@ -344,6 +499,48 @@ SELECT p.value AS __color__,
         self.assertEqual([], missing_args)
         self.assertIsNone(limit_offset)
 
+    def test_report_filters_rows_before_grouping_and_pagination(self):
+        hidden = insert_ticket(self.env, summary='Hidden group')
+        insert_ticket(self.env, summary='Visible first')
+        insert_ticket(self.env, summary='Visible second')
+        rid = self._insert_report(
+            'Grouped report',
+            'SELECT id AS ticket, summary AS __group__, '
+            '(SELECT MIN(id) FROM ticket) AS report FROM ticket ORDER BY id',
+            '')
+
+        def check_permission(action, username, resource, perm):
+            return not (action == 'TICKET_VIEW' and resource
+                        and resource.realm == 'ticket'
+                        and resource.id == str(hidden.id))
+
+        for args, expected in [
+                ({'max': '0'}, ['Visible first', 'Visible second']),
+                ({'max': '1', 'page': '2'}, ['Visible second'])]:
+            with self.subTest(args=args):
+                req = MockRequest(self.env, authname='reader',
+                                  path_info='/report/%d' % rid, args=args)
+                with patch.object(PermissionSystem, 'check_permission',
+                                  side_effect=check_permission):
+                    data = self._process_request(req)[1]
+                self.assertEqual(expected,
+                                 [name for name, _ in data['row_groups']])
+                self.assertEqual(2, data['numrows'])
+                if 'page' in args:
+                    paginator = data['paginator']
+                    self.assertIsNotNone(paginator)
+                    self.assertEqual(2, paginator.num_pages)
+                    self.assertTrue(paginator.has_previous_page)
+                else:
+                    self.assertIsNone(data['paginator'])
+
+        req = MockRequest(self.env, authname='reader',
+                          path_info='/report/%d' % rid,
+                          args={'max': '2', 'page': '2'})
+        with patch.object(PermissionSystem, 'check_permission',
+                          side_effect=check_permission):
+            self.assertRaises(HTTPBadRequest, self._process_request, req)
+
     def test_value_error_from_get_var_args(self):
         req = MockRequest(self.env, path_info='/report/1')
         def get_var_args(req):
@@ -352,6 +549,22 @@ SELECT p.value AS __color__,
         self.assertTrue(self.report_module.match_request(req))
         data = self.report_module.process_request(req)[1]
         self.assertEqual('Report failed: <error>', data['message'])
+
+    def test_report_execution_details_require_sql_view(self):
+        permissions = PermissionSystem(self.env)
+        permissions.revoke_permission('anonymous', 'REPORT_SQL_VIEW')
+        permissions.grant_permission('editor', 'REPORT_SQL_VIEW')
+        table = 'missing_report_source'
+        rid = self._insert_report('Broken report', 'SELECT * FROM ' + table, '')
+        for user in ('reader', 'editor'):
+            with self.subTest(user=user):
+                req = MockRequest(self.env, authname=user,
+                                  path_info='/report/%d' % rid)
+                message = self._process_request(req)[1]['message']
+                if user == 'editor':
+                    self.assertIn(table, str(message))
+                else:
+                    self.assertEqual('Report execution failed.', message)
 
     def test_title_and_description_with_sub_vars(self):
         with self.env.db_transaction:
@@ -437,6 +650,51 @@ SELECT p.value AS __color__,
                          r'<tr[^>]*>\s*'
                          r'<td class="fullrow baz" colspan="100">'
                          r'\s*blah\s*<hr />\s*</td>\s*</tr>')
+
+    def test_unavailable_display_timestamps(self):
+        rid = self._insert_report('Dates', """
+            SELECT '未定 <A> & B' AS time, '2026-12-14' AS date,
+                   '' AS datetime, NULL AS created,
+                   '999999999999999999' AS modified
+            """, '')
+        req = MockRequest(self.env, path_info='/report/%d' % rid)
+        rv = self._process_request(req)
+        html = self._render_template(req, *rv).decode('utf-8')
+        for text in ('未定 &lt;A&gt; &amp; B', '2026-12-14', '9' * 18):
+            self.assertIn('<td class="date">' + text, html)
+        self.assertEqual(2, html.count('<td class="date">--'))
+
+    def test_display_timestamp_out_of_range_in_local_zone(self):
+        from trac.util.datefmt import timezone
+        # UTC fits in year 9999, but adding nine hours would not.
+        rid = self._insert_report('Dates',
+            "SELECT '253402300799999999' AS datetime, 1 AS n", '')
+        req = MockRequest(self.env, path_info='/report/%d' % rid,
+                          tz=timezone('GMT +9:00'))
+        rv = self._process_request(req)
+        html = self._render_template(req, *rv).decode('utf-8')
+        self.assertIn('<td class="date">253402300799999999', html)
+
+    def test_rss_timestamp_values(self):
+        ticket = insert_ticket(self.env, summary='確認 <A> & B')
+        for value, expected in (
+                ('NULL', None), ("''", None), ("'未定 <A> & B'", None),
+                ("'2026-12-14'", None), ("'999999999999999999'", None),
+                ('0', 'Thu, 01 Jan 1970 00:00:00 GMT'),
+                ("'001797224767000000'", 'Mon, 14 Dec 2026 05:06:07 GMT'),
+                ("'1.797224767e15'", 'Mon, 14 Dec 2026 05:06:07 GMT')):
+            with self.subTest(value=value):
+                rid = self._insert_report(
+                    'Dates', 'SELECT id AS ticket, summary, %s AS modified '
+                    'FROM ticket' % value, '')
+                req = MockRequest(self.env, path_info='/report/%d' % rid,
+                                  args={'format': 'rss'})
+                rv = self._process_request(req)
+                rss = self._render_template(req, *rv)
+                item = ElementTree.fromstring(rss).find('channel/item')
+                self.assertEqual('#%d: %s' % (ticket.id, ticket['summary']),
+                                 item.findtext('title'))
+                self.assertEqual(expected, item.findtext('pubDate'))
 
     def test_timestamp_columns(self):
         now = int(time_now() * 1000000)

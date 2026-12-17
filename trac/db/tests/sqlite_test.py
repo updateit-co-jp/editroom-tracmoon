@@ -11,15 +11,22 @@
 # individuals. For the exact contribution history, see the revision
 # history and logs, available at https://trac.edgewall.org/log/.
 
+from contextlib import closing
 import io
 import os
+import shutil
 import sys
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
+from trac.admin.console import TracAdmin
+from trac.admin.test import TracAdminTestCaseBase
 from trac.config import ConfigurationError
+from trac.core import TracError
 from trac.db.api import DatabaseManager
 from trac.db.schema import Column, Index, Table
-from trac.db.sqlite_backend import sqlite_version
+from trac.db.sqlite_backend import sqlite, sqlite_version
 from trac.env import Environment
 from trac.test import EnvironmentStub, MockRequest, get_dburi, makeSuite, \
                       mkdtemp, rmtree
@@ -101,6 +108,284 @@ class DatabaseFileTestCase(unittest.TestCase):
             self.assertIn('" not found.', message)
         finally:
             translation.deactivate()
+
+
+class SQLiteAdminTestCase(TracAdminTestCaseBase):
+
+    def setUp(self):
+        self.env = Environment(mkdtemp(), create=True, default_data=False,
+                               options=[('trac', 'database',
+                                         'sqlite:db/trac.db?timeout=0')])
+        self.path = os.path.join(self.env.path, 'db', 'trac.db')
+        self.admin = TracAdmin()
+        self.admin.env_set(self.env.path, self.env)
+        with self.env.db_transaction as db:
+            db('CREATE TABLE sample (id INTEGER PRIMARY KEY, data BLOB)')
+            db('INSERT INTO sample VALUES (1, zeroblob(524288))')
+            db("INSERT INTO sample VALUES (2, 'kept')")
+            db('DELETE FROM sample WHERE id=1')
+
+    def tearDown(self):
+        self.env.shutdown()
+        rmtree(self.env.path)
+
+    def _stats(self):
+        rv, output = self.execute('sqlite stats')
+        self.assertEqual(0, rv, output)
+        return dict(line.split('=', 1) for line in output.splitlines())
+
+    def test_stats_then_vacuum(self):
+        with open(self.path, 'rb') as f:
+            original = f.read()
+        stats = self._stats()
+        self.assertTrue(os.path.samefile(self.path, stats['database']))
+        self.assertEqual(len(original), int(stats['database_bytes']))
+        self.assertEqual(len(original), int(stats['logical_bytes']))
+        self.assertEqual(0, int(stats['wal_bytes']))
+        self.assertGreater(int(stats['freelist_count']), 0)
+        self.assertEqual(int(stats['freelist_bytes']),
+                         int(stats['page_size']) *
+                         int(stats['freelist_count']))
+        for args in ('', ' --no', ' --yes extra'):
+            rv, output = self.execute('sqlite vacuum' + args)
+            self.assertEqual(2, rv, output)
+        with open(self.path, 'rb') as f:
+            self.assertEqual(original, f.read())
+        rv, output = self.execute('sqlite vacuum --yes')
+        self.assertEqual(0, rv, output)
+        self.assertIn('VACUUM completed.', output)
+        self.assertEqual(2, output.count('logical_bytes='))
+        self.assertLess(os.path.getsize(self.path), len(original))
+        self.assertEqual('0', self._stats()['freelist_count'])
+        self.assertEqual([(2, 'kept')],
+                         self.env.db_query('SELECT * FROM sample'))
+
+    def test_hotcopy_includes_committed_wal_data_only(self):
+        self.env.shutdown()
+        self.env.config.set('trac', 'database', 'sqlite:db/trac.db')
+        with TemporaryDirectory() as tmp, \
+                closing(sqlite.connect(self.path)) as writer:
+            writer.execute('PRAGMA journal_mode=WAL')
+            writer.execute('PRAGMA wal_autocheckpoint=0')
+            writer.execute("INSERT INTO sample VALUES (3, 'committed')")
+            writer.commit()
+            dest = os.path.join(tmp, 'backup')
+            rv, output = self.execute('hotcopy "%s"' % dest)
+            self.assertEqual(0, rv, output)
+            self.assertGreater(os.path.getsize(self.path + '-wal'), 0)
+            directory = os.path.join(dest, 'db')
+            self.assertEqual(['trac.db'], os.listdir(directory))
+            snapshot = os.path.join(directory, 'trac.db')
+            with closing(sqlite.connect(snapshot)) as restored:
+                self.assertEqual([(2, 'kept'), (3, 'committed')],
+                                 restored.execute('SELECT * FROM sample '
+                                                  'ORDER BY id').fetchall())
+                self.assertEqual(('ok',), restored.execute(
+                    'PRAGMA integrity_check').fetchone())
+
+    def test_hotcopy_with_connection_parameters(self):
+        self.env.shutdown()
+        with TemporaryDirectory() as tmp, \
+                closing(sqlite.connect(self.path)) as writer:
+            writer.execute('PRAGMA journal_mode=WAL')
+            writer.execute("INSERT INTO sample VALUES (3, 'committed')")
+            writer.commit()
+            for no_db in (False, True):
+                with self.subTest(no_database=no_db):
+                    dest = os.path.join(tmp, 'files' if no_db else 'all')
+                    cmd = 'hotcopy "%s"' % dest
+                    if no_db:
+                        cmd += ' --no-database'
+                    rv, output = self.execute(cmd)
+                    self.assertEqual(0, rv, output)
+                    self.assertTrue(os.path.isfile(os.path.join(
+                        dest, 'conf', 'trac.ini')))
+                    self.assertEqual([] if no_db else ['trac.db'],
+                                     os.listdir(os.path.join(dest, 'db')))
+
+    def test_hotcopy_rejects_external_database(self):
+        self.env.shutdown()
+        with TemporaryDirectory() as tmp:
+            external = os.path.join(tmp, 'outside.db')
+            shutil.copyfile(self.path, external)
+            self.env.config.set('trac', 'database', 'sqlite:' + external)
+            dest = os.path.join(tmp, 'backup')
+            rv, output = self.execute('hotcopy "%s"' % dest)
+            self.assertNotEqual(0, rv, output)
+            self.assertIn('--no-database', output)
+            self.assertFalse(os.path.exists(dest))
+            rv, output = self.execute('hotcopy "%s" --no-database' % dest)
+            self.assertEqual(0, rv, output)
+            self.env.shutdown()
+
+    @unittest.skipIf(os.name == 'nt', 'Requires symbolic links')
+    def test_hotcopy_does_not_write_through_database_link(self):
+        self.env.shutdown()
+        os.symlink(self.path, self.path + '.link')
+        self.env.config.set('trac', 'database', 'sqlite:db/trac.db.link')
+        with TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, 'backup')
+            rv, output = self.execute('hotcopy "%s"' % dest)
+            self.assertNotEqual(0, rv, output)
+            self.assertIn('--no-database', output)
+            self.assertFalse(os.path.exists(dest))
+            rv, output = self.execute('hotcopy "%s" --no-database' % dest)
+            self.assertEqual(0, rv, output)
+            self.assertEqual([], os.listdir(os.path.join(dest, 'db')))
+            self.assertEqual([(2, 'kept')],
+                             self.env.db_query('SELECT * FROM sample'))
+
+    def test_backup_includes_committed_wal_data_only(self):
+        self.env.shutdown()
+        with closing(sqlite.connect(self.path)) as writer:
+            writer.execute('PRAGMA journal_mode=WAL')
+            writer.execute('PRAGMA wal_autocheckpoint=0')
+            writer.execute("INSERT INTO sample VALUES (3, 'committed')")
+            writer.commit()
+            writer.execute("INSERT INTO sample VALUES (4, 'pending')")
+            dest = self.env.backup()
+            self.assertGreater(os.path.getsize(self.path + '-wal'), 0)
+            self.assertTrue(writer.in_transaction)
+            with closing(sqlite.connect(dest)) as restored:
+                self.assertEqual([(2, 'kept'), (3, 'committed')],
+                                 restored.execute('SELECT * FROM sample '
+                                                  'ORDER BY id').fetchall())
+                self.assertEqual(('ok',), restored.execute(
+                    'PRAGMA integrity_check').fetchone())
+
+    def test_locked_backup_preserves_previous_snapshot(self):
+        dest = os.path.join(self.env.path, 'backup.db')
+        self.assertEqual(dest, self.env.backup(dest))
+        with closing(sqlite.connect(self.path)) as writer:
+            writer.execute("INSERT INTO sample VALUES (3, 'later')")
+            writer.commit()
+            writer.execute('BEGIN EXCLUSIVE')
+            with self.assertRaises(sqlite.OperationalError):
+                self.env.backup(dest)
+        with closing(sqlite.connect(dest)) as restored:
+            self.assertEqual([(2, 'kept')],
+                             restored.execute('SELECT * FROM sample').fetchall())
+
+    def test_backup_rejects_source_and_active_wal_destination(self):
+        with self.assertRaises(shutil.SameFileError):
+            self.env.backup(self.path)
+        dest = os.path.join(self.env.path, 'backup.db')
+        with closing(sqlite.connect(dest)) as other:
+            other.execute('PRAGMA journal_mode=WAL')
+            other.execute('CREATE TABLE destination (id INTEGER)')
+            other.commit()
+            with self.assertRaises(TracError):
+                self.env.backup(dest)
+        with closing(sqlite.connect(dest)) as restored:
+            self.assertEqual([], restored.execute(
+                'SELECT * FROM destination').fetchall())
+
+    def test_backup_to_directory(self):
+        directory = os.path.join(self.env.path, 'snapshots')
+        os.mkdir(directory)
+        self.assertEqual(directory, self.env.backup(directory))
+        dest = os.path.join(directory, os.path.basename(self.path))
+        with closing(sqlite.connect(dest)) as restored:
+            rows = restored.execute('SELECT * FROM sample').fetchall()
+            self.assertEqual([(2, 'kept')], rows)
+
+    @unittest.skipIf(os.name == 'nt', 'Requires symbolic links')
+    def test_backup_respects_directory_alias_but_not_file_links(self):
+        directory = os.path.join(self.env.path, 'snapshots')
+        os.mkdir(directory)
+        alias = directory + '.link'
+        os.symlink(directory, alias)
+        self.env.config.set('trac', 'backup_dir', alias)
+        snapshot = self.env.backup()
+        self.assertTrue(os.path.samefile(directory, os.path.dirname(snapshot)))
+        self.assertTrue(os.path.isfile(snapshot))
+
+        link = os.path.join(directory, os.path.basename(self.path))
+        os.symlink(snapshot, link)
+        missing = os.path.join(directory, 'missing')
+        dangling = os.path.join(directory, 'dangling')
+        os.symlink(missing, dangling)
+        with patch.object(sqlite, 'connect') as connect:
+            for dest in (link, directory, dangling):
+                with self.subTest(dest=dest), self.assertRaises(TracError):
+                    self.env.backup(dest)
+            connect.assert_not_called()
+        self.assertTrue(os.path.islink(link))
+        self.assertFalse(os.path.exists(missing))
+
+    def test_missing_backup_source_is_not_created(self):
+        self.env.shutdown()
+        os.remove(self.path)
+        dest = os.path.join(self.env.path, 'backup.db')
+        with self.assertRaises(sqlite.OperationalError):
+            self.env.backup(dest)
+        self.assertFalse(os.path.exists(self.path))
+        self.assertFalse(os.path.exists(dest))
+
+    def test_wal_report(self):
+        self.env.shutdown()
+        with closing(sqlite.connect(self.path)) as writer:
+            writer.execute('PRAGMA journal_mode=WAL')
+            writer.execute('INSERT INTO sample VALUES (3, zeroblob(8192))')
+            writer.commit()
+            size = os.path.getsize(self.path + '-wal')
+            self.assertGreater(size, 0)
+            stats = self._stats()
+            self.assertEqual('wal', stats['journal_mode'])
+            self.assertEqual(size, int(stats['wal_bytes']))
+            self.assertEqual(size, os.path.getsize(self.path + '-wal'))
+
+    @unittest.skipIf(os.name == 'posix' and os.getuid() == 0,
+                     'For root, os.access() always returns True')
+    def test_reject_readonly_database(self):
+        self.env.shutdown()
+        mode = os.stat(self.path).st_mode
+        try:
+            os.chmod(self.path, 0o444)
+            rv, output = self.execute('sqlite vacuum --yes')
+            self.assertEqual(2, rv, output)
+            self.assertIn('permissions', output)
+        finally:
+            os.chmod(self.path, mode)
+
+    def test_reject_other_backends_and_changed_path(self):
+        self._stats()  # Reuse this interactive session's connection pool.
+        other = os.path.join(self.env.path, 'other.db')
+        open(other, 'wb').close()
+        for uri in ('postgres://localhost/db', 'sqlite::memory:',
+                    'sqlite:other.db'):
+            self.env.config.set('trac', 'database', uri)
+            for cmd in ('sqlite stats', 'sqlite vacuum --yes'):
+                rv, output = self.execute(cmd)
+                self.assertEqual(2, rv, output)
+        self.assertEqual(0, os.path.getsize(other))
+
+    def test_reject_transaction_without_rolling_back(self):
+        with self.env.db_transaction as db:
+            db("INSERT INTO sample VALUES (3, 'pending')")
+            rv, output = self.execute('sqlite vacuum --yes')
+            self.assertEqual(2, rv, output)
+            self.assertIn('context already active', output)
+            self.assertTrue(db.in_transaction)
+            self.assertEqual([('pending',)], db('SELECT data FROM sample '
+                                                'WHERE id=3'))
+
+    def test_reject_low_space(self):
+        with patch('trac.env.shutil.disk_usage') as usage:
+            usage.return_value.free = 0
+            rv, output = self.execute('sqlite vacuum --yes')
+        self.assertEqual(2, rv, output)
+        self.assertIn('free bytes', output)
+        self.assertGreater(int(self._stats()['freelist_count']), 0)
+
+    def test_busy_writer(self):
+        with closing(sqlite.connect(self.path)) as writer:
+            writer.execute('BEGIN IMMEDIATE')
+            rv, output = self.execute('sqlite vacuum --yes')
+            self.assertEqual(2, rv, output)
+            self.assertIn('locked', output)
+            self.assertNotIn('VACUUM completed.', output)
+        self.assertGreater(int(self._stats()['freelist_count']), 0)
 
 
 class SQLiteConnectionTestCase(unittest.TestCase):
@@ -259,6 +544,7 @@ class SQLiteConnectionTestCase(unittest.TestCase):
 def test_suite():
     suite = unittest.TestSuite()
     suite.addTest(makeSuite(DatabaseFileTestCase))
+    suite.addTest(makeSuite(SQLiteAdminTestCase))
     if get_dburi().startswith('sqlite:'):
         suite.addTest(makeSuite(SQLiteConnectionTestCase))
     return suite

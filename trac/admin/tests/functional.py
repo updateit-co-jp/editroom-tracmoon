@@ -208,6 +208,25 @@ class TestPermissionsAuthorization(AuthorizationTestCaseSetup):
                                 "Manage Permissions and Groups")
 
 
+class TestPermissionFormWidth(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Keep permission inputs inside their forms on narrow screens."""
+        self._tester.go_to_admin("Permissions")
+        driver = tc.driver
+        window = driver.get_window_size()
+        try:
+            for width in (500, 540):
+                driver.set_window_size(width, 850)
+                for form_id in ('addperm', 'copyperm', 'addsubj'):
+                    with self.subTest(width=width, form=form_id):
+                        form = driver.find_element('id', form_id)
+                        self.assertLessEqual(
+                            form.get_property('scrollWidth'),
+                            form.get_property('clientWidth') + 1)
+        finally:
+            driver.set_window_size(window['width'], window['height'])
+
+
 class TestCreatePermissionGroup(FunctionalTestCaseSetup):
     def runTest(self):
         """Create a permissions group"""
@@ -283,6 +302,39 @@ class TestRemoveUserFromGroup(FunctionalTestCaseSetup):
         tc.formvalue('revokeform', 'sel', '%s:%s' % (authenticated, somegroup))
         tc.submit(formname='revokeform')
         tc.notfind('%s:%s' % (authenticated, somegroup))
+
+
+class TestGroupMembershipLabels(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Distinguish group members even when their names share a prefix."""
+        perm = PermissionSystem(self._testenv.get_trac_environment())
+        group = 'release-reviewers'
+        for suffix in ('01', '02'):
+            user = 'release-engineering-west-%s@example.invalid' % suffix
+            perm.grant_permission(user, group)
+            self.addCleanup(perm.revoke_permission, user, group)
+        self._tester.go_to_admin("Permissions")
+
+        driver = tc.driver
+        window = driver.get_window_size()
+        try:
+            for width in (1280, 500):
+                driver.set_window_size(width, 850)
+                with self.subTest(width=width):
+                    names, clipped = driver.execute_script("""
+                      const labels = [...document.querySelectorAll(
+                        "#grouplist label"
+                      )].filter(el => el.textContent.includes(
+                        "release-engineering-west-"
+                      ));
+                      return [labels.length, labels.filter(el =>
+                        !el.clientWidth || el.scrollWidth > el.clientWidth + 1
+                      ).map(el => el.textContent.trim())];
+                    """)
+                    self.assertEqual(2, names)
+                    self.assertEqual([], clipped)
+        finally:
+            driver.set_window_size(window['width'], window['height'])
 
 
 class TestCopyPermissions(FunctionalTestCaseSetup):
@@ -485,8 +537,7 @@ class RegressionTestTicket11069(FunctionalTestCaseSetup):
 
 class RegressionTestTicket11095(FunctionalTestCaseSetup):
     """Test for regression of https://trac.edgewall.org/ticket/11095
-    The permission is truncated if it overflows the available space (CSS)
-    and the full permission name is shown in the title on hover.
+    Keep the full permission name in the title on hover.
     """
     def runTest(self):
         self._tester.go_to_admin("Permissions")
@@ -554,10 +605,12 @@ def functionalSuite(suite=None):
     suite.addTest(TestLoggingToFile())
     suite.addTest(TestLoggingToFileNormal())
     suite.addTest(TestPermissionsAuthorization())
+    suite.addTest(TestPermissionFormWidth())
     suite.addTest(TestCreatePermissionGroup())
     suite.addTest(TestRemovePermissionGroup())
     suite.addTest(TestAddUserToGroup())
     suite.addTest(TestRemoveUserFromGroup())
+    suite.addTest(TestGroupMembershipLabels())
     suite.addTest(TestCopyPermissions())
     suite.addTest(TestPluginSettings())
     suite.addTest(TestPluginsAuthorization())

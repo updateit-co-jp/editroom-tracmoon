@@ -36,13 +36,218 @@ class TestAttachmentNonexistentParent(FunctionalTestCaseSetup):
                 r"Parent resource NonexistentPage doesn&#39;t exist</p>")
 
 
+class TestAttachmentEncodingHistory(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Back restores the applied encoding but keeps unsubmitted edits."""
+        from selenium.webdriver.common.keys import Keys
+        from selenium.webdriver.support.ui import Select, WebDriverWait
+
+        driver = tc.driver
+        if not driver.execute_script(
+                "return !!window.navigation && !!window.NavigateEvent && "
+                "'sourceElement' in NavigateEvent.prototype"):
+            self.skipTest("Navigation source element unavailable")
+
+        page = self._tester.create_wiki_page()
+        filename = self._tester.attach_file_to_wiki(
+            page, data='café', filename='accent.txt')
+        tc.go('%s/attachment/wiki/%s/%s' %
+              (self._tester.url, page, filename))
+
+        def encoding():
+            return driver.find_element('id', 'trac-viewer-encoding')
+
+        def text():
+            return driver.find_element('css selector', '#preview tbody').text
+
+        self.assertIn('café', text())
+        Select(encoding()).select_by_value('iso8859-1')
+        encoding().send_keys(Keys.TAB)
+        driver.switch_to.active_element.send_keys(Keys.ENTER)
+        WebDriverWait(driver, 5).until(
+            lambda d: 'encoding=iso8859-1' in d.current_url)
+        self.assertNotIn('café', text())
+        driver.back()
+        self.assertIn('café', text())
+        self.assertEqual('auto', encoding().get_property('value'))
+        driver.forward()
+        self.assertNotIn('café', text())
+        self.assertEqual('iso8859-1', encoding().get_property('value'))
+
+        Select(encoding()).select_by_value('system')
+        tc.follow(page)
+        driver.back()
+        self.assertEqual('system', encoding().get_property('value'))
+        self.assertNotIn('café', text())
+
+
 class TestAboutPage(FunctionalTestCaseSetup):
     def runTest(self):
         """Validate the About page."""
-        tc.follow(r"\bAbout Trac\b")
-        tc.find(r"<h1>About Trac</h1>")
+        tc.follow(r"\bAbout trac moon\b")
+        tc.find(r"<h1>About trac moon</h1>")
         tc.find(r"<h2>System Information</h2>")
         tc.find(r"<h2>Configuration</h2>")
+
+
+class TestSkipNavigation(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Bypass the repeated navigation with the keyboard."""
+        from selenium.webdriver.common.action_chains import ActionChains
+        from selenium.webdriver.common.keys import Keys
+
+        driver = tc.driver
+
+        def press(key):
+            ActionChains(driver).send_keys(key).perform()
+
+        def active_id():
+            return driver.switch_to.active_element.get_attribute('id')
+
+        tc.go(self._tester.url + '/wiki')
+        press(Keys.TAB)
+        self.assertEqual('trac-skip-nav', active_id())
+        self.assertTrue(driver.execute_script("""
+            const rect = document.activeElement.getBoundingClientRect();
+            return rect.top >= 0 && rect.bottom <= innerHeight;
+        """))
+        press(Keys.ENTER)
+        self.assertEqual('main', active_id())
+        press(Keys.TAB)
+        self.assertTrue(driver.execute_script("""
+            return document.activeElement.closest('#main') !== null;
+        """))
+
+
+class TestThemeToggle(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Switch all three themes from the footer and retain the choice."""
+        from selenium.webdriver.common.keys import Keys
+
+        driver = tc.driver
+        theme = ('return document.documentElement.getAttribute('
+                 '"data-trac-theme")')
+
+        def button():
+            return driver.find_element("css selector",
+                                       "[data-trac-theme-toggle]")
+
+        def check_mode(expected):
+            element = button()
+            active, = element.find_elements("css selector", "[data-mode]:not([hidden])")
+            self.assertEqual(expected, active.get_attribute("data-mode"))
+            icon = active.find_element("css selector", "svg")
+            self.assertEqual("true", icon.get_attribute("aria-hidden"))
+            self.assertEqual([20, 20], driver.execute_script("""
+                const rect = arguments[0].getBoundingClientRect();
+                return [rect.width, rect.height];
+            """, icon))
+            label = active.get_attribute("data-mode-label")
+            self.assertTrue(label)
+            self.assertEqual(label, element.accessible_name)
+            self.assertEqual(label, element.get_attribute("title"))
+
+        tc.go(self._tester.url + '/wiki')
+        driver.execute_script('localStorage.removeItem("trac.theme")')
+        driver.refresh()
+        window = driver.get_window_size()
+        try:
+            check_mode('system')
+            github = driver.find_element("css selector", '#footer .trac-github')
+            self.assertEqual(button(), driver.execute_script(
+                'return arguments[0].nextElementSibling', github))
+            button().send_keys(Keys.ENTER)
+            check_mode('light')
+            self.assertEqual('light', driver.execute_script(theme))
+            button().send_keys(Keys.SPACE)
+            check_mode('dark')
+            self.assertEqual('dark', driver.execute_script(theme))
+            tc.go(self._tester.url + '/about')
+            check_mode('dark')
+            self.assertEqual('rgb(16, 22, 42)', driver.execute_script(
+                'return getComputedStyle(document.body).backgroundColor'))
+            driver.set_window_size(320, window['height'])
+            self.assertTrue(driver.execute_script("""
+                const rect = arguments[0].getBoundingClientRect();
+                return rect.left >= 0 && rect.right <= innerWidth &&
+                       rect.width >= 36 && rect.height >= 36;
+            """, button()))
+            button().click()
+            check_mode('system')
+            self.assertEqual(
+                driver.execute_script(
+                    'return matchMedia("(prefers-color-scheme: dark)")'
+                    '.matches ? "dark" : "light"'),
+                driver.execute_script(theme))
+        finally:
+            driver.set_window_size(window['width'], window['height'])
+            driver.execute_script('localStorage.removeItem("trac.theme")')
+
+
+class TestCommonLayout(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Core layout works without jQuery, legacy form helpers still run."""
+        driver = tc.driver
+        tc.go(self._tester.url + '/search?q=x&noquickjump=1')
+        self.assertEqual('q', driver.switch_to.active_element.get_attribute('id'))
+        self.assertTrue(driver.execute_script("""
+            const close = document.querySelector('#warning .trac-close-msg');
+            if (!close || !close.offsetWidth) return false;
+            close.click();
+            return !close.closest('.system-message').offsetWidth;
+        """))
+        # Use the actual rendered layout scripts in a frame without plugins.
+        result = driver.execute_async_script("""
+            const done = arguments[0];
+            const scripts = Array.from(document.scripts);
+            function source(selector) {
+                return scripts.find(s => s.textContent.includes(selector))
+                              .outerHTML;
+            }
+            const frame = document.createElement('iframe');
+            frame.onload = () => setTimeout(() => {
+                const doc = frame.contentDocument;
+                const win = frame.contentWindow;
+                const close = doc.querySelector('.trac-close-msg');
+                const visible = close.offsetWidth > 0;
+                const focus = doc.activeElement.id;
+                close.click();
+                const state = [typeof win.jQuery, focus, visible,
+                    !close.parentElement.offsetWidth,
+                    doc.querySelector('.trac-target-new').target,
+                    doc.body.classList.contains('trac-has-js'),
+                    win.scrollY > 0];
+                frame.remove();
+                done(state);
+            }, 40);
+            frame.srcdoc = '<!doctype html><style>.trac-close-msg{' +
+                'display:none}</style>' + source('.trac-autofocus') +
+                '<body><input id="focus" class="trac-autofocus">' +
+                '<div class="system-message"><a href="#" ' +
+                'class="trac-close-msg">close</a></div>' +
+                '<a class="trac-target-new">settings</a>' +
+                '<div style="height:500px"></div><div class="trac-scroll" ' +
+                'style="height:500px"></div>' + source('trac-has-js');
+            document.body.appendChild(frame);
+        """)
+        self.assertEqual(['undefined', 'focus', True, True, '_blank', True,
+                          True], result)
+        tc.go(self._tester.url + '/timeline')
+        self.assertTrue(driver.execute_script("""
+            const field = document.getElementById('fromdate');
+            return field.classList.contains('hasDatepicker') &&
+                   field.autocomplete === 'off';
+        """))
+        tc.go(self._tester.url + '/admin/ticket/components')
+        self.assertTrue(driver.execute_script("""
+            const box = document.querySelector('.trac-disable-determinant');
+            const button = document.querySelector('.trac-disable');
+            if (!box || !button.disabled) return false;
+            box.click();
+            const enabled = !button.disabled;
+            box.click();
+            return enabled && button.disabled;
+        """))
 
 
 class TestErrorPage(FunctionalTestCaseSetup):
@@ -394,7 +599,11 @@ def functionalSuite(suite=None):
         import trac.tests.functional
         suite = trac.tests.functional.functionalSuite()
     suite.addTest(TestAttachmentNonexistentParent())
+    suite.addTest(TestAttachmentEncodingHistory())
     suite.addTest(TestAboutPage())
+    suite.addTest(TestSkipNavigation())
+    suite.addTest(TestThemeToggle())
+    suite.addTest(TestCommonLayout())
     suite.addTest(TestErrorPage())
     suite.addTest(RegressionTestTicket3833())
     suite.addTest(RegressionTestTicket5572())

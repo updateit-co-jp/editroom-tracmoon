@@ -266,6 +266,19 @@ tracopt.ticket.commit_updater.* = enabled
 }}}
 For more information, see the documentation of the `CommitTicketUpdater` component in the //Plugins// admin panel and the [trac:CommitTicketUpdater] page.
 
+=== Trac Moon: SVN commits starting with a ticket number ===
+
+In Trac Moon, a new SVN commit with a message such as `#123 Update documentation` or `#123: Update documentation` can add a comment containing a link such as `r456` to ticket 123. Only the first ticket number at the very start of the message is used. The feature does not change the ticket status, does not apply to Git, and does not backfill old revisions or act when a commit message is edited.
+
+Set up the SVN [#ExplicitSync post-commit hook] and enable the optional CommitTicketUpdater components as described above. Then configure:
+
+{{{#!ini
+[ticket]
+svn_commit_prefix_comment = true
+}}}
+
+The option defaults to `false`. Set it back to `false` to stop adding these comments. The SVN author must have `TICKET_APPEND` on the ticket, and the usual `commit_ticket_update_notify` setting controls notifications. If the normal updater already recognizes a command for the same ticket (e.g. `#123 Update documentation. Refs #123`), that command takes precedence and no second comment is added. If you only want the new prefix behavior, set both `commit_ticket_update_commands.close` and `commit_ticket_update_commands.refs` to empty values.
+
 == Troubleshooting
 
 === My trac-post-commit-hook doesn't work anymore #trac-post-commit-hook

@@ -3,6 +3,157 @@
   if (typeof _ == 'undefined')
     babel.Translations.load({}).install();
 
+  function copyCodeWithSelection(text) {
+    // Ordinary HTTP origins cannot use the Clipboard API. Run this
+    // synchronously during the button activation when it is unavailable.
+    const field = document.createElement("textarea");
+    field.className = "trac-code-copy-buffer";
+    field.readOnly = true;
+    field.value = text;
+    const active = document.activeElement;
+    const selection = window.getSelection();
+    const ranges = [];
+    for (let i = 0; i < selection.rangeCount; i++)
+      ranges.push(selection.getRangeAt(i).cloneRange());
+
+    document.body.append(field);
+    try {
+      field.focus({preventScroll: true});
+      field.select();
+      field.setSelectionRange(0, field.value.length);
+      return document.execCommand("copy");
+    } catch (error) {
+      return false;
+    } finally {
+      field.remove();
+      if (active)
+        active.focus({preventScroll: true});
+      selection.removeAllRanges();
+      for (const range of ranges)
+        selection.addRange(range);
+    }
+  }
+
+  async function copyCode(text) {
+    try {
+      if (navigator.clipboard &&
+          typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (error) {
+      // A browser can deny access even when the Clipboard API is exposed.
+    }
+    return copyCodeWithSelection(text);
+  }
+
+  function getWikiCodeText(source) {
+    if (source.tagName === "PRE")
+      return source.textContent;
+    const cells = source.querySelectorAll(":scope > tbody > tr > td:last-child");
+    const lines = Array.from(cells, cell => cell.textContent);
+    // Mimeview normally retains line endings in the cells. Renderers can
+    // also supply a list of lines without their terminators.
+    return lines.map((line, i) => i < lines.length - 1 && !line.endsWith("\n")
+                                ? line + "\n" : line).join("");
+  }
+
+  $(function() {
+    const selector = "pre.wiki, .wiki-code > .code > pre, " +
+                     ".wiki-code > table.code";
+    const enhanced = new WeakSet();
+
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    const ICONS = {
+      copy: ["M9 9h10v10H9z", "M5 15V5h10"],
+      done: ["M5 12.5l4.5 4.5L19 7.5"],
+      failed: ["M6 6l12 12", "M18 6L6 18"]
+    };
+
+    function createIcon(name) {
+      const svg = document.createElementNS(SVG_NS, "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("width", "16");
+      svg.setAttribute("height", "16");
+      svg.setAttribute("aria-hidden", "true");
+      svg.setAttribute("focusable", "false");
+      svg.setAttribute("class", "trac-code-copy-icon-" + name);
+      for (const d of ICONS[name]) {
+        const path = document.createElementNS(SVG_NS, "path");
+        path.setAttribute("d", d);
+        svg.append(path);
+      }
+      return svg;
+    }
+
+    function addCopyButton(source) {
+      if (enhanced.has(source) || !getWikiCodeText(source))
+        return;
+      enhanced.add(source);
+
+      // The button is placed inside a wrapper, since a scrollable block
+      // cannot hold an overlay that stays at its top right corner.
+      const block = source.matches("pre.wiki")
+        ? source : source.closest(".wiki-code");
+      const wrapper = document.createElement("div");
+      wrapper.className = "trac-code-block";
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "trac-code-copy";
+      const label = _("Copy to clipboard");
+      button.title = label;
+      button.setAttribute("aria-label", label);
+      button.append(createIcon("copy"), createIcon("done"),
+                    createIcon("failed"));
+      const status = document.createElement("span");
+      status.className = "trac-code-copy-status";
+      status.setAttribute("role", "status");
+      block.before(wrapper);
+      wrapper.append(block, status, button);
+
+      let copying = false;
+      let timer = null;
+      button.addEventListener("click", async function() {
+        if (copying)
+          return;
+        copying = true;
+        clearTimeout(timer);
+        button.removeAttribute("data-state");
+        status.textContent = "";
+        try {
+          const ok = await copyCode(getWikiCodeText(source));
+          button.dataset.state = ok ? "done" : "failed";
+          status.textContent = ok
+            ? _("Copied to clipboard")
+            : _("Copy failed. Select the code and copy it manually.");
+          button.title = status.textContent;
+          timer = setTimeout(function() {
+            button.removeAttribute("data-state");
+            button.title = label;
+            if (ok)
+              status.textContent = "";
+          }, ok ? 2000 : 5000);
+        } finally {
+          copying = false;
+        }
+      });
+    }
+
+    document.body.querySelectorAll(selector).forEach(addCopyButton);
+    // Ticket and Wiki previews replace their rendered HTML in place.
+    new MutationObserver(function(records) {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node.nodeType !== Node.ELEMENT_NODE || !node.isConnected)
+            continue;
+          if (node.matches(selector))
+            addCopyButton(node);
+          node.querySelectorAll(selector).forEach(addCopyButton);
+        }
+      }
+    }).observe(document.body, {childList: true, subtree: true});
+  });
+
   $.fn.addAnchor = function(title) {
     title = title || _("Link here");
     return this.filter("*[id]").each(function() {
@@ -163,7 +314,7 @@
     });
   };
 
-  $.loadStyleSheet = function(href, type) {
+  $.loadStyleSheet = function(href, type, media, dark) {
     type = type || "text/css";
     $(function() {
       var link;
@@ -177,11 +328,15 @@
       });
       if (link !== undefined)
         return;
-      if (document.createStyleSheet) { // MSIE
+      if (document.createStyleSheet && !media && !dark) { // MSIE
         document.createStyleSheet(href);
       } else {
-        $("<link rel='stylesheet' type='" + type + "' href='" + href + "' />")
-          .appendTo("head");
+        link = $("<link>", {rel: "stylesheet", type: type, href: href});
+        if (media)
+          link.attr("media", media);
+        if (dark)
+          link.attr("data-trac-dark-stylesheet", "");
+        link.appendTo("head");
       }
     });
   };

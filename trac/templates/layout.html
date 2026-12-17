@@ -39,6 +39,10 @@
     #     endfor
     #   endif
 
+    #   if chrome.font_css:
+    <style>${chrome.font_css}</style>
+    #   endif
+
     <noscript>
       <style>
         .trac-noscript { display: none !important }
@@ -63,38 +67,55 @@
     #   endfor
 
     <script>
-      jQuery(function($) {
+      document.addEventListener("DOMContentLoaded", function() {
         # if chrome.warnings or chrome.notices:
-        $(".trac-close-msg").show().click(function () {
-          $(this).closest(".system-message").hide();
-          return false;
+        document.querySelectorAll(".trac-close-msg").forEach(function(link) {
+          link.style.display = "inline";
+          link.addEventListener("click", function(event) {
+            event.preventDefault();
+            event.stopPropagation();
+            const message = link.closest(".system-message");
+            if (message) message.style.display = "none";
+          });
         });
         # endif
-        $(".trac-autofocus").focus();
-        $(".trac-target-new").attr("target", "_blank");
-        if ($.ui) { /* is jquery-ui added? */
-          $(".trac-datepicker:not([readonly])")
-            .prop("autocomplete", "off").datepicker();
-          // Input current date when today is pressed.
-          var _goToToday = $.datepicker._gotoToday;
-          $.datepicker._gotoToday = function(id) {
-            _goToToday.call(this, id);
-            this._selectDate(id)
-          };
-          $(".trac-datetimepicker:not([readonly])")
-            .prop("autocomplete", "off").datetimepicker();
-        }
-        $(".trac-disable").disableSubmit(".trac-disable-determinant");
-        setTimeout(function() { $(".trac-scroll").scrollToTop() }, 1);
-        $(".trac-disable-on-submit").disableOnSubmit();
-      });
+        document.querySelectorAll(".trac-autofocus").forEach(el => el.focus());
+        document.querySelectorAll(".trac-target-new").forEach(link => {
+          link.target = "_blank";
+        });
+        setTimeout(function() {
+          const target = document.querySelector(".trac-scroll");
+          if (target)
+            window.scrollTo(0, target.getBoundingClientRect().top + window.scrollY);
+        }, 1);
+      }, {once: true});
+
+      // Keep jQuery UI and Trac's form plugins on their original ready queue.
+      if (window.jQuery) {
+        jQuery(function($) {
+          if ($.ui) {
+            $(".trac-datepicker:not([readonly])")
+              .prop("autocomplete", "off").datepicker();
+            // Input current date when today is pressed.
+            var _goToToday = $.datepicker._gotoToday;
+            $.datepicker._gotoToday = function(id) {
+              _goToToday.call(this, id);
+              this._selectDate(id);
+            };
+            $(".trac-datetimepicker:not([readonly])")
+              .prop("autocomplete", "off").datetimepicker();
+          }
+          $(".trac-disable").disableSubmit(".trac-disable-determinant");
+          $(".trac-disable-on-submit").disableOnSubmit();
+        });
+      }
     </script>
     <!--   # include 'site_head.html' (layout.html) -->
     #   include 'site_head.html' ignore missing
     <!--   end of site_head.html -->
     <!-- # endblock head (content inherited from layout.html) -->
     # endblock head
-    ## jinjacheck: "got (title meta meta meta link noscript link script script script )" OK
+    ## jinjacheck: "got (title meta meta meta link style noscript link script script script )" OK
   </head>
 
   <body>
@@ -124,14 +145,21 @@
 
     ------------------------------------------------------------------ #}
     <script type="text/javascript">
-      jQuery("body").addClass("trac-has-js");
+      document.body.classList.add("trac-has-js");
     </script>
     #   if chrome.late_links:
     <script>
       #   for link in chrome.late_links.get('stylesheet', []):
-      jQuery.loadStyleSheet("${link.href}", "${link.type}");
+      jQuery.loadStyleSheet(${to_json(link.href)|safe}, ${to_json(link.type)|safe},
+                            ${to_json(link.get('media', ''))|safe},
+                            ${to_json('data-trac-dark-stylesheet' in link)|safe});
       #   endfor
     </script>
+    <noscript>
+      #   for link in chrome.late_links.get('stylesheet', []):
+      <link rel="stylesheet" ${link|htmlattr} />
+      #   endfor
+    </noscript>
     #   endif
     #   if chrome.late_script_data:
     <script>
@@ -147,6 +175,7 @@
     #   endfor
 
     #   if 'alternate' in chrome.links:
+    #   set format_labels = {'txt': 'TXT', 'csv': 'CSV', 'tab': 'TSV'}
     <div id="altlinks">
       <h3>${_("Download in other formats:")}</h3>
       <ul>
@@ -154,7 +183,7 @@
         <li class="${first_last(loop.index0, chrome.links.alternate)}">
           <a rel="nofollow" href="${link.href}"
              ${{'class': classes(link.class)}|htmlattr}>
-            ${link.title}</a>
+            ${format_labels.get(link.class|string, link.title)}</a>
         </li>
         # endfor
       </ul>

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 #
 # Copyright (C) 2003-2026 Edgewall Software
+# Copyright (c) 2006-2026 update it, Inc.
 # All rights reserved.
 #
 # This software is licensed as described in the file COPYING, which
@@ -11,9 +12,9 @@
 # individuals. For the exact contribution history, see the revision
 # history and logs, available at https://trac.edgewall.org/log/.
 
-from pkg_resources import DistributionNotFound, get_distribution
+from importlib.metadata import PackageNotFoundError, version
 
 try:
-    __version__ = get_distribution('Trac').version
-except DistributionNotFound:
-    __version__ = '1.7.1'
+    __version__ = version('Trac')
+except PackageNotFoundError:
+    __version__ = '1.8.0.dev0'

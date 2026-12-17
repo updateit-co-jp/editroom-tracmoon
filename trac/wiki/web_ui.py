@@ -16,7 +16,7 @@
 # Author: Jonas Borgström <jonas@edgewall.com>
 #         Christopher Lenz <cmlenz@gmx.de>
 
-import pkg_resources
+from itertools import islice
 import re
 
 from trac.attachment import AttachmentModule, Attachment
@@ -27,13 +27,13 @@ from trac.perm import IPermissionPolicy, IPermissionRequestor
 from trac.resource import *
 from trac.search import ISearchSource, search_to_sql, shorten_result
 from trac.timeline.api import ITimelineEventProvider
-from trac.util import as_int, get_reporter_id
+from trac.util import as_int, get_reporter_id, resource_filename
 from trac.util.datefmt import from_utimestamp, to_utimestamp
 from trac.util.html import tag
 from trac.util.text import shorten_line
 from trac.util.translation import _, tag_
 from trac.versioncontrol.diff import get_diff_options, diff_blocks
-from trac.web.api import HTTPBadRequest, IRequestHandler
+from trac.web.api import HTTPBadRequest, IRequestHandler, arg_list_to_args
 from trac.web.chrome import (Chrome, INavigationContributor, ITemplateProvider,
                              accesskey, add_ctxtnav, add_link,
                              add_notice, add_script, add_stylesheet,
@@ -192,7 +192,7 @@ class WikiModule(Component):
         return []
 
     def get_templates_dirs(self):
-        return [pkg_resources.resource_filename('trac.wiki', 'templates')]
+        return [resource_filename('trac.wiki', 'templates')]
 
     # Internal methods
 
@@ -285,11 +285,15 @@ class WikiModule(Component):
         version = req.args.getint('version')
         old_version = req.args.getint('old_version', version)
 
-        with self.env.db_transaction:
+        with self.env.db_transaction as db:
             if version and old_version and version > old_version:
-                # delete from `old_version` exclusive to `version` inclusive:
-                for v in range(old_version, version):
-                    page.delete(v + 1)
+                # Only visit stored versions in (old_version, version].
+                for (v,) in db("""
+                        SELECT version FROM wiki
+                        WHERE name=%s AND version>%s AND version<=%s
+                        ORDER BY version
+                        """, (page.name, max(0, old_version), version)):
+                    page.delete(v)
             else:
                 # only delete that `version`, or the whole page if `None`
                 page.delete(version)
@@ -333,7 +337,7 @@ class WikiModule(Component):
             warn = _("The page %(name)s already exists.", name=new_name)
         if warn:
             add_warning(req, warn)
-            return self._render_confirm_rename(req, page, new_name)
+            return self._render_confirm_rename(req, page, new_name, redirect)
 
         with self.env.db_transaction as db:
             page.rename(new_name)
@@ -415,11 +419,12 @@ class WikiModule(Component):
         self._wiki_ctxtnav(req, page)
         return 'wiki_delete.html', data
 
-    def _render_confirm_rename(self, req, page, new_name=None):
+    def _render_confirm_rename(self, req, page, new_name=None, redirect=False):
         req.perm(page.resource).require('WIKI_RENAME')
 
         data = self._page_data(req, page, 'rename')
         data['new_name'] = new_name if new_name is not None else page.name
+        data['redirect'] = bool(redirect)
         self._wiki_ctxtnav(req, page)
         return 'wiki_rename.html', data
 
@@ -532,7 +537,10 @@ class WikiModule(Component):
                 page.text = old_page.text
                 comment = _("Reverted to version %(version)s.",
                             version=version)
-        if action in ('preview', 'diff'):
+        # A rejected save returns to the editor as 'edit', not 'preview'.
+        if action in ('preview', 'diff') or (
+                action == 'edit' and req.method == 'POST' and
+                'WIKI_CHANGE_READONLY' in req.perm(page.resource)):
             page.readonly = 'readonly' in req.args
 
         author = get_reporter_id(req, 'author')
@@ -596,18 +604,67 @@ class WikiModule(Component):
         return 'wiki_edit_comment.html', data
 
     def _render_history(self, req, page):
-        """Extract the complete history for a given page.
-
-        This information is used to present a changelog/history for a given
-        page.
-        """
+        """Display the history of a wiki page."""
         if not page.exists:
             raise TracError(_("Page %(name)s does not exist", name=page.name))
 
         data = self._page_data(req, page, 'history')
 
+        page_size = req.args.as_int('max', 100, min=0, max=1000)
+
+        def visible_history(limit=None):
+            before = None
+            while True:
+                count = 0
+                for row in page.get_history(limit, before=before):
+                    count += 1
+                    before = row[0]
+                    if 'WIKI_VIEW' in req.perm(page.resource(version=before)):
+                        yield row
+                if limit is None or count < limit or before <= 1:
+                    return
+                # Hidden versions may leave the page short. Resume below
+                # the last fetched version, even if versions were deleted.
+                limit = min(1000, max(100, limit * 2))
+
+        history_page = 1
+        if req.path_info != '/wiki':
+            # match_request stores the Wiki page name in req.args['page'].
+            history_page = arg_list_to_args(req.arg_list).as_int('page', 1,
+                                                               min=1)
+        if page_size:
+            def get_page(number):
+                offset = (number - 1) * page_size
+                end = offset + page_size + 1
+                return list(islice(visible_history(end), offset, end))
+
+            items = []
+            if (history_page - 1) * page_size < page.version:
+                items = get_page(history_page)
+            if not items and history_page > 1:
+                add_warning(req, _("Page %(page)s is out of range.",
+                                   page=history_page))
+                history_page = 1
+                items = get_page(history_page)
+
+            def history_href(number):
+                return req.href.wiki(page.name, action='history',
+                                     version=page.version, page=number,
+                                     max=page_size)
+
+            if history_page > 1:
+                add_link(req, 'prev', history_href(history_page - 1),
+                         _('Previous Page'))
+            if len(items) > page_size:
+                add_link(req, 'next', history_href(history_page + 1),
+                         _('Next Page'))
+            prevnext_nav(req, _('Previous Page'), _('Next Page'))
+            revisions = items[:page_size]
+        else:
+            revisions = visible_history()
+
         history = []
-        for version, date, author, comment in page.get_history():
+        for version, date, author, comment in revisions:
             history.append({
                 'version': version,
                 'date': date,
@@ -633,7 +690,7 @@ class WikiModule(Component):
                 conversion_href = req.href.wiki(page.name, version=version,
                                                 format=conversion.key)
                 add_link(req, 'alternate', conversion_href, conversion.name,
-                         conversion.in_mimetype)
+                         conversion.in_mimetype, conversion.key)
 
         data = self._page_data(req, page)
         if page.name == self.START_PAGE:
@@ -641,11 +698,15 @@ class WikiModule(Component):
 
         ws = WikiSystem(self.env)
         context = web_context(req, page.resource)
-        higher, related = [], []
+        higher, related, templates = [], [], []
         if not page.exists:
             if 'WIKI_CREATE' not in req.perm(page.resource):
                 raise ResourceNotFound(_("Page %(name)s not found",
                                          name=page.name))
+            prefix = self.PAGE_TEMPLATES_PREFIX
+            templates = [template[len(prefix):]
+                         for template in ws.get_pages(prefix)
+                         if 'WIKI_VIEW' in req.perm(self.realm, template)]
             formatter = OneLinerFormatter(self.env, context)
             if '/' in page.name:
                 parts = page.name.split('/')
@@ -673,18 +734,13 @@ class WikiModule(Component):
             if version is not None:
                 for hist in latest_page.get_history():
                     v = hist[0]
-                    if v != version:
-                        if v < version:
-                            if not prev_version:
-                                prev_version = v
-                                break
-                        else:
-                            next_version = v
-
-        prefix = self.PAGE_TEMPLATES_PREFIX
-        templates = [template[len(prefix):]
-                     for template in ws.get_pages(prefix)
-                     if 'WIKI_VIEW' in req.perm(self.realm, template)]
+                    if v == version or \
+                            'WIKI_VIEW' not in req.perm(page.resource(version=v)):
+                        continue
+                    if v < version:
+                        prev_version = v
+                        break
+                    next_version = v
 
         # -- prev/up/next links
         if prev_version:

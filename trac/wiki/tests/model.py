@@ -80,6 +80,19 @@ class WikiPageTestCase(unittest.TestCase):
         self.assertIsNone(page.time)
         self.assertEqual('<WikiPage None>', repr(page))
 
+    def test_history_before_version_respects_gaps_and_page_version(self):
+        page = WikiPage(self.env, 'TestPage')
+        for version in range(1, 6):
+            page.text = 'Contents %d' % version
+            page.save('author', 'comment')
+        page.delete(3)
+        page = WikiPage(self.env, 'TestPage', 4)
+
+        self.assertEqual([4, 2, 1], [r[0] for r in page.get_history(before=6)])
+        self.assertEqual([2, 1], [r[0] for r in page.get_history(before=4)])
+        self.assertEqual([1], [r[0] for r in page.get_history(1, 1, before=4)])
+        self.assertEqual([], list(page.get_history(before=1)))
+
     def test_existing_page(self):
         t = datetime(2001, 1, 1, 1, 1, 1, 0, utc)
         self.env.db_transaction(

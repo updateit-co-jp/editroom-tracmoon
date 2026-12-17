@@ -23,10 +23,10 @@
       jQuery(function($) {
         $("#verlist").addSelectAllCheckboxes();
       # if view == 'detail':
-        $("#description").autoPreview("${href.wiki_render()}", {
+        TracPreview.autoPreview("#description", "${href.wiki_render()}", {
             realm: "${version.resource.realm}",
             id: ${to_json(version.resource.id)|safe}
-          }, $("#preview").showOnPreview());
+          }, TracPreview.showOnPreview("#preview"));
       # endif
       });
     </script>

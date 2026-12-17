@@ -42,7 +42,7 @@ from trac.config import BoolOption, Option
 from trac.core import Component, implements
 from trac.notification.api import NotificationSystem
 from trac.perm import PermissionCache
-from trac.resource import Resource
+from trac.resource import Resource, ResourceNotFound
 from trac.ticket import Ticket
 from trac.ticket.notification import TicketChangeEvent
 from trac.util import as_int
@@ -138,6 +138,16 @@ class CommitTicketUpdater(Component):
     notify = BoolOption('ticket', 'commit_ticket_update_notify', 'true',
         """Send ticket change notification when updating a ticket.""")
 
+    svn_prefix_comment = BoolOption('ticket', 'svn_commit_prefix_comment',
+        'false',
+        """Add a revision link as a ticket comment when a new Subversion
+        commit message starts with a ticket number such as `#123`.
+        The committer must have TICKET_APPEND. Explicit commit updater
+        commands take precedence for the same ticket.
+        (Trac Moon)""")
+
+    svn_ticket_prefix_re = re.compile(r'#([0-9]{1,19})(?=$|[\s:：,、.。;；])')
+
     ticket_prefix = '(?:#|(?:ticket|issue|bug)[: ]?)'
     ticket_reference = ticket_prefix + \
                        '[0-9]+(?:#comment:([0-9]+|description))?'
@@ -158,11 +168,63 @@ class CommitTicketUpdater(Component):
     # IRepositoryChangeListener methods
 
     def changeset_added(self, repos, changeset):
-        if self._is_duplicate(changeset):
+        duplicate = self._is_duplicate(changeset)
+        if duplicate and not self.svn_prefix_comment:
             return
-        tickets = self._parse_message(changeset.message)
-        comment = self.make_ticket_comment(repos, changeset)
-        self._update_tickets(tickets, changeset, comment, datetime_now(utc))
+        tickets = self._parse_message(changeset.message or '')
+        if not duplicate and tickets:
+            comment = self.make_ticket_comment(repos, changeset)
+            self._update_tickets(tickets, changeset, comment, datetime_now(utc))
+        if self.svn_prefix_comment:
+            self._add_svn_prefix_comment(repos, changeset, tickets)
+
+    def _add_svn_prefix_comment(self, repos, changeset, explicit_tickets):
+        match = self.svn_ticket_prefix_re.match(changeset.message or '')
+        if not match or not changeset.author:
+            return
+        ticket_id = int(match[1])
+        if not 0 < ticket_id < 2 ** 63 or ticket_id in explicit_tickets:
+            return
+
+        # Importing these classes does not load the optional SVN bindings.
+        from tracopt.versioncontrol.svn.svn_fs import (
+            SubversionRepository, SvnCachedRepository)
+        if not isinstance(repos, (SubversionRepository, SvnCachedRepository)):
+            return
+        # Identify the revision by the SVN repository UUID, not by the
+        # repository name, so scoped repositories and separate hook
+        # processes share the same marker.
+        uuid, uid_rev = repos.get_changeset_uid(changeset.rev)
+        marker = 'svn_prefix_comment:%s:%s:%d' % (uuid, uid_rev, ticket_id)
+
+        rev = str(changeset.rev)
+        target = rev + '/' + repos.reponame if repos.reponame else rev
+        comment = '[changeset:"%s" r%s]' % (target, rev)
+        author = self._authname(changeset)
+        date = datetime_now(utc)
+        try:
+            with self.env.db_transaction as db:
+                ticket = Ticket(self.env, ticket_id)
+                if 'TICKET_APPEND' not in PermissionCache(self.env, author)(
+                        ticket.resource):
+                    return
+                # Keep retries and scoped repositories idempotent even when
+                # each invocation runs a separate trac-admin process.
+                # SYSTEM is a reserved word on MySQL.
+                system = db.quote('system')
+                if db("SELECT 1 FROM %s WHERE name=%%s" % system,
+                      (marker,)):
+                    return
+                ticket.save_changes(author, comment, date)
+                db("INSERT INTO %s (name, value) VALUES (%%s, %%s)" % system,
+                   (marker, '1'))
+            self._notify(ticket, date, changeset.author, comment)
+        except ResourceNotFound:
+            self.log.info("SVN revision %s refers to missing ticket #%d",
+                          rev, ticket_id)
+        except Exception as e:
+            self.log.error("Failure adding SVN revision %s to ticket #%d: %s",
+                           rev, ticket_id, exception_to_unicode(e))
 
     def changeset_modified(self, repos, changeset, old_changeset):
         if self._is_duplicate(changeset):

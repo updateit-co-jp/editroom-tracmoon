@@ -29,13 +29,13 @@
       jQuery(function($) {
         $('th.trac-graph, td.trac-graph').show();
         var canvas = $('<canvas>').css({width: '${graph.columns * 2}em',
-                                        height: '${len(items) * 2}em'})
+                                        height: '${len(items) * 1.6}em'})
                                   .appendTo('td.trac-graph')[0];
         canvas.width = $(canvas).width();
         canvas.height = $(canvas).height();
         if (typeof(G_vmlCanvasManager) != 'undefined')
           canvas = G_vmlCanvasManager.initElement(canvas);
-        $.paintLogGraph(graph, canvas);
+        paintLogGraph(graph, canvas);
       });
     </script>
     #   endif
@@ -218,11 +218,15 @@
                 </a>
               </td>
               <td class="rev">
+                # if item.existing_rev is not none:
                 <a href="${href.browser(reponame, item.path,
                                         rev=item.existing_rev)}"
                    title="${_('Browse at revision %(rev)s',
                               rev=display_rev(item.existing_rev))}">
                   @${display_rev(item.existing_rev)}</a>
+                # else:
+                @${display_rev(item.rev)}
+                # endif
                 # if item.change == 'delete':
                 <a class="chgset" href="${href.changeset(item.rev)}"
                    title="${_('View removal changeset [%(rev)s]',

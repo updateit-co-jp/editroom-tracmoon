@@ -63,6 +63,31 @@ form.addnew span.hint {
 form.addnew p.help { margin-top: 0.5em; }
 form.addnew br { display: none; }
 
+/* Permission forms share the available width with the admin tabs. */
+@media screen and (max-width: 40em) {
+ :is(#addperm, #copyperm, #addsubj) fieldset {
+  min-width: 0;
+  overflow-wrap: anywhere;
+ }
+ :is(#addperm, #copyperm, #addsubj) .field {
+  max-width: 100%;
+  padding-right: 0;
+  white-space: normal;
+ }
+ :is(#addperm, #copyperm, #addsubj) .field :is(input, select) {
+  box-sizing: border-box;
+  max-width: 100%;
+  margin-inline: 0;
+ }
+}
+@media screen and (max-width: 32em) {
+ #tabcontent:has(#addperm) {
+  clear: left;
+  margin-left: 0;
+  padding-left: 0;
+ }
+}
+
 table.listing { clear: none; }
 table.listing .default { text-align: center; width: 1% }
 table.listing .num { text-align: right; width: 1% }
@@ -96,7 +121,7 @@ table.listing .num { text-align: right; width: 1% }
 .plugin .listing td.trac-module { background: #fcfcfc; }
 .plugin .listing td { background: #fff; }
 .trac-heading { margin: 0; }
-.trac-name { font-family: monospace; }
+.trac-name { font-family: var(--trac-font-mono-configured, monospace); }
 .trac-toggler { color: #000; font-weight: normal; }
 .trac-toggler :link, .trac-toggler :visited,
 .trac-toggler :link:hover, .trac-toggler :visited:hover { border: none; padding: 0; }
@@ -114,11 +139,19 @@ table.trac-pluglist td { padding-left: 1em; }
 
 /* Perm Panel */
 #permlist { margin-bottom: 2em; }
+/* Keep names distinguishable when only the suffix differs. */
+#permlist, #grouplist {
+ table-layout: fixed;
+ min-width: 15em;
+ overflow-wrap: anywhere;
+}
+#permlist th, #grouplist th { white-space: normal }
+#permlist th:first-child, #grouplist th:first-child { width: 28% }
 #permlist label, #grouplist label {
- float: left;
- width: 13em;
- overflow: hidden;
- text-overflow: ellipsis;
- padding: 0;
- white-space: nowrap;
+ display: inline-flex;
+ align-items: baseline;
+ vertical-align: top;
+ gap: .25em;
+ min-width: min(13em, 100%);
+ max-width: 100%;
 }

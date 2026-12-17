@@ -12,15 +12,18 @@
 <!DOCTYPE html>
 <html lang="${trac_lang}"> {# jinjacheck: "attribute lang" OK #}
   <head>
+    <script src="${chrome.htdocs_location}js/theme.js"></script>
+    ## jinjacheck: "got (script" OK
     <!-- # block head (placeholder in theme.html) -->
     # block head
     # endblock head
     <!-- # endblock head (placeholder in theme.html) -->
   </head> {# jinjacheck: "()" OK #}
 
-  <body>
+  <body class="trac-layout">
     # block body
     <!-- # block body (content inherited from theme.html) -->
+    <a id="trac-skip-nav" class="noprint" href="#main">${_("Skip to main content")}</a>
     <!--   # include 'site_header.html' (theme.html) -->
     #   include 'site_header.html' ignore missing
     <!--   end of site_header.html -->
@@ -71,16 +74,20 @@
 
     <div id="banner">
       <div id="header">
-        # if chrome.logo.src:
+        # set header_logo_src = chrome.logo.header_src or chrome.logo.src
+        # if header_logo_src:
         <a id="logo"
            href="${chrome.logo.link or
                  href.wiki('TracIni') + '#header_logo-section'}">
           <img ${{
-               'src': chrome.logo.src,
+               'src': header_logo_src,
                'alt': chrome.logo.alt,
+               'class': 'trac-moon-logo' if chrome.logo.header_src else none,
+               'data-trac-dark-src': chrome.logo.header_dark_src or none,
                'height': chrome.logo.height,
                'width': chrome.logo.width,
-               }|htmlattr} /></a>
+               }|htmlattr} />
+        </a>
         ## jinjacheck: "attribute alt" OK
         ## jinjacheck: "attribute src" OK
         # else:
@@ -101,7 +108,7 @@
     </div>
     ${navigation('mainnav')}
 
-    <div id="main"
+    <div id="main" role="main" tabindex="-1"
          ${{'class': {
          'uisymbols': req.session.get('ui.use_symbols'),
          'uinohelp': req.session.get('ui.hide_help'),
@@ -142,26 +149,28 @@
       <!-- # endblock content (placeholder in theme.html) -->
     </div>
 
-    <div id="footer"><hr/>
-      <a id="tracpowered" href="https://trac.edgewall.org/"
-         ><img src="${chrome.htdocs_location}trac_logo_mini.png" height="30"
-               width="107" alt="${_('Trac Powered')}"/></a>
+    <div id="footer" role="contentinfo"><hr/>
       <p class="left">
-        # set trac_version
-        <a href="${href.about()}"><strong>Trac ${trac.version}</strong></a>
-        <br />
-        # endset
-        # set eo
-        <a href="http://www.edgewall.org/">Edgewall Software</a>
-        # endset
-        # trans trac_version, eo
-
-        Powered by ${trac_version}
-        By ${eo}.
-
-        # endtrans
+        <a href="${href.about()}"><strong>trac moon ${trac.version}</strong></a>
+        by <a href="https://www.updateit.co.jp" target="_blank"
+              rel="noopener noreferrer">update it, Inc.</a>
       </p>
-      <p class="right">${chrome.footer}</p>
+      <p class="right">${chrome.footer}
+        # import 'theme_icons.html' as theme_icons
+        <button type="button" class="trac-button trac-theme-toggle"
+                data-trac-theme-toggle="" hidden="hidden"
+                aria-label="${_("Theme: System")}" title="${_("Theme: System")}">
+          <span data-mode="system" data-mode-label="${_("Theme: System")}">
+            ${theme_icons.theme_icon('system')}
+          </span>
+          <span data-mode="light" data-mode-label="${_("Theme: Light")}" hidden="hidden">
+            ${theme_icons.theme_icon('light')}
+          </span>
+          <span data-mode="dark" data-mode-label="${_("Theme: Dark")}" hidden="hidden">
+            ${theme_icons.theme_icon('dark')}
+          </span>
+        </button>
+      </p>
     </div>
     <!--   # include 'site_footer.html' (theme.html) -->
     # include 'site_footer.html' ignore missing

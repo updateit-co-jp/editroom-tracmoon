@@ -13,12 +13,10 @@
 # individuals. For the exact contribution history, see the revision
 # history and logs, available at https://trac.edgewall.org/.
 
-import sys
 import getopt
-import locale
-
-import pkg_resources
-pkg_resources.require('Trac')
+import io
+import os
+import sys
 
 from trac.config import Configuration
 from trac.ticket.default_workflow import parse_workflow_config
@@ -80,8 +78,9 @@ digraph G {
             label += attributes['operations']
         if show_perms:
             label += attributes['permissions']
-        if 'set_resolution' in attributes:
-            label += ['(' + attributes['set_resolution'] + ')']
+        resolutions = attributes.get('set_resolution')
+        if resolutions:
+            label.append('(%s)' % ', '.join(resolutions))
         for oldstate in attributes['oldstates']:
             color = color_scheme.get_color(attributes['label'])
             digraph_lines.append(
@@ -137,10 +136,26 @@ if __name__ == '__main__':
         usage(sys.stderr)
         sys.stderr.flush()
         sys.exit(1)
+    if len(args) > 2:
+        sys.stderr.write('Syntax error: too many positional arguments.\n')
+        usage(sys.stderr)
+        sys.exit(1)
     ini_filename = args[0]
-    if len(args) > 1:
-        output = open(args[1], 'w', encoding='utf-8')
+    if len(args) == 1:
+        main(ini_filename, sys.stdout, show_ops, show_perms)
     else:
-        output = sys.stdout
+        output_path = args[1]
+        try:
+            same_file = os.path.samefile(ini_filename, output_path)
+        except FileNotFoundError:
+            same_file = False
+        if same_file:
+            sys.stderr.write('Output must not overwrite the input '
+                             'configuration.\n')
+            sys.exit(1)
 
-    main(ini_filename, output, show_ops, show_perms)
+        # Parse before opening the output so an invalid input cannot erase it.
+        rendered = io.StringIO()
+        main(ini_filename, rendered, show_ops, show_perms)
+        with open(output_path, 'w', encoding='utf-8') as output:
+            output.write(rendered.getvalue())

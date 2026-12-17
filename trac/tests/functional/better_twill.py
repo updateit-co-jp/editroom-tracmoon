@@ -42,6 +42,8 @@ except ImportError:
 
 
 _tidy_options = {
+    # PyTidyLib defaults to HTML 4.01 Strict, but Trac renders HTML5.
+    'doctype': 'html5',
     'escape-scripts': 0,
     'drop-empty-elements': 0,
 }
@@ -180,19 +182,25 @@ if selenium:
                     time.sleep(3)
 
         def close(self):
-            if self.tmpdir:
-                rmtree(self.tmpdir)
-                self.tmpdir = None
-            if self.driver:
-                self.driver.quit()
-                self.driver = None
-            if self.proxy_server:
-                self.proxy_server.shutdown()
-                self.proxy_server.server_close()
-                self.proxy_server = None
-            if self.proxy_thread:
-                self.proxy_thread.join()
-                self.proxy_thread = None
+            try:
+                if self.driver:
+                    driver, self.driver = self.driver, None
+                    driver.quit()
+            finally:
+                if self.proxy_server:
+                    # shutdown() waits for serve_forever() to return. Do
+                    # not wait if startup failed before its thread started.
+                    if self.proxy_thread:
+                        self.proxy_server.shutdown()
+                    # Wait for request handlers before deleting responses.
+                    self.proxy_server.server_close()
+                    self.proxy_server = None
+                if self.proxy_thread:
+                    self.proxy_thread.join()
+                    self.proxy_thread = None
+                if self.tmpdir:
+                    rmtree(self.tmpdir)
+                    self.tmpdir = None
 
         def go(self, url):
             url = self._urljoin(url)

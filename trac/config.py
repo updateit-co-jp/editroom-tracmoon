@@ -127,10 +127,9 @@ class UnicodeConfigParser(ConfigParser):
         parser._sections = copy.copy(self._sections)
         return parser
 
-    def __deepcopy__(self, memo):
-        parser = self.__class__()
-        parser._sections = copy.deepcopy(self._sections)
-        return parser
+    def explicit_items(self, section):
+        """Unlike items(), exclude values inherited from [DEFAULT]."""
+        return self._sections[section].items()
 
 
 class Configuration(object):
@@ -143,7 +142,7 @@ class Configuration(object):
     def __init__(self, filename, params={}):
         self.filename = filename
         self.parser = UnicodeConfigParser()
-        self._pristine_parser = None
+        self._pristine_parser = UnicodeConfigParser()
         self.parents = []
         self._lastmtime = 0
         self._sections = {}
@@ -165,7 +164,9 @@ class Configuration(object):
         return self._sections[name]
 
     def __delitem__(self, name):
-        self._sections.pop(name, None)
+        # Keep any outstanding section proxy in sync, including on rollback.
+        if name in self._sections:
+            self._sections[name]._cache.clear()
         self.parser.remove_section(name)
 
     @property
@@ -311,26 +312,28 @@ class Configuration(object):
             option = all_options.get(section, {}).get(name)
             return option.normalize(value) if option else value
 
+        defaults = self.parser.defaults()
         sections = []
-        for section in self.sections():
+        for section in sorted(self.parser.sections()):
             options = []
-            for option in self[section]:
+            for option, value in self.parser.explicit_items(section):
                 default = None
                 for parent in self.parents:
                     if parent.has_option(section, option, defaults=False):
                         default = normalize(section, option,
                                             parent.get(section, option))
                         break
-                if self.parser.has_option(section, option):
-                    current = normalize(section, option,
-                                        self.parser.get(section, option))
-                    if current != default:
-                        options.append((option, current))
-            if options:
+                current = normalize(section, option, value)
+                # A local [DEFAULT] takes precedence over a parent file.
+                # Keep explicit overrides even if they match the parent.
+                if current != default or option in defaults:
+                    options.append((option, current))
+            # Empty sections also inherit [DEFAULT].
+            if options or defaults:
                 sections.append((section, sorted(options)))
 
         # Prepare new file contents to write to disk.
-        parser = UnicodeConfigParser()
+        parser = UnicodeConfigParser(defaults=defaults)
         for section, options in sections:
             parser.add_section(section)
             for key, val in options:
@@ -341,6 +344,7 @@ class Configuration(object):
         except Exception:
             # Revert all changes to avoid inconsistencies
             self.parser = copy.deepcopy(self._pristine_parser)
+            self._clear_section_caches()
             raise
         else:
             self._pristine_parser = copy.deepcopy(self.parser)
@@ -370,8 +374,13 @@ class Configuration(object):
                 changed |= parent.parse_if_needed(force=force)
 
         if changed:
-            self._sections = {}
+            self._clear_section_caches()
         return changed
+
+    def _clear_section_caches(self):
+        # Callers may retain a Section across reloads and failed writes.
+        for section in self._sections.values():
+            section._cache.clear()
 
     def touch(self):
         if self.filename and self.exists \
@@ -481,27 +490,26 @@ class Section(object):
 
         Valid default input is a string. Returns a string.
         """
-        cached = self._cache.get(key, _use_default)
+        cache_key = self.config.parser.optionxform(key)
+        cached = self._cache.get(cache_key, _use_default)
         if cached is not _use_default:
             return cached
+        # Only cache values owned by this parser. Parents invalidate their
+        # own caches on mutation, and registry defaults are case-sensitive
+        # fallbacks, not explicit values to inherit.
         if self.config.parser.has_option(self.name, key):
             value = self.config.parser.get(self.name, key)
-        else:
-            for parent in self.config.parents:
-                value = parent[self.name].get(key, _use_default)
-                if value is not _use_default:
-                    break
-            else:
-                if default is not _use_default:
-                    option = Option.registry.get((self.name, key))
-                    value = option.dumps(option.default) if option \
-                                                         else _use_default
-                else:
-                    value = _use_default
-        if value is _use_default:
-            return default
-        self._cache[key] = value
-        return value
+            self._cache[cache_key] = value
+            return value
+        for parent in self.config.parents:
+            value = parent[self.name].get(key, _use_default)
+            if value is not _use_default:
+                return value
+        if default is not _use_default:
+            option = Option.registry.get((self.name, key))
+            if option is not None:
+                return option.dumps(option.default)
+        return default
 
     def getbool(self, key, default=''):
         """Return the value of the specified option as boolean.
@@ -589,7 +597,7 @@ class Section(object):
 
         These changes are not persistent unless saved with `save()`.
         """
-        self._cache.pop(key, None)
+        self._cache.pop(self.config.parser.optionxform(key), None)
         if not self.config.parser.has_section(self.name):
             self.config.parser.add_section(self.name)
         return self.config.parser.set(self.name, key, value)
@@ -600,7 +608,7 @@ class Section(object):
         Like for `set()`, the changes won't persist until `save()` gets
         called.
         """
-        self._cache.pop(key, None)
+        self._cache.pop(self.config.parser.optionxform(key), None)
         if self.config.parser.has_section(self.name):
             self.config.parser.remove_option(self.name, key)
             if not self.config.parser.options(self.name):

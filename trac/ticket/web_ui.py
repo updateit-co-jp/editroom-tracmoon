@@ -17,47 +17,64 @@
 import csv
 from datetime import datetime
 import functools
+from hashlib import sha256
 import io
-import pkg_resources
+import os
 import re
 
-from trac.attachment import AttachmentModule
+from trac.attachment import Attachment, AttachmentModule
 from trac.config import BoolOption, Option
 from trac.core import *
 from trac.mimeview.api import Mimeview, IContentConverter
 from trac.notification.api import NotificationSystem
-from trac.perm import IPermissionPolicy, PermissionSystem
+from trac.perm import IPermissionPolicy, PermissionError, PermissionSystem
 from trac.resource import (
     Resource, ResourceNotFound, get_resource_url, render_resource_link,
     get_resource_shortname
 )
-from trac.search import ISearchSource, search_to_sql, shorten_result
+from trac.search import AnonymousSearchPolicy, ISearchSource, \
+                       search_to_sql, shorten_result
 from trac.ticket import model
 from trac.ticket.api import TicketSystem, ITicketManipulator, TicketFieldList
 from trac.ticket.notification import TicketChangeEvent
 from trac.ticket.roadmap import group_milestones
 from trac.timeline.api import ITimelineEventProvider
-from trac.util import as_bool, as_int, get_reporter_id, lazy, to_list
+from trac.util import (as_bool, as_int, get_reporter_id, lazy,
+                       resource_filename, to_list)
 from trac.util.datefmt import (
     datetime_now, format_datetime, format_date_or_datetime, from_utimestamp,
     get_date_format_hint, get_datetime_format_hint, parse_date, to_utimestamp,
     user_time, utc
 )
-from trac.util.html import Markup, tag, to_fragment
+from trac.util.html import Markup, plaintext, tag, to_fragment
 from trac.util.text import (
-    exception_to_unicode, empty, is_obfuscated, shorten_line
+    empty, escape_spreadsheet_cell, exception_to_unicode, is_obfuscated,
+    shorten_line, unicode_quote
 )
-from trac.util.presentation import separated
+from trac.util.presentation import separated, to_json
 from trac.util.translation import _, tag_, tagn_, N_, ngettext
 from trac.versioncontrol.diff import get_diff_options, diff_blocks
-from trac.web.api import IRequestHandler, arg_list_to_args, parse_arg_list
+from trac.web.api import (
+    HTTPBadRequest, IRequestHandler, RequestDone, arg_list_to_args,
+    parse_arg_list
+)
 from trac.web.chrome import (
     Chrome, INavigationContributor, ITemplateProvider, accesskey,
     add_ctxtnav, add_link, add_notice, add_script, add_script_data,
     add_stylesheet, add_warning, auth_link, chrome_info_script, prevnext_nav,
     web_context
 )
+from trac.wiki.api import WikiSystem
 from trac.wiki.formatter import format_to, format_to_html
+from trac.wiki.markdown_convert import (
+    ConversionError, markdown_available, markdown_to_wiki, wiki_to_markdown
+)
+
+
+# Raster formats supported by browsers. SVG and other formats stay links.
+_INLINE_IMAGE_EXTENSIONS = ('avif', 'bmp', 'gif', 'ico', 'jpeg', 'jpg', 'png',
+                            'webp')
+_MAX_DRAFT_ATTACHMENTS = 20
 
 
 class TicketModule(Component):
@@ -167,7 +184,7 @@ class TicketModule(Component):
         return []
 
     def get_templates_dirs(self):
-        return [pkg_resources.resource_filename('trac.ticket', 'templates')]
+        return [resource_filename('trac.ticket', 'templates')]
 
     # ISearchSource methods
 
@@ -179,6 +196,10 @@ class TicketModule(Component):
         if 'ticket' not in filters:
             return
         ticket_realm = Resource(self.realm)
+        policy = AnonymousSearchPolicy(self.env)
+        # (sql, params) matching the tickets searchable anonymously
+        exclude = policy.ticket_exclusion() \
+                  if policy.is_restricted(req) else None
         with self.env.db_query as db:
             sql, args = search_to_sql(db, ['summary', 'keywords',
                                            'description', 'reporter', 'cc',
@@ -186,6 +207,13 @@ class TicketModule(Component):
             sql2, args2 = search_to_sql(db, ['newvalue'], terms)
             sql3, args3 = search_to_sql(db, ['value'], terms)
             ticketsystem = TicketSystem(self.env)
+            extra_sql = ''
+            extra_args = ()
+            if exclude:
+                # Excluded by the current status or resolution, whichever of
+                # the summary, comments or custom fields matched.
+                extra_sql = ' AND ' + exclude[0]
+                extra_args = exclude[1]
             for summary, desc, author, type, tid, ts, status, resolution in \
                     db("""SELECT summary, description, reporter, type, id,
                                  time, status, resolution
@@ -197,9 +225,9 @@ class TicketModule(Component):
                               WHERE field='comment' AND %s
                             UNION
                               SELECT ticket FROM ticket_custom WHERE %s
-                          )
-                          """ % (sql, sql2, sql3),
-                          args + args2 + args3):
+                          )%s
+                          """ % (sql, sql2, sql3, extra_sql),
+                          args + args2 + args3 + extra_args):
                 t = ticket_realm(id=tid)
                 if 'TICKET_VIEW' in req.perm(t):
                     yield (req.href.ticket(tid),
@@ -213,8 +241,14 @@ class TicketModule(Component):
                            shorten_result(desc, terms))
 
         # Attachments
+        attachment_exclude = None
+        if exclude:
+            with self.env.db_query as db:
+                attachment_exclude = (
+                    "id NOT IN (SELECT %s FROM ticket WHERE NOT (%s))"
+                    % (db.cast('id', 'text'), exclude[0]), exclude[1])
         for result in AttachmentModule(self.env).get_search_results(
-            req, ticket_realm, terms):
+                req, ticket_realm, terms, exclude=attachment_exclude):
             yield result
 
     # ITimelineEventProvider methods
@@ -419,6 +453,195 @@ class TicketModule(Component):
 
     # Internal methods
 
+    # Markdown / Trac Wiki input formats
+
+    # request argument of the editor -> (key in the template data, label)
+    _text_editors = {
+        'field_description': ('description', N_("Description")),
+        'comment': ('comment', N_("Comment")),
+        'edited_comment': ('edited_comment', N_("Comment")),
+    }
+    _text_formats = ('wiki', 'markdown')
+    _markdown_baseline_re = re.compile(r'[0-9a-f]{64}:(?:[0-9a-f]{64}|-)')
+
+    @staticmethod
+    def _comment_text(change):
+        """The text of the comment of a `Ticket.get_change` result."""
+        return change['fields'].get('comment', {}).get('new') or ''
+
+    @staticmethod
+    def _normalize_editor_text(text):
+        return (text or '').replace('\r\n', '\n').replace('\r', '\n')
+
+    @classmethod
+    def _same_text(cls, a, b):
+        return cls._normalize_editor_text(a) == cls._normalize_editor_text(b)
+
+    @classmethod
+    def _editor_text_digest(cls, text):
+        normalized = cls._normalize_editor_text(text)
+        return sha256(normalized.encode('utf-8')).hexdigest()
+
+    def _text_to_wiki(self, text, text_format, baseline=None,
+                      markdown_baseline=''):
+        """Return the Trac Wiki text for the `text` typed in the given
+        `text_format`.
+
+        `baseline` is the saved Trac Wiki text of an existing field. When the
+        text still is that text (in Trac Wiki), or its Markdown form,
+        the saved text is returned unchanged.
+
+        `markdown_baseline` contains digests of the saved Wiki text and its
+        Markdown form taken at the format switch.
+
+        Raises `ConversionError` if the text can't be converted.
+        """
+        if text_format == 'wiki':
+            if baseline is not None and self._same_text(text, baseline):
+                # browsers submit CRLF, keep the saved text as it is
+                return baseline
+            return text
+        preserve = self.must_preserve_newlines
+        if baseline is not None:
+            if self._markdown_baseline_re.fullmatch(markdown_baseline):
+                wiki_digest, markdown_digest = markdown_baseline.split(':')
+                unchanged = self._editor_text_digest(text) == markdown_digest
+                if self._editor_text_digest(baseline) == wiki_digest:
+                    if unchanged:
+                        return baseline
+                    return markdown_to_wiki(self.env, text, preserve)
+                if unchanged:
+                    raise ConversionError(_("The saved text changed after "
+                                            "you switched to Markdown. "
+                                            "Reload to edit the latest text."))
+            # Older clients and drafts without a current fingerprint can
+            # still compare against a conversion of the saved text.
+            try:
+                as_markdown = wiki_to_markdown(self.env, baseline, preserve)
+            except ConversionError:
+                pass
+            else:
+                if self._same_text(text, as_markdown):
+                    return baseline
+        return markdown_to_wiki(self.env, text, preserve)
+
+    def _convert_text_inputs(self, req, baselines):
+        """Convert the text editors submitted in `req.args` to Trac Wiki.
+
+        `baselines` maps the argument names to convert (`field_description`,
+        `comment`, `edited_comment`) to the saved text of the field, or
+        `None` for a field without saved text. A missing `<name>_format`
+        argument selects Trac Wiki.
+
+        The converted text replaces the submitted one in `req.args`, so that
+        validation, preview and saving only deal with Trac Wiki text. The
+        submitted text and format are returned to redisplay the editors, as
+        well as whether every conversion succeeded.
+        """
+        inputs = {}
+        valid = True
+        for name, baseline in baselines.items():
+            if name not in req.args or name == 'field_description' and \
+                    'revert_description' in req.args:
+                continue
+            text_format = req.args.get(name + '_format', 'wiki')
+            key, label = self._text_editors[name]
+            text = req.args.get(name) or ''
+            known_format = text_format in self._text_formats
+            inputs[key] = {'format': text_format if known_format else 'wiki',
+                           'text': text}
+            markdown_baseline = req.args.get('markdown_baseline_' + name, '')
+            if text_format == 'markdown' and \
+                    self._markdown_baseline_re.fullmatch(markdown_baseline):
+                inputs[key]['baseline'] = markdown_baseline
+            try:
+                if not known_format:
+                    raise ConversionError(_("Invalid text format"))
+                req.args[name] = self._text_to_wiki(text, text_format,
+                                                    baseline,
+                                                    markdown_baseline)
+            except ConversionError as e:
+                valid = False
+                for message in e.messages:
+                    add_warning(req, tag_("%(field)s: %(reason)s",
+                                          field=_(label), reason=message))
+                # A comment draft that could not be converted has no preview.
+                req.args[name] = '' if name == 'edited_comment' \
+                    else baseline or ''
+                if name == 'field_description':
+                    inputs[key]['conversion_failed'] = True
+        return inputs, valid
+
+    def _initial_text_input(self, req, text, saved=False):
+        """Open the editor in the last selected format when possible."""
+        text = text or ''
+        if req.session.get('ticket_text_format') == 'markdown' and \
+                markdown_available():
+            try:
+                source = wiki_to_markdown(self.env, text,
+                                          self.must_preserve_newlines)
+            except ConversionError:
+                pass
+            else:
+                input_ = {'format': 'markdown', 'text': source}
+                if saved:
+                    input_['baseline'] = '%s:%s' % (
+                        self._editor_text_digest(text),
+                        self._editor_text_digest(source))
+                return input_
+        return {'format': 'wiki', 'text': text}
+
+    def _send_converted_text(self, req, ticket):
+        """Convert the draft of an editor to the other format (XHR)."""
+        field = req.args.get('convert_field')
+        text_format = req.args.get('convert_format')
+        if text_format not in self._text_formats:
+            raise HTTPBadRequest(_("Invalid text format"))
+        text = req.args.get('convert_text') or ''
+        baseline = None
+        if field == 'description':
+            if ticket.exists:
+                req.perm(ticket.resource).require('TICKET_EDIT_DESCRIPTION')
+                baseline = ticket['description']
+        elif field == 'comment' and ticket.exists:
+            req.perm(ticket.resource).require('TICKET_APPEND')
+        elif field == 'edited_comment' and ticket.exists:
+            req.args.require('convert_cnum')
+            cnum = req.args.getint('convert_cnum')
+            change = ticket.get_change(cnum)
+            if not change:
+                raise TracError(_("Comment %(num)s not found", num=cnum))
+            req.perm(Resource('comment', cnum, parent=ticket.resource)) \
+               .require('TICKET_EDIT_COMMENT')
+            baseline = self._comment_text(change)
+        else:
+            raise HTTPBadRequest(_("Invalid field to convert"))
+        try:
+            if text_format == 'markdown':
+                result = wiki_to_markdown(self.env, text,
+                                          self.must_preserve_newlines)
+            else:
+                result = self._text_to_wiki(text, 'markdown', baseline,
+                                           req.args.get('convert_baseline', ''))
+            payload = {'ok': True, 'format': text_format, 'text': result}
+            if text_format == 'markdown' and baseline is not None:
+                try:
+                    original = result if self._same_text(text, baseline) else \
+                        wiki_to_markdown(self.env, baseline,
+                                         self.must_preserve_newlines)
+                except ConversionError:
+                    # Remember that the original has no comparable Markdown.
+                    digest = '-'
+                else:
+                    digest = self._editor_text_digest(original)
+                payload['baseline'] = '%s:%s' % (
+                    self._editor_text_digest(baseline), digest)
+            req.session.set('ticket_text_format', text_format, 'wiki')
+        except ConversionError as e:
+            payload = {'ok': False, 'format': text_format,
+                       'errors': e.messages}
+        req.send(to_json(payload).encode('utf-8'), 'application/json')
+
     def _get_action_controls(self, req, ticket):
         # action_controls is an ordered list of "renders" tuples, where
         # renders is a list of (action_key, label, widgets, hints)
@@ -460,8 +683,41 @@ class TicketModule(Component):
                 yield controller
 
     def _process_newticket_request(self, req):
-        req.perm(self.realm).require('TICKET_CREATE')
+        draft_submit = req.method == 'POST' and req.is_xhr and \
+                       'submit_editor_attachments' in req.args and \
+                       'preview' not in req.args
         ticket = model.Ticket(self.env)
+        try:
+            req.perm(self.realm).require('TICKET_CREATE')
+            if draft_submit:
+                req.perm(ticket.resource.child('attachment')).require(
+                    'ATTACHMENT_CREATE')
+        except PermissionError as e:
+            if not draft_submit:
+                raise
+            add_warning(req, str(e))
+            self._send_draft_attachment_error(req, 403)
+
+        if req.method == 'POST' and 'convert_field' in req.args:
+            return self._send_converted_text(req, ticket)
+
+        text_inputs = {}
+        text_valid = True
+        draft_uploads = []
+        if draft_submit:
+            if len(req.args.getlist('editor_attachment')) > \
+                    _MAX_DRAFT_ATTACHMENTS:
+                add_warning(req, _("Too many files selected for this ticket "
+                                   "(maximum %(count)s).",
+                                   count=_MAX_DRAFT_ATTACHMENTS))
+                self._send_draft_attachment_error(req)
+            draft_uploads = req.args.getfilelist('editor_attachment')
+            if not draft_uploads:
+                add_warning(req, _("No file uploaded"))
+                self._send_draft_attachment_error(req)
+        if req.method == 'POST':
+            text_inputs, text_valid = self._convert_text_inputs(
+                req, {'field_description': None})
 
         plain_fields = True  # support for /newticket?version=0.11 GETs
         field_reporter = 'reporter'
@@ -482,7 +738,7 @@ class TicketModule(Component):
                       .get_available_actions(req, ticket)
             default_action = actions[0] if len(actions) > 0 else None
             action = req.args.get('action', default_action)
-            valid = True
+            valid = text_valid
             # Do any action on the ticket?
             if action and action not in actions:
                 valid = False
@@ -506,11 +762,24 @@ class TicketModule(Component):
             # Apply changes made by the workflow
             self._apply_ticket_changes(ticket, field_changes)
 
+            if draft_submit and valid:
+                try:
+                    draft_uploads = self._plan_draft_attachments(draft_uploads)
+                except TracError as e:
+                    add_warning(req, str(e))
+                    self._send_draft_attachment_error(req)
+                ticket['description'] = self._describe_draft_attachments(
+                    ticket['description'], draft_uploads)
             valid &= self._validate_ticket(req, ticket)
             if not preview and req.method == 'POST':
                 if valid:
                     # redirects on success
-                    self._do_create(req, ticket, action)
+                    if draft_submit:
+                        self._do_create(req, ticket, action, draft_uploads)
+                    else:
+                        self._do_create(req, ticket, action)
+                if draft_submit:
+                    self._send_draft_attachment_error(req)
                 # else fall through in a preview
                 req.args['preview'] = True
 
@@ -528,6 +797,7 @@ class TicketModule(Component):
             'action_controls': action_controls,
             'action': selected_action,
             'disable_submit': disable_submit,
+            'text_inputs': text_inputs,
         })
 
         fields = self._prepare_fields(req, ticket)
@@ -542,9 +812,20 @@ class TicketModule(Component):
         add_stylesheet(req, 'common/css/ticket.css')
         chrome = Chrome(self.env)
         chrome.add_wiki_toolbars(req)
+        add_script(req, 'common/js/markdown_editor.js')
         if not disable_submit:
             chrome.add_auto_preview(req)
         chrome.add_jquery_ui(req)
+        if (not disable_submit and
+                'ATTACHMENT_CREATE' in req.perm(ticket.resource.child(
+                    'attachment'))):
+            add_script(req, 'common/js/attachment_image.js')
+            add_script(req, 'common/js/ticket_draft_attachments.js')
+            add_script_data(req, {'ticket_draft_attachments': {
+                'max_count': _MAX_DRAFT_ATTACHMENTS,
+                'max_size': AttachmentModule(self.env).max_size,
+                'image_extensions': _INLINE_IMAGE_EXTENSIONS,
+            }})
         return 'ticket.html', data
 
     def _process_ticket_request(self, req):
@@ -552,12 +833,32 @@ class TicketModule(Component):
         version = req.args.getint('version', None)
 
         if req.is_xhr and 'preview_comment' in req.args:
+            req.perm(self.realm, id, version).require('TICKET_VIEW')
+            text_format = req.args.get('edited_comment_format', 'wiki')
+            if text_format not in self._text_formats:
+                raise HTTPBadRequest(_("Invalid text format"))
+            if text_format == 'markdown':
+                req.args.require('cnum_edit')
+                cnum = req.args.getint('cnum_edit')
+                ticket = model.Ticket(self.env, id, version=version)
+                req.perm(Resource('comment', cnum, parent=ticket.resource)) \
+                   .require('TICKET_EDIT_COMMENT')
+                change = ticket.get_change(cnum)
+                baseline = self._comment_text(change) if change else None
+                self._convert_text_inputs(req, {'edited_comment': baseline})
             context = web_context(req, self.realm, id, version)
             escape_newlines = self.must_preserve_newlines
             rendered = format_to_html(self.env, context,
                                       req.args.get('edited_comment', ''),
-                                      escape_newlines=escape_newlines) + \
-                       chrome_info_script(req)
+                                      escape_newlines=escape_newlines)
+            warnings = req.chrome['warnings']
+            if warnings:
+                rendered = tag.div(
+                    tag.strong(_("Warning:")), ' ', warnings[0]
+                    if len(warnings) == 1 else
+                    tag.ul(tag.li(w) for w in warnings),
+                    class_='warning system-message') + rendered
+            rendered = str(rendered) + str(chrome_info_script(req))
             req.send(rendered.encode('utf-8'))
 
         req.perm(self.realm, id, version).require('TICKET_VIEW')
@@ -565,7 +866,20 @@ class TicketModule(Component):
         action = req.args.get('action', ('history' in req.args and 'history' or
                                          'view'))
 
+        if req.method == 'POST' and 'convert_field' in req.args:
+            return self._send_converted_text(req, ticket)
+        if req.method == 'GET' and action == 'attachment-list' and \
+                version is None:
+            context = web_context(req, ticket.resource)
+            return 'ticket_attachment_list.html', {
+                'ticket': ticket,
+                'context': context,
+                'attachments': AttachmentModule(self.env).attachment_data(context),
+            }
+
         data = self._prepare_data(req, ticket)
+        text_inputs = {}
+        text_valid = True
 
         if action in ('history', 'diff'):
             field = req.args.get('field')
@@ -592,11 +906,23 @@ class TicketModule(Component):
                          'reassign_owner': req.authname,
                          'resolve_resolution': None,
                          'start_time': ticket['changetime']})
+            baseline = None
+            if req.args.get('edited_comment_format') == 'markdown':
+                # the saved text is only the baseline of the editor of
+                # a comment the user may edit
+                req.args.require('cnum_edit')
+                cnum_edit = req.args.getint('cnum_edit')
+                req.perm(Resource('comment', cnum_edit,
+                                  parent=ticket.resource)) \
+                   .require('TICKET_EDIT_COMMENT')
+                change = ticket.get_change(cnum_edit)
+                baseline = self._comment_text(change) if change else None
+            text_inputs, text_valid = self._convert_text_inputs(
+                req, {'edited_comment': baseline})
             self._validate_ticket(req, ticket)
         elif 'cancel_comment' in req.args:
             req.redirect(req.href.ticket(ticket.id))
         elif 'edit_comment' in req.args:
-            comment = req.args.get('edited_comment', '')
             cnum = req.args.getint('cnum_edit')
             change = ticket.get_change(cnum)
             if not change:
@@ -604,7 +930,10 @@ class TicketModule(Component):
             comment_resource = \
                 Resource('comment', cnum, parent=ticket.resource)
             req.perm(comment_resource).require('TICKET_EDIT_COMMENT')
-            if self._validate_ticket(req, ticket):
+            text_inputs, text_valid = self._convert_text_inputs(
+                req, {'edited_comment': self._comment_text(change)})
+            comment = req.args.get('edited_comment', '')
+            if self._validate_ticket(req, ticket) and text_valid:
                 ticket.modify_comment(change['date'], req.authname, comment)
                 req.redirect(req.href.ticket(ticket.id) +
                              '#comment:%d' % cnum)
@@ -616,7 +945,9 @@ class TicketModule(Component):
                              'start_time': ticket['changetime']})
         elif req.method == 'POST':
 
-            valid = True
+            text_inputs, valid = self._convert_text_inputs(
+                req, {'field_description': ticket['description'],
+                      'comment': None})
 
             # Do any action on the ticket?
             actions = TicketSystem(self.env).get_available_actions(req, ticket)
@@ -681,6 +1012,7 @@ class TicketModule(Component):
                          'start_time': ticket['changetime']})
 
         data.update({'comment': req.args.get('comment'),
+                     'text_inputs': text_inputs,
                      'cnum_edit': req.args.get('cnum_edit'),
                      'edited_comment': req.args.get('edited_comment'),
                      'cnum_hist': req.args.get('cnum_hist'),
@@ -758,8 +1090,27 @@ class TicketModule(Component):
                               })
         add_stylesheet(req, 'common/css/ticket.css')
         add_script(req, 'common/js/threaded_comments.js')
+        # Drag-and-drop attachment upload, only for existing tickets and
+        # users who may attach
+        new_att = ticket.resource.child(AttachmentModule(self.env).realm)
+        if ticket.id is not None and 'ATTACHMENT_CREATE' in req.perm(new_att):
+            add_script(req, 'common/js/attachment_image.js')
+            add_script(req, 'common/js/attachment_dnd.js')
+            add_script_data(req, {'attachment_dnd': {
+                'href': get_resource_url(self.env, new_att, req.href),
+                'refresh_href': req.href.ticket(ticket.id, action='attachment-list'),
+                'max_size': AttachmentModule(self.env).max_size,
+                'image_extensions': _INLINE_IMAGE_EXTENSIONS,
+                'token': req.form_token,
+            }})
+            # Let the attachment list render the inline upload panel
+            data['attachments'].update({
+                'inline_upload': True,
+                'author': get_reporter_id(req, 'author'),
+                'max_size': AttachmentModule(self.env).max_size})
         chrome = Chrome(self.env)
         chrome.add_wiki_toolbars(req)
+        add_script(req, 'common/js/markdown_editor.js')
         if not data['disable_submit']:
             chrome.add_auto_preview(req)
         chrome.add_jquery_ui(req)
@@ -791,7 +1142,23 @@ class TicketModule(Component):
         return {'ticket': ticket, 'to_utimestamp': to_utimestamp,
                 'context': web_context(req, ticket.resource, absurls=absurls),
                 'preserve_newlines': self.must_preserve_newlines,
+                'initial_ticket_text': functools.partial(
+                    self._initial_text_input, req),
+                'markdown_available': markdown_available(),
+                'ticket_format_help': [] if absurls
+                                      else self._get_format_help(req),
                 'emtpy': empty}
+
+    def _get_format_help(self, req):
+        wiki = WikiSystem(self.env)
+        suffix = '/' + req.locale.language if req.locale else ''
+        pages = []
+        for name in ('WikiFormatting', 'MarkdownFormatting'):
+            for page in (name + suffix, name):
+                if wiki.has_page(page):
+                    pages.append((page, name))
+                    break
+        return pages
 
     def _cc_list(self, cc):
         return Chrome(self.env).cc_list(cc)
@@ -818,6 +1185,12 @@ class TicketModule(Component):
             action = 'remove' if entry in cc_list else 'add'
         return action, entry, cc_list
 
+    def _time_field_edit(self, req, field, value):
+        if isinstance(value, datetime):
+            return user_time(req, format_date_or_datetime,
+                             field.get('format', 'datetime'), value)
+        return value or ''
+
     def _populate(self, req, ticket, plain_fields=False):
         if not plain_fields:
             fields = {k[6:]: req.args.get(k) for k in req.args
@@ -838,6 +1211,15 @@ class TicketModule(Component):
             fields.pop('checkbox_' + each, None)    # See Ticket.populate()
         for field, value in fields.items():
             if field in ticket.time_fields:
+                # The editor omits the time for dates and fractions of a
+                # second for datetimes. Don't reparse an unchanged display
+                # value as a new timestamp in the commenter's time zone.
+                if ticket.exists and value:
+                    info = ticket.fields.by_name(field)
+                    original = ticket[field]
+                    if value == self._time_field_edit(req, info, original):
+                        fields[field] = original
+                        continue
                 try:
                     fields[field] = user_time(req, parse_date, value) \
                                     if value else None
@@ -860,7 +1242,7 @@ class TicketModule(Component):
 
     def _get_history(self, req, ticket):
         history = []
-        for change in self.rendered_changelog_entries(req, ticket):
+        for change in self._visible_changelog_entries(req, ticket):
             if change['permanent']:
                 change['version'] = change['cnum']
                 history.append(change)
@@ -1191,7 +1573,8 @@ class TicketModule(Component):
         writer = csv.writer(io.TextIOWrapper(content, encoding='utf-8',
                                              newline='\n', write_through=True),
                             delimiter=sep, quoting=csv.QUOTE_MINIMAL)
-        writer.writerow(['id'] + [f['name'] for f in fields])
+        writer.writerow(['id'] + [escape_spreadsheet_cell(f['name'])
+                                  for f in fields])
 
         context = web_context(req, ticket.resource)
         cols = [str(ticket.id)]
@@ -1205,7 +1588,7 @@ class TicketModule(Component):
                 value = user_time(req, format_date_or_datetime, format,
                                   value) if value else ''
             cols.append(value)
-        writer.writerow(cols)
+        writer.writerow(map(escape_spreadsheet_cell, cols))
         return content.getvalue(), '%s;charset=utf-8' % mimetype
 
     def _export_rss(self, req, ticket):
@@ -1326,18 +1709,154 @@ class TicketModule(Component):
 
         return valid
 
-    def _do_create(self, req, ticket, action):
+    def _send_draft_attachment_error(self, req, status=400):
+        errors = [plaintext(warning) for warning in req.chrome['warnings']]
+        req.send(to_json({'ok': False, 'errors': errors}).encode('utf-8'),
+                 'application/json', status)
+
+    def _plan_draft_attachments(self, uploads):
+        planned = []
+        used = set()
+        for filename, stream, size in uploads:
+            if not filename or stream is None:
+                raise TracError(_("No file uploaded"))
+            name = next((name for name in Attachment.filename_candidates(filename)
+                         if name not in used), None)
+            if name is None:
+                raise TracError(_("Could not find a unique name for %(file)s.",
+                                  file=filename))
+            used.add(name)
+            planned.append((name, stream, size))
+        return planned
+
+    def _describe_draft_attachments(self, description, uploads):
+        blocks = [(description or '').rstrip()]
+        for filename, _, _ in uploads:
+            name = (filename if re.fullmatch(r'[\w.-]+', filename) else
+                    './' + unicode_quote(filename, safe=''))
+            ext = os.path.splitext(filename)[1][1:].lower()
+            blocks.append('[[Image(%s, nolink)]]' % name
+                          if ext in _INLINE_IMAGE_EXTENSIONS else
+                          '[attachment:%s]' % name)
+        return '\n\n'.join(filter(None, blocks)) + '\n'
+
+    def _insert_ticket_with_attachments(self, req, ticket, uploads):
+        module = AttachmentModule(self.env)
+        saved = []
+        operation_error = None
+        committing = False
+        try:
+            with self.env.db_transaction:
+                try:
+                    ticket.insert(notify=False)
+                    req.perm(ticket.resource.child('attachment')).require(
+                        'ATTACHMENT_CREATE')
+                    for upload in uploads:
+                        filename, fileobj, size = upload
+                        attachment = Attachment(self.env, ticket.resource.child(
+                            'attachment'))
+                        if not module.prepare_upload(req, attachment, upload):
+                            raise TracError(_("One or more attachments are invalid."))
+                        saved.append(attachment)
+                        attachment.insert(filename, fileobj, size, notify=False,
+                                          exact_filename=True)
+                except Exception as e:
+                    operation_error = e
+                    raise
+                committing = True
+        except Exception as e:
+            # Only a completed rollback proves it is safe to remove files.
+            # Never delete possibly committed attachments on a commit error.
+            if committing or (operation_error is not None and e is not operation_error):
+                raise
+            for attachment in saved:
+                dirpath = Attachment._get_path(
+                    self.env.attachments_dir, attachment.parent_realm,
+                    attachment.parent_id, None)
+                if attachment.filename:
+                    try:
+                        os.unlink(attachment.path)
+                    except FileNotFoundError:
+                        pass
+                    except OSError:
+                        self.log.warning("Could not clean up attachment %s",
+                                         attachment.path, exc_info=True)
+                # Remove the directories only while they are empty.
+                for path in (dirpath, os.path.dirname(dirpath)):
+                    try:
+                        os.rmdir(path)
+                    except OSError:
+                        break
+            if isinstance(e, PermissionError):
+                add_warning(req, str(e))
+                self._send_draft_attachment_error(req, 403)
+            if isinstance(e, TracError):
+                add_warning(req, str(e))
+                self._send_draft_attachment_error(req)
+            self.log.error("Could not store new-ticket attachments", exc_info=True)
+            add_warning(req, _("Could not save the attached files. "
+                               "The ticket was not created."))
+            self._send_draft_attachment_error(req, 500)
+        return saved
+
+    def _send_created_draft_ticket(self, req, ticket):
+        can_view = 'TICKET_VIEW' in req.perm(ticket.resource)
+        if 'attachment' in req.args:
+            href = req.href.attachment(ticket.realm, ticket.id, action='new')
+        else:
+            href = (req.href.ticket(ticket.id) if can_view else
+                    req.href.newticket())
+        notices = [plaintext(notice) for notice in req.chrome['notices']]
+        warnings = [plaintext(warning) for warning in req.chrome['warnings']]
+        if not can_view:
+            notices.append(_("Ticket #%(id)s was created with its "
+                             "attachments.", id=ticket.id))
+        req.send(to_json({'ok': True, 'href': href,
+                          'notices': notices + warnings}).encode('utf-8'),
+                 'application/json')
+
+    def _do_create(self, req, ticket, action, draft_uploads=()):
         # Save the action controllers we need to call side-effects for before
         # we save the changes to the ticket.
         controllers = list(self._get_action_controllers(req, ticket, action))
 
-        ticket.insert()
+        if draft_uploads:
+            saved = self._insert_ticket_with_attachments(req, ticket,
+                                                        draft_uploads)
+
+            # No listeners should announce a ticket or attachment that
+            # might still be rolled back.
+            for notify in [ticket.notify_created] + [
+                    attachment.notify_added for attachment in saved]:
+                try:
+                    notify()
+                except Exception as e:
+                    self.log.error("Creation listener failed for ticket #%s",
+                                   ticket.id, exc_info=True)
+                    add_warning(req, _("The ticket was created, but a "
+                                       "creation listener failed: %(error)s",
+                                       error=exception_to_unicode(e)))
+        else:
+            ticket.insert()
 
         # After saving the changes, apply the side-effects.
         for controller in controllers:
             self.log.debug("Side effect for %s",
                            controller.__class__.__name__)
-            controller.apply_action_side_effects(req, ticket, action)
+            try:
+                controller.apply_action_side_effects(req, ticket, action)
+            except RequestDone:
+                raise
+            except Exception:
+                if not draft_uploads:
+                    raise
+                # The ticket and attachments are already committed. Tell
+                # the editor not to retry, even if the workflow failed.
+                self.log.error("Workflow side effect failed for ticket #%s",
+                               ticket.id, exc_info=True)
+                add_warning(req, _("The ticket was created, but a workflow "
+                                   "action did not finish."))
+                return self._send_created_draft_ticket(req, ticket)
 
         # Notify. Use author=req.authname rather than ticket['reporter']
         # because ticket may be created on behalf of another user (#11949).
@@ -1355,6 +1874,8 @@ class TicketModule(Component):
 
         # Redirect the user to the newly created ticket or add attachment
         ticketref = tag.a('#', ticket.id, href=req.href.ticket(ticket.id))
+        if draft_uploads:
+            self._send_created_draft_ticket(req, ticket)
         if 'attachment' in req.args:
             add_notice(req, tag_("The ticket %(ticketref)s has been created. "
                                  "You can now attach the desired files.",
@@ -1606,11 +2127,7 @@ class TicketModule(Component):
                 value = ticket[name]
                 field['timevalue'] = value
                 format = field.get('format', 'datetime')
-                if isinstance(value, datetime):
-                    field['edit'] = user_time(req, format_date_or_datetime,
-                                              format, value)
-                else:
-                    field['edit'] = value or ''
+                field['edit'] = self._time_field_edit(req, field, value)
                 locale = getattr(req, 'lc_time', None)
                 if format == 'date':
                     field['format_hint'] = get_date_format_hint(locale)
@@ -1735,14 +2252,18 @@ class TicketModule(Component):
         })
 
     def rendered_changelog_entries(self, req, ticket, when=None):
-        """Iterate on changelog entries, consolidating related changes
-        in a `dict` object.
-        """
+        """Iterate on visible changelog entries with rendered field changes."""
+        for group in self._visible_changelog_entries(req, ticket, when=when):
+            t = ticket.resource(version=group.get('cnum'))
+            self._render_property_changes(req, ticket, group['fields'], t)
+            yield group
+
+    def _visible_changelog_entries(self, req, ticket, when=None):
+        """Iterate on visible changelog entries without formatting fields."""
         attachment_realm = ticket.resource.child('attachment')
         for group in self.grouped_changelog_entries(ticket, when=when):
             t = ticket.resource(version=group.get('cnum'))
             if 'TICKET_VIEW' in req.perm(t):
-                self._render_property_changes(req, ticket, group['fields'], t)
                 if 'attachment' in group['fields']:
                     filename = group['fields']['attachment']['new']
                     attachment = attachment_realm(id=filename)

@@ -16,9 +16,10 @@ These are generic instructions for installing and setting up Trac. While you may
 
 To install Trac, the following software packages must be installed:
 
- * [https://www.python.org/ Python], version >= 3.5
- * [https://pypi.org/project/setuptools setuptools], version > 5.6
- * [https://pypi.org/project/Jinja2 Jinja2], version >= 2.9.3
+ * [https://www.python.org/ Python], version >= 3.13 (3.14 or later recommended)
+ * [https://pypi.org/project/setuptools setuptools], version >= 67.0
+ * [https://pypi.org/project/packaging packaging], version >= 24.2
+ * [https://pypi.org/project/Jinja2 Jinja2], version >= 3.0
 
 You also need a database system and the corresponding Python bindings. The database can be either SQLite, PostgreSQL or MySQL.
 
@@ -41,7 +42,7 @@ See [trac:DatabaseBackend#Postgresql DatabaseBackend] for details.
 Trac works well with MySQL, provided you use the following:
 
  * [https://mysql.com/ MySQL], version 5.0 or later
- * [https://pypi.org/project/PyMySQL PyMySQL]
+ * [https://pypi.org/project/PyMySQL PyMySQL], version >= 1.0.2
 
 Given the caveats and known issues surrounding MySQL, read carefully the [trac:MySqlDb] page before creating the database.
 
@@ -85,12 +86,12 @@ Alternatively you can configure Trac to run in any of the following environments
 
 ==== Other Python Packages
 
- * [http://babel.pocoo.org Babel], version >= 2.2, needed for localization support
+ * [http://babel.pocoo.org Babel], version >= 2.7.0, needed for localization support
  * [http://pytz.sourceforge.net pytz] to get a complete list of time zones, otherwise Trac will fall back on a shorter list from an internal time zone implementation. Installing Babel will install pytz.
- * [http://docutils.sourceforge.net docutils], version >= 0.14, for WikiRestructuredText.
- * [http://pygments.org Pygments], version >= 1.0, for [TracSyntaxColoring syntax highlighting].
+ * [http://docutils.sourceforge.net docutils], version >= 0.16, for WikiRestructuredText.
+ * [http://pygments.org Pygments], version >= 2.2, for [TracSyntaxColoring syntax highlighting].
  * [https://pypi.org/project/textile Textile], version >= 2.3, for rendering the [https://github.com/textile/python-textile Textile markup language].
- * [https://pypi.org/project/passlib passlib] on Windows to decode [TracStandalone#BasicAuthorization:Usingahtpasswdpasswordfile htpasswd formats] other than `SHA-1`.
+ * [https://pypi.org/project/passlib passlib] to decode [TracStandalone#BasicAuthorization:Usingahtpasswdpasswordfile htpasswd formats] other than `SHA-1` and Apache `MD5` (`$apr1$`). '''Required on all platforms with Python 3.13 or later''', because the `crypt` module was removed in Python 3.13. Without passlib, users whose passwords use the SHA-256, SHA-512, bcrypt or DES crypt formats are skipped with a warning and cannot log in.
  * [https://pypi.org/project/pyreadline pyreadline] on Windows for trac-admin [TracAdmin#InteractiveMode command completion].
 
 {{{#!div style="border: 1pt dotted; margin: 1em"
@@ -101,61 +102,62 @@ Please refer to the documentation of these packages to find out how they are bes
 
 == Installing Trac
 
-The [TracAdmin trac-admin] command-line tool, used to create and maintain [TracEnvironment project environments], as well as the [TracStandalone tracd] standalone server are installed along with Trac. There are several methods for installing Trac.
+The [TracAdmin trac-admin] command-line tool, used to create and maintain [TracEnvironment project environments], as well as the [TracStandalone tracd] standalone server are installed with this fork's wheel.
 
-It is assumed throughout this guide that you have elevated permissions as the `root` user or by prefixing commands with `sudo`. The umask `0002` should be used for a typical installation on a Unix-based platform.
+=== Installing a local wheel #Usingpip
 
-=== Using `pip`
-
-`pip` is the modern Python package manager and is included in Python distributions. `pip` will automatically resolve the //required// dependencies (Jinja2 and setuptools) and download the latest packages from pypi.org.
-
-You can also install directly from a source package. You can obtain the source in a tar or zip from the [trac:TracDownload] page. After extracting the archive, change to the directory containing `setup.py` and run:
+Download the wheel from [https://github.com/updateit-co-jp/udi-custom-trac/releases GitHub Releases] or build one from a checkout. To build locally, activate a virtual environment and run the following commands in the checkout:
 
 {{{#!sh
-$ pip install .
+python -m pip install -r requirements-build.txt
+make wheel
 }}}
 
-`pip` supports numerous other install mechanisms. It can be passed the URL of an archive or other download location. Here are some examples:
+The build compiles translations and writes the wheel to `dist/`. Copy the wheel to the deployment host, then install it in the target virtual environment. Use the filename of your wheel in the following command:
 
-* Install the latest development version from a tar archive:
 {{{#!sh
-$ pip install https://download.edgewall.org/trac/Trac-latest-dev.tar.gz
+python -m pip install /path/to/trac-1.8.0-py3-none-any.whl
 }}}
-* Install the unreleased 1.4-stable from subversion:
+
+By default, pip resolves the runtime dependencies declared in the wheel. The optional dependencies can be installed from PyPI using pip:
+
 {{{#!sh
-$ pip install svn+https://svn.edgewall.org/repos/trac/branches/1.4-stable
+python -m pip install babel docutils pygments textile
 }}}
-* Install the latest development preview (//not recommended for production installs//):
+
+To install extras together with the wheel, append them to its path:
+
 {{{#!sh
-$ pip install --find-links=https://trac.edgewall.org/wiki/TracDownload Trac
+python -m pip install "/path/to/trac-1.8.0-py3-none-any.whl[babel,rest,pygments,textile]"
 }}}
 
-The optional dependencies can be installed from PyPI using `pip`:
+`rest` installs `docutils`. Add `mysql` or `psycopg2-binary` if you use MySQL or PostgreSQL, respectively.
+
+=== Installing with uv #Usinguv
+
+[https://docs.astral.sh/uv/ uv] can create the virtual environment and install the wheel. Use Python 3.14 or later (3.13 is the minimum):
+
 {{{#!sh
-$ pip install babel docutils pygments textile
+uv venv --python 3.14 /path/to/venv
+uv pip install --python /path/to/venv/bin/python /path/to/trac-1.8.0-py3-none-any.whl
 }}}
 
-The optional dependencies can alternatively be
-specified using the `extras` keys in the setup file:
+To add extras, name the package with the extras and give the wheel as its source. Appending `[extras]` to the wheel path, as with pip, does not work with uv:
+
 {{{#!sh
-$ pip install Trac[babel,rest,pygments,textile]
+uv pip install --python /path/to/venv/bin/python "trac[babel,rest,pygments,textile] @ file:///path/to/trac-1.8.0-py3-none-any.whl"
 }}}
 
-`rest` is the extra that installs the `docutils`
-dependency.
+To build the wheel from a checkout with uv, first install the dependencies and compile the translations, then install Trac itself. Installing Trac before the translations are compiled fails, as it does with pip. After that, `make` builds the wheel with translations included:
 
-Include `mysql` or `psycopg2-binary` in the
-list if using the MySQL or PostgreSQL database.
+{{{#!sh
+uv sync --no-install-project
+make PYTHON="uv run --no-sync python" compile
+uv sync
+make PYTHON="uv run python" wheel
+}}}
 
-Additionally, you can install several Trac plugins from PyPI (listed [https://pypi.org/search/?c=Framework+%3A%3A+Trac here]) using pip. See TracPlugins for more information.
-
-=== Using installer
-
-On Windows, Trac can be installed using the exe installers available on the [trac:TracDownload] page. Installers are available for the 32-bit and 64-bit versions of Python. Make sure to use the installer that matches the architecture of your Python installation.
-
-=== Using package manager
-
-Trac may be available in your platform's package repository. However, your package manager may not provide the latest release of Trac.
+Third-party plugins can also be installed from PyPI. See TracPlugins for details.
 
 == Creating a Project Environment
 
@@ -169,6 +171,8 @@ $ trac-admin /path/to/myproject initenv
 [TracAdmin trac-admin] will prompt you for the information it needs to create the environment: the name of the project and the [TracEnvironment#DatabaseConnectionStrings database connection string]. If you're not sure what to specify for any of these options, just press `<Enter>` to use the default value.
 
 Using the default database connection string will always work as long as you have SQLite installed. For the other [trac:DatabaseBackend database backends] you should plan ahead and already have a database ready to use at this point.
+
+Use `initenv --no-default-data` to create the schema and run setup hooks without loading Trac's sample data or bundled Wiki pages. You can install the bundled documentation later with `trac-admin /path/to/myproject wiki upgrade`.
 
 Also note that the values you specify here can be changed later using TracAdmin or directly editing the [TracIni conf/trac.ini] configuration file.
 

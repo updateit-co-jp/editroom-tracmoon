@@ -404,12 +404,18 @@ def grouped_stats_data(env, stats_provider, tickets, by, per_group_stats_data):
                     SELECT DISTINCT COALESCE(%s, '') FROM ticket
                     ORDER BY COALESCE(%s, '')
                     """ % (by, by))]
+    tickets_by_group = {}
+    for ticket in tickets:
+        value = ticket[by]
+        if value is None:
+            value = ''
+        tickets_by_group.setdefault(value, []).append(ticket)
+
     max_count = 0
     data = []
 
     for name in group_names:
-        values = (name,) if name else (None, name)
-        group_tickets = [t for t in tickets if t[by] in values]
+        group_tickets = tickets_by_group.get(name)
         if not group_tickets:
             continue
 
@@ -496,6 +502,10 @@ class RoadmapModule(Component):
         milestones = [m for m in milestones
                       if 'MILESTONE_VIEW' in req.perm(m.resource)]
 
+        if req.args.get('format') == 'ics':
+            self._render_ics(req, milestones)
+            return
+
         stats = []
         queries = []
 
@@ -506,11 +516,6 @@ class RoadmapModule(Component):
             stat = get_ticket_stats(self.stats_provider, tickets)
             stats.append(milestone_stats_data(self.env, req, stat,
                                               milestone.name))
-            # milestone['tickets'] = tickets  # for the iCalendar view
-
-        if req.args.get('format') == 'ics':
-            self._render_ics(req, milestones)
-            return
 
         # FIXME should use the 'webcal:' scheme, probably
         username = None
@@ -843,15 +848,22 @@ class MilestoneModule(Component):
 
         # -- actually save changes
         if milestone.exists:
+            retarget = completed and 'retarget' in req.args
+            retarget_to = req.args.get('target') or None
+            if retarget and retarget_to:
+                # The destination may have been renamed or deleted while
+                # the form was open. Fail before update() closes or renames
+                # the source and moves its tickets and attachment files.
+                Milestone(self.env, retarget_to)
+
             try:
                 milestone.update(author=req.authname)
             except ResourceExistsError:
                 raise ResourceExistsError(_('Milestone "%(name)s" already '
                                             'exists, please choose another '
                                             'name.', name=milestone.name))
-            if completed and 'retarget' in req.args:
+            if retarget:
                 comment = req.args.get('comment', '')
-                retarget_to = req.args.get('target') or None
                 retargeted_tickets = \
                     milestone.move_tickets(retarget_to, req.authname,
                                            comment, exclude_closed=True)
@@ -1018,7 +1030,9 @@ class MilestoneModule(Component):
             by = self.default_group_by
         elif available_groups:
             by = available_groups[0]['name']
-        by = req.args.getfirst('by', by)
+        requested_group = req.args.getfirst('by')
+        if any(group['name'] == requested_group for group in available_groups):
+            by = requested_group
 
         tickets = get_tickets_for_milestone(self.env,
                                             milestone=milestone.name,

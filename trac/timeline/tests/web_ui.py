@@ -14,6 +14,7 @@ import itertools
 import textwrap
 import unittest
 from datetime import datetime, timedelta
+from urllib.parse import parse_qs, urlsplit
 from xml.dom import minidom
 
 from trac.core import Component, ComponentMeta, implements
@@ -316,6 +317,46 @@ class TimelineEventProviderTestCase(unittest.TestCase):
 
         self.assertEqual('<?xml version="1.0"?>', output[:21])
         minidom.parseString(output)  # verify valid xml
+
+    def test_period_links_keep_selected_filters_and_limit(self):
+        req = MockRequest(self.env, path_info='/timeline', tz=utc, args={
+            'from': '2025-02-19', 'daysback': '2', 'authors': 'alice -bob',
+            'test': 'on', 'max': '3', 'update': 'Update', 'other': 'unused',
+        })
+
+        self._process_request(req)
+
+        for rel, date in (('prev', '2025-02-16'), ('next', '2025-02-22')):
+            href = req.chrome['links'][rel][0]['href']
+            self.assertEqual({'from': [date], 'daysback': ['2'],
+                              'authors': ['alice -bob'], 'test': ['on'],
+                              'max': ['3']}, parse_qs(urlsplit(href).query))
+
+    def test_period_links_keep_session_filters_without_adding_limit(self):
+        req = MockRequest(self.env, path_info='/timeline', tz=utc,
+                          args={'from': '2025-02-19'})
+        req.session['timeline.filter.test'] = '1'
+
+        self._process_request(req)
+
+        for rel in ('prev', 'next'):
+            href = req.chrome['links'][rel][0]['href']
+            args = parse_qs(urlsplit(href).query)
+            self.assertEqual(['on'], args.get('test'))
+            self.assertNotIn('max', args)
+            self.assertNotIn('update', args)
+
+    def test_period_links_do_not_expand_implicit_defaults(self):
+        req = MockRequest(self.env, path_info='/timeline', tz=utc,
+                          args={'from': '2025-02-19', 'max': '0'})
+
+        self._process_request(req)
+
+        for rel in ('prev', 'next'):
+            href = req.chrome['links'][rel][0]['href']
+            args = parse_qs(urlsplit(href).query)
+            self.assertNotIn('test', args)
+            self.assertEqual(['0'], args.get('max'))
 
     def test_daysback(self):
         base_datetime = datetime(2025, 2, 20, 12, tzinfo=utc)

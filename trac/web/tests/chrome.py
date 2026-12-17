@@ -56,6 +56,91 @@ class ChromeTestCase(unittest.TestCase):
     def setUp(self):
         self.env = EnvironmentStub(enable=('trac.web.chrome.*',))
 
+    def test_fonts_default(self):
+        chrome = MockRequest(self.env).chrome
+        self.assertNotIn('font_css', chrome)
+        self.assertEqual(['/trac.cgi/chrome/common/css/trac.css',
+                          '/trac.cgi/chrome/common/css/trac-dark.css'],
+                         [link['href'] for link in chrome['links']['stylesheet']])
+
+    def test_fonts_stacks(self):
+        self.env.config.set('fonts', 'sans', "'Noto Sans', O'Reilly")
+        self.env.config.set('fonts', 'cjk', '日本語フォント')
+        self.env.config.set('fonts', 'mono', 'Code Font, ui-monospace')
+        css = MockRequest(self.env).chrome['font_css']
+        self.assertIn(
+            '--trac-font-sans: "Noto Sans", "O\'Reilly", "日本語フォント", '
+            'var(--trac-font-sans-default);', css)
+        self.assertIn(
+            '--trac-font-mono: "Code Font", ui-monospace, "日本語フォント", '
+            'var(--trac-font-mono-default);', css)
+        self.assertIn('--trac-font-mono-configured: var(--trac-font-mono);',
+                      css)
+
+    def test_fonts_sources(self):
+        for kind, family, file, format_ in (
+                ('sans', 'Body', 'body.woff2', 'woff2'),
+                ('cjk', '日本語', 'jp font.woff', 'woff'),
+                ('mono', 'Code', 'code.TTF', 'truetype'),
+                ('mono', 'Code', 'code.otf', 'opentype')):
+            with self.subTest(file=file):
+                self.env.config.set('fonts', kind, family + ', Another')
+                self.env.config.set('fonts', kind + '_src', 'site/fonts/' + file)
+                css = MockRequest(self.env).chrome['font_css']
+                self.assertIsInstance(css, Markup)
+                self.assertIn(
+                    '@font-face { font-family: "%s"; src: '
+                    'url("/trac.cgi/chrome/site/fonts/%s") format("%s"); '
+                    'font-display: swap; }' %
+                    (family, file.replace(' ', '%20'), format_), css)
+
+    def test_fonts_cjk_fallback(self):
+        self.env.config.set('fonts', 'cjk', 'ＭＳ ゴシック')
+        css = MockRequest(self.env).chrome['font_css']
+        for kind in ('sans', 'mono'):
+            self.assertIn('--trac-font-%s: "ＭＳ ゴシック", '
+                          'var(--trac-font-%s-default);' % (kind, kind), css)
+
+    def test_fonts_invalid_families(self):
+        for value in ('Good,,Other', 'Good; color: red', 'url(foo)',
+                      'Good{}', 'Good<>'):
+            with self.subTest(value=value):
+                self.env.config.set('fonts', 'sans', value)
+                self.assertNotIn('font_css', MockRequest(self.env).chrome)
+                self.assertIn(('WARNING', 'Ignoring invalid [fonts] sans'),
+                              self.env.log_messages)
+
+    def test_fonts_invalid_sources(self):
+        self.env.config.set('fonts', 'mono', 'Code')
+        for value in ('site/fonts/../code.woff2', 'site/fonts/code.svg',
+                      'common/fonts/code.woff2', '/usr/share/fonts/code.woff2',
+                      '//example.org/code.woff2', 'site/fonts/code;bad.woff2'):
+            with self.subTest(value=value):
+                self.env.config.set('fonts', 'mono_src', value)
+                css = MockRequest(self.env).chrome['font_css']
+                self.assertIn('--trac-font-mono: "Code",', css)
+                self.assertNotIn('@font-face', css)
+                self.assertIn(('WARNING', 'Ignoring invalid [fonts] mono_src'),
+                              self.env.log_messages)
+
+    def test_fonts_stylesheet(self):
+        for url in ('https://example.org/font.css?family=Noto+Sans:wght@400;700',
+                    'http://example.org/font.css', '//example.org/font.css'):
+            with self.subTest(url=url):
+                self.env.config.set('fonts', 'stylesheet', url)
+                chrome = MockRequest(self.env).chrome
+                self.assertEqual(url, chrome['links']['stylesheet'][-1]['href'])
+                self.assertNotIn('font_css', chrome)
+        for url in ('javascript:alert(1)', 'site/fonts/font.css',
+                    'https:///font.css', 'https://[invalid]/font.css',
+                    'https://example.org/a b.css'):
+            with self.subTest(url=url):
+                self.env.config.set('fonts', 'stylesheet', url)
+                chrome = MockRequest(self.env).chrome
+                self.assertEqual(2, len(chrome['links']['stylesheet']))
+                self.assertIn(('WARNING', 'Ignoring invalid [fonts] stylesheet'),
+                              self.env.log_messages)
+
     def test_add_meta(self):
         req = MockRequest(self.env)
         add_meta(req, 'Jim Smith', name='Author', scheme='test', lang='en-us')
@@ -128,27 +213,34 @@ class ChromeTestCase(unittest.TestCase):
         add_stylesheet(req, '/dynamic.css')
         add_stylesheet(req, 'plugin/css/plugin.css')
         links = req.chrome['links']['stylesheet']
-        self.assertEqual(5, len(links))
+        self.assertEqual(6, len(links))
+        dark = links[1]
+        self.assertEqual('/trac.cgi/chrome/common/css/trac-dark.css',
+                         dark['href'])
+        self.assertEqual('screen and (prefers-color-scheme: dark)',
+                         dark['media'])
+        self.assertIn('data-trac-dark-stylesheet', dark)
         self.assertEqual('text/css', links[0]['type'])
         self.assertEqual('/trac.cgi/chrome/common/css/trac.css',
                          links[0]['href'])
-        self.assertEqual('text/css', links[1]['type'])
-        self.assertEqual('https://example.com/trac.css',
-                         links[1]['href'])
         self.assertEqual('text/css', links[2]['type'])
-        self.assertEqual('//example.com/trac.css',
+        self.assertEqual('https://example.com/trac.css',
                          links[2]['href'])
-        self.assertEqual('/trac.cgi/dynamic.css',
+        self.assertEqual('text/css', links[3]['type'])
+        self.assertEqual('//example.com/trac.css',
                          links[3]['href'])
-        self.assertEqual('/trac.cgi/chrome/plugin/css/plugin.css',
+        self.assertEqual('/trac.cgi/dynamic.css',
                          links[4]['href'])
+        self.assertEqual('/trac.cgi/chrome/plugin/css/plugin.css',
+                         links[5]['href'])
 
     def test_add_stylesheet_media(self):
         req = Request(base_path='/trac.cgi', href=Href('/trac.cgi'))
-        add_stylesheet(req, 'foo.css', media='print')
+        add_stylesheet(req, 'common/css/trac.css', media='print')
         links = req.chrome['links']['stylesheet']
         self.assertEqual(1, len(links))
         self.assertEqual('print', links[0]['media'])
+        self.assertNotIn('data-trac-dark-stylesheet', links[0])
 
     def test_add_warning_is_unique(self):
         req = MockRequest(self.env)
@@ -193,12 +285,35 @@ class ChromeTestCase(unittest.TestCase):
         self.assertEqual('/trac.cgi/chrome/common/',
                          req.chrome['htdocs_location'])
 
+    def test_favicon_dark_variant_only_for_default_icon(self):
+        link, = MockRequest(self.env).chrome['links']['icon']
+        self.assertEqual('/trac.cgi/chrome/common/tracmoon_favicon_dark.svg',
+                         link['data-trac-dark-icon'])
+
+        self.env.config.set('project', 'icon', '/custom.png')
+        link, = MockRequest(self.env).chrome['links']['icon']
+        self.assertEqual('/custom.png', link['href'])
+        self.assertNotIn('data-trac-dark-icon', link)
+
     def test_logo(self):
         # Verify that no logo data is put in the HDF if no logo is configured
         req = MockRequest(self.env)
         self.env.config.set('header_logo', 'src', '')
         self.assertNotIn('src', req.chrome['logo'])
         self.assertNotIn('src_abs', req.chrome['logo'])
+
+        # The bundled banner is drawn from the SVG pair with its aspect ratio
+        for src in ('trac_banner.png', 'common/trac_banner.png'):
+            req = MockRequest(self.env)
+            self.env.config.set('header_logo', 'src', src)
+            logo = req.chrome['logo']
+            self.assertEqual('/trac.cgi/chrome/common/tracmoon_logo.svg',
+                             logo['header_src'])
+            self.assertEqual('/trac.cgi/chrome/common/tracmoon_logo_dark.svg',
+                             logo['header_dark_src'])
+            self.assertEqual((224, 48), (logo['width'], logo['height']))
+            self.assertEqual('/trac.cgi/chrome/common/trac_banner.png',
+                             logo['src'])
 
         # Test with a relative path to the logo image
         req = MockRequest(self.env)
@@ -231,6 +346,37 @@ class ChromeTestCase(unittest.TestCase):
         self.assertEqual('http://www.example.org/foo.png',
                          req.chrome['logo']['src_abs'])
 
+    def test_project_footer(self):
+        default_footer = ('<a href="https://github.com/updateit-co-jp/'
+                          'udi-custom-trac" target="_blank"'
+                          ' rel="noopener noreferrer" class="trac-github"'
+                          ' aria-label="GitHub"></a>')
+        chrome = Chrome(self.env)
+        self.assertEqual(default_footer,
+                         chrome.populate_data()['chrome']['footer'])
+
+        for scheme in ('http', 'https'):
+            with self.subTest(scheme=scheme):
+                url = scheme + '://trac.edgewall.org/'
+                old_footer = ('Visit the Trac open source project at<br />'
+                              '<a href="%s">%s</a>' % (url, url))
+                self.env.config.set('project', 'footer', old_footer)
+                self.assertEqual(default_footer,
+                                 chrome.populate_data()['chrome']['footer'])
+
+        self.env.config.set('project', 'footer',
+                            '<a href="https://github.com/updateit-co-jp/'
+                            'udi-custom-trac">GitHub Repository</a>')
+        self.assertEqual(default_footer,
+                         chrome.populate_data()['chrome']['footer'])
+
+        for custom_footer in ('<a href="https://trac.edgewall.org/">Help</a>',
+                              ''):
+            with self.subTest(footer=custom_footer):
+                self.env.config.set('project', 'footer', custom_footer)
+                self.assertEqual(custom_footer,
+                                 chrome.populate_data()['chrome']['footer'])
+
     def test_default_links(self):
         req = MockRequest(self.env)
         links = req.chrome['links']
@@ -240,6 +386,9 @@ class ChromeTestCase(unittest.TestCase):
         self.assertEqual('/trac.cgi/wiki/TracGuide', links['help'][0]['href'])
         self.assertEqual('/trac.cgi/chrome/common/css/trac.css',
                          links['stylesheet'][0]['href'])
+        self.assertEqual('/trac.cgi/chrome/common/tracmoon_favicon.svg',
+                         links['icon'][0]['href'])
+        self.assertEqual('image/svg+xml', links['icon'][0]['type'])
 
     def test_icon_links(self):
         # No icon set in config, so no icon links
@@ -413,6 +562,25 @@ class ChromeTestCase2(unittest.TestCase):
 
     def tearDown(self):
         self.env.reset_db_and_disk()
+
+    def test_bundled_header_logo_fallback(self):
+        req = MockRequest(self.env)
+        logo = req.chrome['logo']
+        self.assertEqual('/trac.cgi/chrome/common/tracmoon_logo.svg',
+                         logo['header_src'])
+        self.assertEqual('/trac.cgi/chrome/common/tracmoon_logo_dark.svg',
+                         logo['header_dark_src'])
+        self.assertEqual('trac moon', logo['alt'])
+        self.assertEqual('http://example.org/trac.cgi/chrome/site/'
+                         'your_project_logo.png', logo['src_abs'])
+
+        os.makedirs(self.env.htdocs_dir, exist_ok=True)
+        create_file(os.path.join(self.env.htdocs_dir, 'your_project_logo.png'))
+        logo = MockRequest(self.env).chrome['logo']
+        self.assertNotIn('header_src', logo)
+        self.assertNotIn('header_dark_src', logo)
+        self.assertEqual('/trac.cgi/chrome/site/your_project_logo.png',
+                         logo['src'])
 
     def test_permission_requestor(self):
         self.assertIn('EMAIL_VIEW', PermissionSystem(self.env).get_actions())
@@ -1199,6 +1367,7 @@ class ChromeTemplateRenderingTestCase(unittest.TestCase):
     def test_render_template_late_data(self):
         def fn():
             add_stylesheet(req, 'common/css/blahblah.css')
+            add_stylesheet(req, 'common/css/wiki.css')
             add_script(req, 'common/js/blahblah.js')
             add_script_data(req, blahblah=42)
             return 'blahblah'
@@ -1227,7 +1396,10 @@ class ChromeTemplateRenderingTestCase(unittest.TestCase):
         self.assertIn(b' jQuery.loadScript("/trac.cgi/chrome/'
                       b'common/js/blahblah.js", "");', content)
         self.assertIn(b' jQuery.loadStyleSheet("/trac.cgi/chrome/'
-                      b'common/css/blahblah.css", "text/css");', content)
+                      b'common/css/blahblah.css", "text/css",', content)
+        self.assertIn(b'common/css/wiki-dark.css", "text/css",', content)
+        self.assertIn(b'"screen and (prefers-color-scheme: dark)",', content)
+        self.assertIn(b'data-trac-dark-stylesheet=""', content)
         self.assertIn(b' var blahblah=42;', content)
 
     def test_render_template_i18n_domain(self):

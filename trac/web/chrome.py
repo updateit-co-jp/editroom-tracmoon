@@ -27,10 +27,10 @@ import datetime
 import itertools
 import operator
 import os.path
-import pkg_resources
 import pprint
 import re
 from functools import partial
+from urllib.parse import urlsplit
 
 from jinja2 import FileSystemLoader
 try:
@@ -46,14 +46,16 @@ from trac.core import *
 from trac.mimeview.api import RenderingContext, get_mimetype
 from trac.perm import IPermissionRequestor
 from trac.resource import *
-from trac.util import as_bool, as_int, get_pkginfo, get_reporter_id, html, \
-                      pathjoin, presentation, to_list, translation
+from trac.util import (as_bool, as_int, get_pkginfo, get_reporter_id, html,
+                       pathjoin, presentation, resource_filename, to_list,
+                       translation)
 from trac.util.html import (Element, Markup, escape, plaintext, tag,
                             to_fragment, valid_html_bytes)
 from trac.util.text import (exception_to_unicode, is_obfuscated,
                             javascript_quote, jinja2env,
                             obfuscate_email_address, pretty_size, shorten_line,
-                            to_js_string, to_unicode, unicode_quote_plus)
+                            to_js_string, to_unicode, unicode_quote,
+                            unicode_quote_plus)
 from trac.util.datefmt import (
     pretty_timedelta, datetime_now, format_datetime, format_date, format_time,
     from_utimestamp, http_date, utc, get_date_format_jquery_ui, is_24_hours,
@@ -151,6 +153,18 @@ def add_link(req, rel, href, title=None, mimetype=None, classname=None,
     linkset.add(linkid)
 
 
+# Each companion sheet is linked immediately after its light sheet, so
+# no-JavaScript clients follow the system preference without a second
+# copy of the rules or a change in stylesheet precedence.
+_DARK_STYLESHEETS = {
+    'common/css/%s.css' % name for name in (
+        'admin', 'browser', 'changeset', 'code', 'diff', 'jquery-ui-addons',
+        'prefs', 'report', 'roadmap', 'search', 'ticket', 'timeline', 'trac',
+        'wiki')
+}
+_DARK_MEDIA = 'screen and (prefers-color-scheme: dark)'
+
+
 def add_stylesheet(req, filename, mimetype='text/css', **attrs):
     """Add a link to a style sheet to the chrome info so that it gets included
     in the generated HTML page.
@@ -163,6 +177,16 @@ def add_stylesheet(req, filename, mimetype='text/css', **attrs):
     """
     href = chrome_resource_path(req, filename)
     add_link(req, 'stylesheet', href, mimetype=mimetype, **attrs)
+    if filename in _DARK_STYLESHEETS and \
+            attrs.get('media') in (None, 'all', 'screen'):
+        add_dark_stylesheet(req, filename[:-4] + '-dark.css')
+
+
+def add_dark_stylesheet(req, filename):
+    """Add a screen stylesheet that follows SYSTEM until overridden."""
+    href = chrome_resource_path(req, filename)
+    add_link(req, 'stylesheet', href, mimetype='text/css', media=_DARK_MEDIA,
+             **{'data-trac-dark-stylesheet': ''})
 
 
 def add_script(req, filename, mimetype='text/javascript'):
@@ -344,8 +368,10 @@ def chrome_info_script(req, use_late=None):
         script_data.update(chrome.get('script_data', {}))
 
     content = []
-    content.extend('jQuery.loadStyleSheet(%s, %s);' %
-                   (to_js_string(link['href']), to_js_string(link['type']))
+    content.extend('jQuery.loadStyleSheet(%s, %s, %s, %s);' %
+                   (to_js_string(link['href']), to_js_string(link['type']),
+                    to_js_string(link.get('media') or ''),
+                    presentation.to_json('data-trac-dark-stylesheet' in link))
                    for link in links or ())
     content.extend('var %s=%s;' % (name, presentation.to_json(value))
                    for name, value in (script_data or {}).items())
@@ -460,6 +486,43 @@ class Chrome(Component):
         directory, the other deployed resources (i.e. those from plugins)
         will not be made available this way and additional rewrite
         rules will be needed in the web server.""")
+
+    font_sans = Option('fonts', 'sans', '',
+        """Comma-separated font families to try first for interface text.
+        Leave empty to use the default sans-serif stack after any CJK fonts.""")
+
+    font_cjk = Option('fonts', 'cjk', '',
+        """Comma-separated fallback families for CJK text. These are tried
+        after the configured sans-serif or monospace families and before
+        Trac's default stacks.""")
+
+    font_mono = Option('fonts', 'mono', '',
+        """Comma-separated font families to try first for code and other
+        monospace text. Leave empty to use the default monospace stack after
+        any CJK fonts.""")
+
+    font_sans_src = Option('fonts', 'sans_src', '',
+        """Optional font file for the first `sans` family, for example
+        `site/fonts/interface.woff2` for a file in `htdocs/fonts/` in the Trac
+        environment. Use a font licensed for web distribution. Supported
+        extensions are woff2, woff, ttf and otf. One file supplies one weight
+        and the browser can synthesize bold.""")
+
+    font_cjk_src = Option('fonts', 'cjk_src', '',
+        """Optional font file for the first `cjk` family, using the same
+        path and formats as `sans_src`. One file supplies one weight and
+        the browser can synthesize bold. Use a WOFF2 subset when possible
+        to reduce the download size of CJK fonts.""")
+
+    font_mono_src = Option('fonts', 'mono_src', '',
+        """Optional font file for the first `mono` family, using the same
+        path and formats as `sans_src`. One file supplies one weight and
+        the browser can synthesize bold.""")
+
+    font_stylesheet = Option('fonts', 'stylesheet', '',
+        """Optional external stylesheet URL starting with `https://`,
+        `http://` or `//`. Set the corresponding font family options to
+        select fonts defined by the stylesheet.""")
 
     jquery_location = Option('trac', 'jquery_location', '',
         """Location of the jQuery !JavaScript library (version %(version)s).
@@ -740,7 +803,7 @@ class Chrome(Component):
     # ITemplateProvider methods
 
     def get_htdocs_dirs(self):
-        return [('common', pkg_resources.resource_filename('trac', 'htdocs')),
+        return [('common', resource_filename('trac', 'htdocs')),
                 ('shared', self.shared_htdocs_dir),
                 ('site', self.env.htdocs_dir)]
 
@@ -748,7 +811,7 @@ class Chrome(Component):
         return list(filter(None, [
             self.env.templates_dir,
             self.shared_templates_dir,
-            pkg_resources.resource_filename('trac', 'templates'),
+            resource_filename('trac', 'templates'),
         ]))
 
     # IWikiSyntaxProvider methods
@@ -794,6 +857,7 @@ class Chrome(Component):
         add_link(req, 'search', req.href.search())
         add_link(req, 'help', req.href.wiki('TracGuide'))
         add_stylesheet(req, 'common/css/trac.css')
+        self._prepare_fonts(req)
         add_script(req, self.jquery_location or 'common/js/jquery.js')
         # Only activate noConflict mode if requested to by the handler
         if handler is not None and \
@@ -811,7 +875,11 @@ class Chrome(Component):
         if chrome['icon']:
             src = chrome['icon']['src']
             mimetype = chrome['icon']['mimetype']
-            add_link(req, 'icon', src, mimetype=mimetype)
+            attrs = {}
+            if self.env.project_icon == type(self.env).project_icon.default:
+                attrs['data-trac-dark-icon'] = req.href.chrome(
+                    'common', 'tracmoon_favicon_dark.svg')
+            add_link(req, 'icon', src, mimetype=mimetype, **attrs)
 
         # Logo image
         chrome['logo'] = self.get_logo_data(req.href, req.abs_href)
@@ -826,6 +894,82 @@ class Chrome(Component):
         req.add_redirect_listener(_save_messages)
 
         return chrome
+
+    def _prepare_fonts(self, req):
+        formats = {'.woff2': 'woff2', '.woff': 'woff',
+                   '.ttf': 'truetype', '.otf': 'opentype'}
+        generic_families = {'sans-serif', 'serif', 'monospace', 'cursive',
+                            'fantasy', 'system-ui', 'ui-serif',
+                            'ui-sans-serif', 'ui-monospace', 'ui-rounded',
+                            'emoji', 'math', 'fangsong'}
+        family_chars = (r"A-Za-z0-9 _'\-々〆〇ぁ-ゖ゙-ゟ゠-ヿ㐀-䶿一-鿿豈-﫿"
+                        r"０-９Ａ-Ｚａ-ｚｦ-ﾟ")
+        family_pattern = re.compile('[%s]+' % family_chars)
+        src_segment = '[%s.,]+' % family_chars
+        src_pattern = re.compile(r'site/(?:%s/)*%s' %
+                                 (src_segment, src_segment))
+        families = {}
+        rules = []
+        for kind in ('sans', 'cjk', 'mono'):
+            value = getattr(self, 'font_' + kind).strip()
+            if value:
+                names = [name.strip() for name in value.split(',')]
+                if all(family_pattern.fullmatch(name)
+                       and name.strip("' ") for name in names):
+                    families[kind] = []
+                    for name in names:
+                        if name.lower() not in generic_families:
+                            if name.startswith("'") and name.endswith("'"):
+                                name = name[1:-1].strip()
+                            name = '"%s"' % name
+                        families[kind].append(name)
+                else:
+                    self.log.warning('Ignoring invalid [fonts] %s', kind)
+
+            src = getattr(self, 'font_' + kind + '_src').strip()
+            if src:
+                font_format = formats.get(os.path.splitext(src)[1].lower())
+                first_family = families.get(kind, [''])[0]
+                if (first_family.startswith('"') and font_format
+                        and src_pattern.fullmatch(src)
+                        and not {'.', '..'}.intersection(src.split('/'))):
+                    # Also quote characters from the request's base path.
+                    url = unicode_quote(chrome_resource_path(req, src),
+                                        safe="/%")
+                    rules.append('@font-face { font-family: %s; '
+                                 'src: url("%s") format("%s"); '
+                                 'font-display: swap; }' %
+                                 (first_family, url, font_format))
+                else:
+                    self.log.warning('Ignoring invalid [fonts] %s_src', kind)
+
+        declarations = []
+        for kind in ('sans', 'mono'):
+            stack = families.get(kind, []) + families.get('cjk', [])
+            if stack:
+                declarations.append('--trac-font-%s: %s, '
+                                    'var(--trac-font-%s-default);' %
+                                    (kind, ', '.join(stack), kind))
+                if kind == 'mono':
+                    declarations.append('--trac-font-mono-configured: '
+                                        'var(--trac-font-mono);')
+        if declarations:
+            rules.append(':root { %s }' % ' '.join(declarations))
+            req.chrome['font_css'] = Markup('\n'.join(rules))
+
+        stylesheet = self.font_stylesheet.strip()
+        if stylesheet:
+            try:
+                valid = (stylesheet.startswith(('http://', 'https://', '//'))
+                         and not re.search(r'[\s\x00-\x1f\x7f<>\\]',
+                                           stylesheet)
+                         and urlsplit(stylesheet).hostname)
+            except ValueError:
+                valid = False
+            if valid:
+                add_stylesheet(req, stylesheet)
+            else:
+                self.log.warning('Ignoring invalid [fonts] stylesheet')
 
     def get_icon_data(self, req):
         icon = {}
@@ -848,6 +992,20 @@ class Chrome(Component):
         logo = {}
         logo_src = self.logo_src
         if logo_src:
+            # Use SVG in the header for the bundled banner or when the default
+            # site image is missing,
+            # and keep the existing RSS image URL.
+            header_src = header_dark_src = None
+            alt = self.logo_alt
+            if logo_src in ('trac_banner.png', 'common/trac_banner.png') or \
+                    logo_src == 'site/your_project_logo.png' and \
+                    not os.path.isfile(os.path.join(self.env.htdocs_dir,
+                                                    'your_project_logo.png')):
+                header_src = href.chrome('common', 'tracmoon_logo.svg')
+                header_dark_src = href.chrome('common',
+                                              'tracmoon_logo_dark.svg')
+                if alt == type(self).logo_alt.default:
+                    alt = 'trac moon'
             abs_href = abs_href or href
             if logo_src.startswith(('http://', 'https://', '/')):
                 # Nothing further can be calculated
@@ -864,9 +1022,15 @@ class Chrome(Component):
             height = self.logo_height if self.logo_height > -1 else None
             logo = {
                 'link': self.logo_link, 'src': logo_src,
-                'src_abs': logo_src_abs, 'alt': self.logo_alt,
+                'src_abs': logo_src_abs, 'alt': alt,
                 'width': width, 'height': height
             }
+            if header_src:
+                # The SVG has no intrinsic size, keep its aspect ratio (224:48)
+                if width is None and height is None:
+                    logo['width'], logo['height'] = 224, 48
+                logo['header_src'] = header_src
+                logo['header_dark_src'] = header_dark_src
         else:
             logo = {'link': self.logo_link, 'alt': self.logo_alt}
         return logo
@@ -1181,6 +1345,15 @@ class Chrome(Component):
             'admin_trac_url': self.env.project_admin_trac_url,
         }
         footer = self.env.project_footer
+        # Older environments may have saved a previous default in trac.ini.
+        legacy_footer = ('Visit the Trac open source project at<br />'
+                         '<a href="https://trac.edgewall.org/">'
+                         'https://trac.edgewall.org/</a>')
+        legacy_fork_footer = ('<a href="https://github.com/updateit-co-jp/'
+                              'udi-custom-trac">GitHub Repository</a>')
+        if footer in (legacy_footer, legacy_footer.replace('https:', 'http:'),
+                      legacy_fork_footer):
+            footer = type(self.env).project_footer.default
         d['chrome'] = {
             'footer': Markup(footer and translation.gettext(footer))
         }

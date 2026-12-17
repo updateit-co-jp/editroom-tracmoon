@@ -138,11 +138,12 @@
 }
 .diff table.trac-diff td {
  background: #fff;
- font-family: 'Open Sans Mono',Consolas,'Lucida Console',monospace; /* code_monospace */
+ font-family: var(--trac-font-mono); /* code_monospace */
  overflow: visible;
  padding: 1px 2px;
  vertical-align: top;
 }
+#content.changeset .diff table.trac-diff tbody td { overflow-wrap: anywhere }
 .diff table.trac-diff tbody tr:hover td {
  background: #eed;
 }

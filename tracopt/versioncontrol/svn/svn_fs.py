@@ -151,6 +151,7 @@ class SvnCachedRepository(CachedRepository):
     in the cache tables.
     """
     has_linear_changesets = True
+    _prefetch_changesets = True
 
     def db_rev(self, rev):
         return '%010d' % rev
@@ -160,6 +161,9 @@ class SvnCachedRepository(CachedRepository):
 
     def normalize_rev(self, rev):
         return self.repos.normalize_rev(rev)
+
+    def is_changeset_in_scope(self, rev):
+        return self.repos.is_changeset_in_scope(rev)
 
 
 class SubversionConnector(Component):
@@ -403,6 +407,39 @@ class SubversionRepository(Repository):
         specification"""
         rev = self.normalize_rev(rev)
         return SubversionChangeset(self, rev, self.scope, self.pool)
+
+    def is_changeset_in_scope(self, rev):
+        if self.scope == '/':
+            return True
+        try:
+            rev = int(rev)
+        except (TypeError, ValueError):
+            # Leave symbolic and invalid revisions to normalize_rev.
+            return True
+
+        pool = Pool(self.pool)
+        # Revisions later than this scope's last change can still be
+        # valid in the underlying repository. Don't hide invalid revisions.
+        if rev <= 0 or (rev > self.youngest_rev and
+                        rev > fs.youngest_rev(self.fs_ptr, pool)):
+            return True
+
+        # A changed descendant gives its directory a new SVN node-revision
+        # ID. Check the common case without opening the previous revision.
+        path = _to_svn(pool, self.scope)
+        after = fs.revision_root(self.fs_ptr, rev, pool)
+        present = fs.check_path(after, path, pool) != core.svn_node_none
+        if present and fs.node_created_rev(after, path, pool) == rev:
+            return True
+
+        # Include scope creation/deletion and copies of an ancestor that
+        # bring in an older node. Never enumerate the whole changeset.
+        before = fs.revision_root(self.fs_ptr, rev - 1, pool)
+        existed = fs.check_path(before, path, pool) != core.svn_node_none
+        if not existed or not present:
+            return existed != present
+        return fs.compare_ids(fs.node_id(before, path, pool),
+                              fs.node_id(after, path, pool)) != 0
 
     def get_changeset_uid(self, rev):
         """Build a value identifying the `rev` in this repository."""

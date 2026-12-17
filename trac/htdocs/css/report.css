@@ -149,10 +149,41 @@ h2.report-result {
 
 #filters td.mode { text-align: right }
 #filters td.filter { width: 100% }
+#filters .trac-filter-option {
+  align-items: baseline;
+  display: inline-flex;
+  gap: .25em;
+  max-width: 100%;
+}
+#filters .trac-filter-option input { flex: none }
+#filters .trac-filter-option label { overflow-wrap: anywhere }
 #filters td.filter label.control { padding-right: 1em }
 #filters td.and { white-space: nowrap }
 #filters td.or { text-align: right; white-space: nowrap }
 #filters div.inlinebuttons { display: inline }
+
+/* Let query controls wrap instead of sizing the whole page to the
+   intrinsic width of the mode selector and the 42-column text field. */
+@media screen and (max-width: 48em) {
+ #filters { min-width: 0 }
+ #filters table { table-layout: fixed }
+ #filters table.trac-clause tr {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  height: auto;
+ }
+ #filters table.trac-clause tr > * { min-width: 0 }
+ #filters th, #filters td.and, #filters td.or {
+  white-space: normal;
+  overflow-wrap: anywhere;
+ }
+ #filters td.or { margin-left: auto }
+ #filters td.filter input[type=text], #filters select {
+  box-sizing: border-box;
+  max-width: 100%;
+ }
+}
 
 #columns div label {
  display: block;
@@ -162,6 +193,13 @@ h2.report-result {
 
 /* Styles for the report list and the report results table
    (extends the styles for "table.listing") */
+.trac-ticket-results-scroll {
+ max-width: 100%;
+ overflow-x: auto;
+}
+@media print {
+ .trac-ticket-results-scroll { overflow: visible; }
+}
 .reports td.title { width: 100%; white-space: normal; }
 .tickets tbody:first-child tr.trac-group h2 { margin-top: 0; }
 .tickets tr.trac-group { border: none; }

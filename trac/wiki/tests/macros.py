@@ -14,12 +14,18 @@
 import io
 import os
 import unittest
+from unittest.mock import patch
 
 from trac.attachment import Attachment
 from trac.config import BoolOption, ConfigSection, IntOption, ListOption, \
                         Option
-from trac.test import locale_en, mkdtemp, rmtree
+from trac.perm import PermissionSystem
+from trac.test import EnvironmentStub, MockRequest, locale_en, makeSuite, \
+                      mkdtemp, rmtree
 from trac.util.datefmt import datetime_now, format_date, utc
+from trac.web.chrome import web_context
+from trac.wiki.formatter import LinkFormatter
+from trac.wiki.macros import ImageMacro, TitleIndexMacro
 from trac.wiki.model import WikiPage
 from trac.wiki.tests import formatter
 
@@ -47,6 +53,8 @@ def image_setup(tc):
     add_attachment(tc, 'wiki', 'page:fr', 'img.png')
     add_attachment(tc, 'wiki', 'page', 'img.png')
     add_attachment(tc, 'wiki', 'page', '][img.png')
+    Attachment(tc.env, 'wiki', 'page').insert('chart & notes.png',
+                                             io.BytesIO(), 0, 2)
     tc.env.config.set('interwiki', 'shields', 'https://img.shields.io/')
     tc.env.config.set('interwiki', 'travis',
                       'https://travis-ci.org/$1?branch=$2')
@@ -123,6 +131,24 @@ IMAGE_MACRO_TEST_CASES = """
 ------------------------------
 <p>
 <a href="/browser/%C2%AB%20test%C2%A0%C2%BB" style="padding:0; border:none"><img alt="source:« test »" src="/browser/%C2%AB%20test%C2%A0%C2%BB?format=raw" title="source:« test »" width="30%" /></a>
+</p>
+============================== Image, escaped local attachment name
+[[Image(./%5D%5Bimg.png, nolink)]]
+[[Image(./img.png, nolink)]]
+[[Image(./my image.png, nolink)]]
+------------------------------
+<p>
+<img alt="No image &#34;][img.png&#34; attached to WikiStart" crossorigin="anonymous" src="http://assets.example.org/common/attachment.png" title="No image &#34;][img.png&#34; attached to WikiStart" />
+<img alt="No image &#34;img.png&#34; attached to WikiStart" crossorigin="anonymous" src="http://assets.example.org/common/attachment.png" title="No image &#34;img.png&#34; attached to WikiStart" />
+<img alt="No image &#34;./my image.png&#34; attached to WikiStart" crossorigin="anonymous" src="http://assets.example.org/common/attachment.png" title="No image &#34;./my image.png&#34; attached to WikiStart" />
+</p>
+============================== Image, attachment without a description
+[[Image(page:chart & notes.png, nolink)]]
+[[Image(page:chart & notes.png, alt=Summary, nolink)]]
+------------------------------
+<p>
+<img alt="chart &amp; notes.png" src="/raw-attachment/wiki/page/chart%20%26%20notes.png" />
+<img alt="Summary" src="/raw-attachment/wiki/page/chart%20%26%20notes.png" />
 </p>
 ============================== source: Image, size arg (integer)
 [[Image(page:img.png, 42, nolink)]]
@@ -1061,8 +1087,52 @@ ProviderMacro1 description
 """
 
 
+class TitleIndexMacroTestCase(unittest.TestCase):
+
+    def test_permissions_checked_only_for_matching_pages(self):
+        self.env = EnvironmentStub()
+        self.addCleanup(self.env.reset_db)
+        add_pages(self, ['Handbook/Public', 'Handbook/Private',
+                         'Handbook/Archive', 'Other'])
+        req = MockRequest(self.env, authname='reader')
+        fmt = LinkFormatter(self.env, web_context(req, 'wiki', 'WikiStart'))
+        checked = []
+
+        def check_permission(action, username, resource, perm):
+            self.assertEqual('WIKI_VIEW', action)
+            checked.append(resource.id)
+            return resource.id != 'Handbook/Private'
+
+        with patch.object(PermissionSystem, 'check_permission',
+                          side_effect=check_permission):
+            html = str(TitleIndexMacro(self.env).expand_macro(
+                fmt, 'TitleIndex', 'include=Handbook/*,exclude=*/Archive'))
+        self.assertCountEqual(['Handbook/Public', 'Handbook/Private'], checked)
+        self.assertIn('href="%s"' % req.href.wiki('Handbook/Public'), html)
+        self.assertNotIn('Handbook/Private', html)
+        self.assertNotIn('Handbook/Archive', html)
+        self.assertNotIn('Other', html)
+
+
+class ImageMacroPermissionTestCase(unittest.TestCase):
+
+    def test_denied_attachment_summary_is_not_read(self):
+        env = EnvironmentStub()
+        self.addCleanup(env.reset_db)
+        req = MockRequest(env, authname='reader')
+        fmt = LinkFormatter(env, web_context(req, 'wiki', 'WikiStart'))
+        with patch.object(PermissionSystem, 'check_permission',
+                          return_value=False), \
+                patch('trac.wiki.macros.get_resource_summary') as summary:
+            result = ImageMacro(env).expand_macro(fmt, 'Image', 'image.png')
+        summary.assert_not_called()
+        self.assertIn('attachment.png', str(result))
+
+
 def test_suite():
     suite = unittest.TestSuite()
+    suite.addTest(makeSuite(TitleIndexMacroTestCase))
+    suite.addTest(makeSuite(ImageMacroPermissionTestCase))
     suite.addTest(formatter.test_suite(IMAGE_MACRO_TEST_CASES,
                                        file=__file__,
                                        setup=image_setup,

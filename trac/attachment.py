@@ -16,11 +16,13 @@
 # Author: Jonas Borgström <jonas@edgewall.com>
 #         Christopher Lenz <cmlenz@gmx.de>
 
+from contextlib import nullcontext
 from datetime import datetime
 from tempfile import TemporaryFile
 from zipfile import ZipFile, ZIP_DEFLATED
 import errno
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -30,7 +32,7 @@ from trac.admin import AdminCommandError, IAdminCommandProvider, PrefixList, \
 from trac.config import BoolOption, IntOption
 from trac.core import *
 from trac.mimeview import *
-from trac.perm import IPermissionPolicy
+from trac.perm import IPermissionPolicy, PermissionError
 from trac.resource import *
 from trac.search import search_to_sql, shorten_result
 from trac.util import content_disposition, create_zipinfo, file_or_std, \
@@ -43,7 +45,8 @@ from trac.util.text import exception_to_unicode, path_to_unicode, \
 from trac.util.translation import _, tag_
 from trac.web import HTTPBadRequest, IRequestHandler, RequestDone
 from trac.web.chrome import (INavigationContributor, add_ctxtnav, add_link,
-                             add_stylesheet, web_context, add_warning)
+                             add_script, add_stylesheet, web_context,
+                             add_warning)
 from trac.web.href import Href
 from trac.wiki.api import IWikiSyntaxProvider
 from trac.wiki.formatter import format_to
@@ -214,7 +217,10 @@ class AttachmentModule(Component):
 
         if req.method == 'POST':
             if action == 'new':
-                data = self._do_save(req, attachment)
+                if req.is_xhr and req.args.get('attachment_dnd') == '1':
+                    self._do_save_xhr(req, attachment)  # always raises
+                else:
+                    data = self._do_save(req, attachment)
             elif action == 'delete':
                 self._do_delete(req, attachment)
             else:
@@ -315,20 +321,28 @@ class AttachmentModule(Component):
             return format_to(self.env, None, context.child(attachment.parent),
                              descr)
 
-    def get_search_results(self, req, resource_realm, terms):
+    def get_search_results(self, req, resource_realm, terms, exclude=None):
         """Return a search result generator suitable for ISearchSource.
 
         Search results are attachments on resources of the given
         `resource_realm.realm` whose filename, description or author match
         the given terms.
+
+        `exclude` is an optional `(sql, params)` tuple. The `sql` is a
+        condition on the parent resource's `id` column that the
+        attachment's parent must satisfy, e.g. `id NOT IN (...)`.
         """
         with self.env.db_query as db:
             sql_query, args = search_to_sql(
                     db, ['filename', 'description', 'author'], terms)
-            for id, time, filename, desc, author in db("""
+            query = """
                     SELECT id, time, filename, description, author
-                    FROM attachment WHERE type = %s AND """ + sql_query,
-                    (resource_realm.realm,) + args):
+                    FROM attachment WHERE type = %s AND """ + sql_query
+            args = (resource_realm.realm,) + args
+            if exclude:
+                query += ' AND ' + exclude[0]
+                args += tuple(exclude[1])
+            for id, time, filename, desc, author in db(query, args):
                 attachment = resource_realm(id=id).child(self.realm, filename)
                 if 'ATTACHMENT_VIEW' in req.perm(attachment):
                     yield (get_resource_url(self.env, attachment, req.href),
@@ -387,15 +401,82 @@ class AttachmentModule(Component):
 
     # Internal methods
 
-    def _do_save(self, req, attachment):
+    def _do_save_xhr(self, req, attachment):
+        """Save an attachment posted by the drag-and-drop uploader and
+        answer with JSON. Always terminates the request.
+        """
+        try:
+            data = self._do_save(req, attachment, redirect=False)
+        except PermissionError as e:
+            self._send_json(req, 403, {'ok': False, 'message': str(e)})
+        except TracError as e:
+            self._send_json(req, 400, {'ok': False, 'message': str(e)})
+        if data is not None:  # attachment validation failed
+            self._send_json(req, 400, {
+                'ok': False,
+                'message': _("Invalid attachment %(filename)s",
+                             filename=attachment.filename)})
+        resource = attachment.resource
+        self._send_json(req, 200, {'ok': True,
+                                   'filename': attachment.filename,
+                                   'href': self.get_resource_url(resource,
+                                                                 req.href),
+                                   'raw_href': self.get_resource_url(
+                                       resource, req.href, format='raw')})
+
+    def _send_json(self, req, status, data):
+        req.send(json.dumps(data).encode('utf-8'), 'application/json',
+                 status)
+
+    def _do_save(self, req, attachment, redirect=True):
         req.perm(attachment.resource).require('ATTACHMENT_CREATE')
         parent_resource = attachment.resource.parent
 
         if 'cancel' in req.args:
             req.redirect(get_resource_url(self.env, parent_resource, req.href))
 
-        filename, fileobj, filesize = req.args.getfile('attachment')
-        if not filename:
+        upload = req.args.getfile('attachment')
+        filename, fileobj, filesize = upload
+        valid = self.prepare_upload(req, attachment, upload)
+        if not valid:
+            # Display the attach form with pre-existing data
+            # NOTE: Local file path not known, file field cannot be repopulated
+            add_warning(req, _("Note: File must be selected again."))
+            data = self._render_form(req, attachment)
+            data['is_replace'] = req.args.get('replace')
+            return data
+
+        if req.args.get('replace'):
+            try:
+                old_attachment = Attachment(self.env,
+                                            attachment.resource(id=filename))
+            except ResourceNotFound:
+                pass  # No existing attachment; add the file normally.
+            else:
+                # A failed deletion must not become a successful upload of
+                # an automatically numbered copy.
+                req.perm(attachment.resource).require(
+                    'ATTACHMENT_DELETE',
+                    message=_("You don't have permission to replace the "
+                              "attachment %(name)s. You can only replace "
+                              "your own attachments. Replacing other's "
+                              "attachments requires ATTACHMENT_DELETE "
+                              "permission.", name=filename))
+                if (not attachment.description.strip() and
+                        old_attachment.description):
+                    attachment.description = old_attachment.description
+                old_attachment.delete()
+        attachment.insert(filename, fileobj, filesize)
+
+        if not redirect:
+            return None
+        req.redirect(get_resource_url(self.env, attachment.resource(id=None),
+                                      req.href))
+
+    def prepare_upload(self, req, attachment, upload):
+        """Validate a file and set its attachment metadata without saving it."""
+        filename, fileobj, filesize = upload
+        if not filename or fileobj is None:
             raise TracError(_("No file uploaded"))
         upload_failed = _("Upload failed for %(filename)s", filename=filename)
         if filesize == 0:
@@ -424,36 +505,7 @@ class AttachmentModule(Component):
                     add_warning(req,
                         tag_("Invalid attachment: %(message)s",
                              message=message))
-        if not valid:
-            # Display the attach form with pre-existing data
-            # NOTE: Local file path not known, file field cannot be repopulated
-            add_warning(req, _("Note: File must be selected again."))
-            data = self._render_form(req, attachment)
-            data['is_replace'] = req.args.get('replace')
-            return data
-
-        if req.args.get('replace'):
-            try:
-                old_attachment = Attachment(self.env,
-                                            attachment.resource(id=filename))
-
-                req.perm(attachment.resource).require(
-                    'ATTACHMENT_DELETE',
-                    message=_("You don't have permission to replace the "
-                              "attachment %(name)s. You can only replace "
-                              "your own attachments. Replacing other's "
-                              "attachments requires ATTACHMENT_DELETE "
-                              "permission.", name=filename))
-                if (not attachment.description.strip() and
-                        old_attachment.description):
-                    attachment.description = old_attachment.description
-                old_attachment.delete()
-            except TracError:
-                pass  # don't worry if there's nothing to replace
-        attachment.insert(filename, fileobj, filesize)
-
-        req.redirect(get_resource_url(self.env, attachment.resource(id=None),
-                                      req.href))
+        return valid
 
     def _do_delete(self, req, attachment):
         req.perm(attachment.resource).require('ATTACHMENT_DELETE')
@@ -476,10 +528,14 @@ class AttachmentModule(Component):
 
     def _render_form(self, req, attachment):
         req.perm(attachment.resource).require('ATTACHMENT_CREATE')
+        # Also used to redisplay the form after a validation error
+        add_stylesheet(req, 'common/css/ticket.css')
+        add_script(req, 'common/js/attachment_image.js')
+        add_script(req, 'common/js/attachment_form_dnd.js')
         return {'mode': 'new', 'author': get_reporter_id(req),
                 'attachment': attachment, 'max_size': self.max_size}
 
-    def _download_as_zip(self, req, parent, attachments=None):
+    def _download_as_zip(self, req, parent, attachments=None, opened_file=None):
         if attachments is None:
             attachments = self.viewable_attachments(web_context(req, parent))
         total_size = sum(attachment.size for attachment in attachments)
@@ -514,13 +570,18 @@ class AttachmentModule(Component):
                     zipinfo = create_zipinfo(attachment.filename,
                                              mtime=attachment.date,
                                              comment=attachment.description)
-                    try:
-                        with attachment.open() as fd:
-                            zipfile.writestr(zipinfo, fd.read())
-                    except ResourceNotFound:
-                        pass  # skip missing files
+                    if opened_file is not None:
+                        source = nullcontext(opened_file)
                     else:
-                        pos = write_partial(fileobj, pos)
+                        try:
+                            source = attachment.open()
+                        except ResourceNotFound:
+                            continue
+                    with source as fd:
+                        zipinfo.file_size = os.fstat(fd.fileno()).st_size
+                        with zipfile.open(zipinfo, 'w') as entry:
+                            shutil.copyfileobj(fd, entry)
+                    pos = write_partial(fileobj, pos)
             write_partial(fileobj, pos)
         raise RequestDone
 
@@ -536,13 +597,20 @@ class AttachmentModule(Component):
     def _render_view(self, req, attachment):
         req.perm(attachment.resource).require('ATTACHMENT_VIEW')
         can_delete = 'ATTACHMENT_DELETE' in req.perm(attachment.resource)
-        req.check_modified(attachment.date, str(can_delete))
+        format = req.args.get('format')
+        encoding = req.args.get('encoding')
+        variant = (str(can_delete) if format in ('raw', 'txt', 'zip') else
+                   [can_delete, encoding])
+        req.check_modified(attachment.date, variant)
 
         data = {'mode': 'view',
                 'title': get_resource_name(self.env, attachment.resource),
                 'attachment': attachment}
 
         with attachment.open() as fd:
+            if format == 'zip':
+                self._download_as_zip(req, attachment.resource.parent,
+                                      [attachment], opened_file=fd)
             mimeview = Mimeview(self.env)
 
             # MIME type detection
@@ -552,11 +620,7 @@ class AttachmentModule(Component):
             mime_type = mimeview.get_mimetype(attachment.filename, str_data)
 
             # Eventually send the file directly
-            format = req.args.get('format')
-            if format == 'zip':
-                self._download_as_zip(req, attachment.resource.parent,
-                                      [attachment])
-            elif format in ('raw', 'txt'):
+            if format in ('raw', 'txt'):
                 if not self.render_unsafe_content:
                     # Force browser to download files instead of rendering
                     # them, since they might contain malicious code enabling
@@ -578,7 +642,7 @@ class AttachmentModule(Component):
                                                   attachment.resource,
                                                   req.href, format='txt')
                 add_link(req, 'alternate', plaintext_href, _("Plain Text"),
-                         mime_type)
+                         mime_type, 'txt')
 
             # add ''Original Format'' alternate link (always)
             raw_href = get_resource_url(self.env, attachment.resource,
@@ -592,14 +656,21 @@ class AttachmentModule(Component):
             data['preview'] = mimeview.preview_data(
                 web_context(req, attachment.resource), fd,
                 os.fstat(fd.fileno()).st_size, mime_type,
-                attachment.filename, raw_href, annotations=['lineno'])
+                attachment.filename, raw_href, annotations=['lineno'],
+                encoding_query=('marks',))
             return data
 
     def _format_link(self, formatter, ns, target, label):
         link, params, fragment = formatter.split_link(target)
         ids = link.split(':', 2)
         attachment = None
-        if len(ids) == 3:
+        if link.startswith('./'):
+            name = Attachment.decode_local_filename(link)
+            if name is not None:
+                attachment = formatter.resource.child(self.realm, name)
+                if label == target.lstrip('/'):
+                    label = name
+        elif len(ids) == 3:
             known_realms = ResourceSystem(self.env).get_known_realms()
             # new-style attachment: TracLinks (filename:realm:id)
             if ids[1] in known_realms:
@@ -775,7 +846,8 @@ class Attachment(object):
         """
         self._move(new_realm, new_id, new_filename, new_parent_must_exist=True)
 
-    def insert(self, filename, fileobj, size, t=None):
+    def insert(self, filename, fileobj, size, t=None, *, notify=True,
+               exact_filename=False):
         """Create a new Attachment record and save the file content.
         """
         self.size = int(size) if size else 0
@@ -801,18 +873,37 @@ class Attachment(object):
         dir = self.path
         if not os.access(dir, os.F_OK):
             os.makedirs(dir)
-        filename, targetfile = self._create_unique_file(dir, filename)
-        with targetfile:
+        path = None
+        try:
             with self.env.db_transaction as db:
-                db("INSERT INTO attachment VALUES (%s,%s,%s,%s,%s,%s,%s)",
-                   (self.parent_realm, self.parent_id, filename, self.size,
-                    to_utimestamp(t), self.description, self.author))
-                shutil.copyfileobj(fileobj, targetfile)
+                filename, targetfile = self._create_unique_file(
+                    dir, filename, exact_filename=exact_filename)
+                # Closing a buffered file can still fail. It must happen
+                # before committing the corresponding database record.
+                with targetfile:
+                    path = os.path.join(dir, self._get_hashed_filename(filename))
+                    db("INSERT INTO attachment VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                       (self.parent_realm, self.parent_id, filename, self.size,
+                        to_utimestamp(t), self.description, self.author))
+                    shutil.copyfileobj(fileobj, targetfile)
                 self.filename = filename
-
                 self.env.log.info("New attachment: %s by %s", self.title,
                                   self.author)
+        except Exception:
+            if path is not None:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    self.env.log.warning("Could not clean up failed attachment %s",
+                                         path, exc_info=True)
+            self.filename = None
+            raise
 
+        if notify:
+            self.notify_added()
+
+    def notify_added(self):
+        """Notify attachment listeners once the attachment is committed."""
         for listener in AttachmentModule(self.env).change_listeners:
             listener.attachment_added(self)
 
@@ -953,24 +1044,43 @@ class Attachment(object):
             if reparented and hasattr(listener, 'attachment_reparented'):
                 listener.attachment_reparented(self, old_realm, old_id)
 
-    def _create_unique_file(self, dir, filename):
-        parts = os.path.splitext(filename)
+    @staticmethod
+    def decode_local_filename(spec):
+        """Decode an escaped local attachment name, e.g. ./my%20file.png."""
+        if not re.fullmatch(r'\./(?:[A-Za-z0-9_.~-]|%[0-9A-Fa-f]{2})+', spec):
+            return None
+        try:
+            filename = unicode_unquote(spec[2:])
+        except UnicodeError:
+            return None
+        if filename and '/' not in filename and \
+                filename == normalize_filename(filename):
+            return filename
+        return None
+
+    @staticmethod
+    def filename_candidates(filename):
+        """Yield the names tried for a new attachment, in order."""
+        stem, ext = os.path.splitext(filename)
+        yield filename
+        for idx in range(2, 101):
+            yield '%s.%d%s' % (stem, idx, ext)
+
+    def _create_unique_file(self, dir, filename, *, exact_filename=False):
         flags = os.O_CREAT + os.O_WRONLY + os.O_EXCL
         if hasattr(os, 'O_BINARY'):
             flags += os.O_BINARY
-        idx = 1
-        while 1:
-            path = os.path.join(dir, self._get_hashed_filename(filename))
+        candidates = ((filename,) if exact_filename else
+                      self.filename_candidates(filename))
+        for candidate in candidates:
+            path = os.path.join(dir, self._get_hashed_filename(candidate))
             try:
-                return filename, os.fdopen(os.open(path, flags, 0o666), 'wb')
+                return candidate, os.fdopen(os.open(path, flags, 0o666), 'wb')
             except OSError as e:
                 if e.errno != errno.EEXIST:
                     raise
-                idx += 1
-                # A sanity check
-                if idx > 100:
-                    raise Exception('Failed to create unique name: ' + path)
-                filename = '%s.%d%s' % (parts[0], idx, parts[1])
+        raise TracError(_("Could not find a unique name for %(file)s.",
+                          file=filename))
 
     def _is_valid_path(self, path):
         """Return True if the path to the attachment is inside the

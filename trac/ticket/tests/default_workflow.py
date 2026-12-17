@@ -12,6 +12,10 @@
 # history and logs, available at https://trac.edgewall.org/log/.
 
 import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -28,6 +32,8 @@ from trac.ticket.web_ui import TicketModule
 from trac.util import create_file
 from trac.util.datefmt import to_utimestamp
 from trac.web.api import RequestDone
+from trac.web.chrome import web_context
+from trac.wiki.formatter import format_to_html
 from tracopt.perm.authz_policy import AuthzPolicy
 
 
@@ -67,6 +73,28 @@ class ConfigurableTicketWorkflowTestCase(unittest.TestCase):
         self.assertIsNotNone(resolve_action)
         self.assertIn('set_milestone', list(resolve_action))
         self.assertEqual('reject', resolve_action['set_milestone'])
+
+    def test_workflow_graph_with_configured_resolutions(self):
+        import runpy
+        script = os.path.join(os.path.dirname(__file__), '..', '..', '..',
+                              'contrib', 'workflow', 'workflow_parser.py')
+        if not os.path.isfile(script):
+            self.skipTest('contrib workflow tools are not installed')
+        render = runpy.run_path(script)['actions2graphviz']
+        config = self.env.config['ticket-workflow']
+        config.set('finish', 'new -> closed')
+        config.set('finish.operations', 'set_resolution')
+        for option, label in (('fixed', '(fixed)'),
+                              ('invalid,wontfix', '(invalid, wontfix)'),
+                              ('', '')):
+            with self.subTest(option=option):
+                config.set('finish.set_resolution', option)
+                graph = render(self.ctlr.get_all_actions(), show_ops=True)
+                edge = next(line for line in graph if 'label="finish' in line)
+                expected = r'finish\nset_resolution'
+                if label:
+                    expected += r'\n' + label
+                self.assertIn('label="%s"' % expected, edge)
 
     def test_owner_from_component(self):
         """Verify that the owner of a new ticket is set to the owner
@@ -787,6 +815,115 @@ class SetResolutionAttributeTestCase(unittest.TestCase):
             self.assertIn('but uses undefined resolutions', str(e))
 
 
+class WorkflowMacroTestCase(unittest.TestCase):
+
+    def setUp(self):
+        self.env = EnvironmentStub()
+        self.addCleanup(self.env.reset_db)
+
+    def _render(self, text):
+        req = MockRequest(self.env)
+        html = str(format_to_html(self.env, web_context(req), text))
+        return html, req.chrome['script_data']
+
+    def test_custom_workflow(self):
+        for text, size in (
+            ('[[Workflow(move = new -> closed; move.label = Close)]]',
+             (800, 600)),
+            ("""{{{#!Workflow width=480 height=270
+move = new -> closed
+move.label = Close
+}}}""", ('480', '270')),
+        ):
+            with self.subTest(text=text):
+                html, script_data = self._render(text)
+                self.assertIn('class="trac-workflow-graph trac-noscript"',
+                              html)
+                graph, = [value for key, value in script_data.items()
+                          if key.startswith('graph_')]
+                self.assertEqual(size, (graph['width'], graph['height']))
+                self.assertEqual(['Close'], graph['actions'])
+                (source, target, action), = graph['edges']
+                self.assertEqual(('new', 'closed', 0),
+                                 (graph['nodes'][source],
+                                  graph['nodes'][target], action))
+
+    def test_invalid_custom_workflow(self):
+        for text, kind in (
+            ('[[Workflow(invalid configuration)]]', 'Macro'),
+            ('{{{#!Workflow\ninvalid configuration\n}}}', 'Processor'),
+        ):
+            with self.subTest(text=text):
+                html, script_data = self._render(text)
+                self.assertIn('<strong>%s Workflow' % kind, html)
+                self.assertIn('contains parsing errors', html)
+                self.assertFalse(any(key.startswith('graph_')
+                                     for key in script_data))
+
+
+class WorkflowCommandTestCase(unittest.TestCase):
+
+    tools = Path(__file__).resolve().parents[3] / 'contrib' / 'workflow'
+    workflow = '[ticket-workflow]\ncreate = <none> -> new\n'
+
+    def setUp(self):
+        if not (self.tools / 'workflow_parser.py').is_file():
+            self.skipTest('contrib workflow tools are not installed')
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.cwd = Path(directory.name)
+        self.env = os.environ.copy()
+        self.env['PYTHONPATH'] = os.pathsep.join(
+            [str(self.tools.parents[1]), self.env.get('PYTHONPATH', '')])
+
+    def _show(self, *args):
+        if (os.name != 'posix' or sys.platform == 'cygwin'
+                or not shutil.which('bash')):
+            self.skipTest('requires the Unix showworkflow wrapper')
+        # Never start Graphviz or a desktop viewer in the test suite.
+        for name in ('dot', 'kpdf', 'okular', 'evince'):
+            stub = self.cwd / name
+            stub.write_text('#!/bin/sh\necho "$@" >> calls\n')
+            stub.chmod(0o755)
+        self.env['PATH'] = os.pathsep.join(
+            [str(self.cwd), os.path.dirname(sys.executable), self.env['PATH']])
+        return subprocess.run(['bash', self.tools / 'showworkflow', *args],
+                              cwd=self.cwd, env=self.env, capture_output=True)
+
+    def test_reject_extra_configs_before_writing(self):
+        for args in (['a.ini', 'b.ini'], ['a.ini', 'b.ini', 'c.ini'],
+                     ['--', 'a.ini', 'b.ini']):
+            with self.subTest(args=args):
+                (self.cwd / 'calls').unlink(missing_ok=True)
+                paths = [self.cwd / name for name in set(args + ['--'])]
+                for path in paths:
+                    path.write_text(self.workflow)
+                result = self._show(*args)
+                self.assertNotEqual(0, result.returncode)
+                for path in paths:
+                    self.assertEqual(self.workflow, path.read_text())
+                self.assertFalse((self.cwd / 'calls').exists())
+
+    def test_parser_rejects_extra_argument_before_writing(self):
+        (self.cwd / 'a.ini').write_text(self.workflow)
+        output = self.cwd / 'previous.dot'
+        output.write_text('saved')
+        result = subprocess.run([sys.executable, self.tools / 'workflow_parser.py',
+                                 'a.ini', 'previous.dot', 'extra.ini'],
+                                cwd=self.cwd, env=self.env, capture_output=True)
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual('saved', output.read_text())
+
+    def test_leading_dash_passed_as_a_path(self):
+        (self.cwd / '-a.ini').write_text(self.workflow)
+        result = self._show('-op', '--', '-a.ini')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn(b'digraph G', result.stdout)
+        calls = (self.cwd / 'calls').read_text().splitlines()
+        self.assertEqual(['-T ps -o ./-a.ps ./-a.dot',
+                          '-T pdf -o ./-a.pdf ./-a.dot', './-a.pdf'], calls)
+
+
 def test_suite():
     suite = unittest.TestSuite()
     suite.addTest(makeSuite(ConfigurableTicketWorkflowTestCase))
@@ -795,6 +932,8 @@ def test_suite():
     suite.addTest(makeSuite(SetOwnerToSelfAttributeTestCase))
     suite.addTest(makeSuite(RestrictOwnerTestCase))
     suite.addTest(makeSuite(SetResolutionAttributeTestCase))
+    suite.addTest(makeSuite(WorkflowMacroTestCase))
+    suite.addTest(makeSuite(WorkflowCommandTestCase))
     return suite
 
 

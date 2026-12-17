@@ -12,9 +12,11 @@
 # history and logs, available at https://trac.edgewall.org/log/.
 
 import io
+import json
 import os
 import tempfile
 import unittest
+import unittest.mock
 import zipfile
 from datetime import datetime
 from xml.dom import minidom
@@ -25,8 +27,10 @@ from trac.admin.test import TracAdminTestCaseBase
 from trac.attachment import Attachment, AttachmentModule, \
                             IAttachmentChangeListener, LegacyAttachmentPolicy
 from trac.core import Component, ComponentMeta, implements, TracError
-from trac.perm import IPermissionPolicy, PermissionCache
-from trac.resource import IResourceManager, Resource, resource_exists
+from trac.mimeview.api import Mimeview
+from trac.perm import IPermissionPolicy, PermissionCache, PermissionError
+from trac.resource import (IResourceManager, Resource, ResourceNotFound,
+                           resource_exists)
 from trac.test import EnvironmentStub, Mock, MockRequest, makeSuite, mkdtemp
 from trac.util.datefmt import format_datetime, to_utimestamp, utc
 from trac.web.api import HTTPBadRequest, RequestDone
@@ -257,6 +261,48 @@ class AttachmentTestCase(unittest.TestCase):
         with self.assertRaises(StopIteration):
             next(attachments)
 
+    def test_insert_rolls_back_when_closing_output_fails(self):
+        class FailedClose(io.BufferedWriter):
+            def close(self):
+                if not self.closed:
+                    super().close()
+                    raise OSError('late write error')
+
+        attachment = Attachment(self.env, 'ticket', 42)
+        create_file = attachment._create_unique_file
+
+        def create(*args, **kwargs):
+            name, stream = create_file(*args, **kwargs)
+            return name, FailedClose(stream.detach())
+
+        with unittest.mock.patch.object(attachment, '_create_unique_file',
+                                        create), \
+                unittest.mock.patch.object(attachment, 'notify_added') as notify:
+            with self.assertRaisesRegex(OSError, 'late write error'):
+                attachment.insert('foo.txt', io.BytesIO(b'old'), 3)
+            notify.assert_not_called()
+
+        self.assertIsNone(attachment.filename)
+        self.assertEqual([], os.listdir(attachment.path))
+        self.assertEqual([], list(Attachment.select(self.env, 'ticket', 42)))
+        attachment.insert('foo.txt', io.BytesIO(b'retry'), 5)
+        self.assertEqual('foo.txt', attachment.filename)
+        with attachment.open() as stream:
+            self.assertEqual(b'retry', stream.read())
+
+    def test_insert_exact_filename_collision_preserves_existing_file(self):
+        first = Attachment(self.env, 'ticket', 42)
+        first.insert('foo.txt', io.BytesIO(b'original'), 8)
+        other = Attachment(self.env, 'ticket', 42)
+        with self.assertRaises(TracError):
+            other.insert('foo.txt', io.BytesIO(b'other'), 5,
+                         exact_filename=True)
+        self.assertIsNone(other.filename)
+        with first.open() as stream:
+            self.assertEqual(b'original', stream.read())
+        saved = list(Attachment.select(self.env, 'ticket', 42))
+        self.assertEqual(['foo.txt'], [a.filename for a in saved])
+
     def test_insert_unique(self):
         attachment = Attachment(self.env, 'ticket', 42)
         attachment.insert('foo.txt', io.BytesIO(), 0)
@@ -477,6 +523,34 @@ class AttachmentModuleTestCase(unittest.TestCase):
     def tearDown(self):
         self.env.reset_db_and_disk()
 
+    def test_view_text_encoding_and_cache_variant(self):
+        raw = '日本語の添付ファイル'.encode('cp932')
+        path = '/attachment/parent_realm/parent_id/notes.txt'
+        attachment = Attachment(self.env, 'parent_realm', 'parent_id')
+        attachment.insert('notes.txt', io.BytesIO(raw), len(raw))
+        module = AttachmentModule(self.env)
+        auto = MockRequest(self.env, path_info=path)
+        self.assertTrue(module.match_request(auto))
+        template, data = module.process_request(auto)[:2]
+        self.assertEqual('attachment.html', template)
+        preview = data['preview']
+        self.assertEqual('Windows-31J (CP932)', preview['encoding'])
+        self.assertIn('日本語の添付ファイル', str(preview['rendered']))
+        auto.send_response(200)
+        auto.end_headers()
+        etag = auto.headers_sent['ETag']
+
+        manual = MockRequest(self.env, path_info=path,
+                             args={'encoding': 'utf-8'})
+        manual.environ['HTTP_IF_NONE_MATCH'] = etag
+        self.assertTrue(module.match_request(manual))
+        preview = module.process_request(manual)[1]['preview']
+        self.assertEqual('UTF-8', preview['encoding'])
+        self.assertEqual('replacement', preview['encoding_source'])
+        manual.send_response(200)
+        manual.end_headers()
+        self.assertNotEqual(etag, manual.headers_sent['ETag'])
+
     def test_invalid_post_request_raises_exception(self):
 
         path_info = '/attachment/parent_realm/parent_id/attachment_id'
@@ -583,6 +657,29 @@ class AttachmentModuleTestCase(unittest.TestCase):
         self.assertEqual((2016, 12, 14, 23, 56, 30), zinfo.date_time)
         self.assertEqual(b'', zinfo.comment)
 
+    def test_single_attachment_zip_opens_the_file_once(self):
+        attachment = Attachment(self.env, 'parent_realm', 'parent_id')
+        attachment.insert('sample.txt', io.BytesIO(b'payload'), 7)
+        module = AttachmentModule(self.env)
+        path = '/attachment/parent_realm/parent_id/sample.txt'
+        req = MockRequest(self.env, args={'format': 'zip'}, path_info=path)
+        self.assertTrue(module.match_request(req))
+        with unittest.mock.patch.object(Attachment, 'open', autospec=True,
+                                        side_effect=Attachment.open) as file_open, \
+                unittest.mock.patch.object(Mimeview, 'get_mimetype') as mime:
+            self.assertRaises(RequestDone, module.process_request, req)
+            self.assertEqual(1, file_open.call_count)
+            mime.assert_not_called()
+        with zipfile.ZipFile(req.response_sent) as archive:
+            self.assertEqual(['sample.txt'], archive.namelist())
+            self.assertEqual(b'payload', archive.read('sample.txt'))
+
+        os.unlink(attachment.path)
+        req = MockRequest(self.env, args={'format': 'zip'}, path_info=path)
+        self.assertTrue(module.match_request(req))
+        self.assertRaises(ResourceNotFound, module.process_request, req)
+        self.assertEqual([], req.status_sent)
+
     def test_preview_valid_xhtml(self):
         chrome = Chrome(self.env)
         module = AttachmentModule(self.env)
@@ -618,6 +715,224 @@ class AttachmentModuleTestCase(unittest.TestCase):
         result = render(attachment)
         self.assertIn(b'<strong>HTML preview not available</strong>', result)
         xml = minidom.parseString(result)
+
+
+class _DenyingPerm(object):
+    """Permission cache stub that rejects every `require()` call."""
+
+    def __call__(self, resource):
+        return self
+
+    def require(self, action, message=None):
+        raise PermissionError(action)
+
+
+class AttachmentXhrUploadTestCase(unittest.TestCase):
+    """Tests for the XMLHttpRequest (drag-and-drop) upload path."""
+
+    def setUp(self):
+        self.env = EnvironmentStub(enable=('trac.*', ResourceManagerStub,))
+        self.env.path = mkdtemp()
+
+    def tearDown(self):
+        self.env.reset_db_and_disk()
+
+    def _make_request(self, args, xhr=True, drag_and_drop=True, perm=None):
+        path_info = '/attachment/parent_realm/parent_id'
+        if drag_and_drop:
+            args = dict(args, attachment_dnd='1')
+        req = MockRequest(self.env, path_info=path_info, method='POST',
+                          args=args)
+        if xhr:
+            req.environ['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest'
+        if perm is not None:
+            req.callbacks['perm'] = lambda req: perm
+        return req
+
+    def _process(self, req):
+        module = AttachmentModule(self.env)
+        self.assertTrue(module.match_request(req))
+        with self.assertRaises(RequestDone):
+            module.process_request(req)
+        status = req.status_sent[0]
+        body = json.loads(req.response_sent.getvalue().decode('utf-8'))
+        return status, body
+
+    def test_xhr_upload_saves_attachment_and_answers_json(self):
+        with tempfile.NamedTemporaryFile('w+b', dir=self.env.path) as file_:
+            file_.write(b'attached data')
+            file_.flush()
+            upload = Mock(filename=file_.name, file=file_)
+            req = self._make_request({'action': 'new', 'attachment': upload})
+            status, body = self._process(req)
+            saved = list(Attachment.select(self.env, 'parent_realm',
+                                           'parent_id'))
+        self.assertTrue(status.startswith('200'))
+        self.assertTrue(body['ok'])
+        self.assertTrue(body['filename'])
+        self.assertIn('/attachment/', body['href'])
+        self.assertIn('/raw-attachment/', body['raw_href'])
+        self.assertEqual(1, len(saved))
+
+    def test_xhr_upload_without_file_answers_400_json(self):
+        req = self._make_request({'action': 'new'})
+        status, body = self._process(req)
+        self.assertTrue(status.startswith('400'))
+        self.assertEqual({'ok': False, 'message': 'No file uploaded'}, body)
+
+    def test_xhr_upload_empty_file_answers_400_json(self):
+        with tempfile.NamedTemporaryFile('rb', dir=self.env.path) as file_:
+            upload = Mock(filename=file_.name, file=file_)
+            req = self._make_request({'action': 'new', 'attachment': upload})
+            status, body = self._process(req)
+        self.assertTrue(status.startswith('400'))
+        self.assertFalse(body['ok'])
+        self.assertEqual("Can't upload empty file", body['message'])
+
+    def test_xhr_upload_exceeding_max_size_answers_400_json(self):
+        self.env.config.set('attachment', 'max_size', 10)
+        with tempfile.NamedTemporaryFile('w+b', dir=self.env.path) as file_:
+            file_.write(b' ' * 11)
+            file_.flush()
+            upload = Mock(filename=file_.name, file=file_)
+            req = self._make_request({'action': 'new', 'attachment': upload})
+            status, body = self._process(req)
+        self.assertTrue(status.startswith('400'))
+        self.assertFalse(body['ok'])
+        self.assertTrue(body['message'].startswith('Maximum attachment size'))
+
+    def test_xhr_upload_without_create_permission_answers_403_json(self):
+        with tempfile.NamedTemporaryFile('w+b', dir=self.env.path) as file_:
+            file_.write(b'data')
+            file_.flush()
+            upload = Mock(filename=file_.name, file=file_)
+            req = self._make_request({'action': 'new', 'attachment': upload},
+                                     perm=_DenyingPerm())
+            status, body = self._process(req)
+        self.assertTrue(status.startswith('403'))
+        self.assertFalse(body['ok'])
+
+    def test_xhr_upload_with_description_and_replace(self):
+        for index in range(2):
+            with tempfile.NamedTemporaryFile('w+b',
+                                             dir=self.env.path) as file_:
+                file_.write(b'data%d' % index)
+                file_.flush()
+                upload = Mock(filename='inline.txt', file=file_)
+                args = {'action': 'new', 'attachment': upload,
+                        'description': 'inline description' if not index
+                                       else '',
+                        'author': 'joe'}
+                if index:
+                    args['replace'] = 'on'
+                status, body = self._process(self._make_request(args))
+            self.assertTrue(status.startswith('200'), status)
+            self.assertTrue(body['ok'])
+        attachments = list(Attachment.select(self.env, 'parent_realm',
+                                             'parent_id'))
+        self.assertEqual(1, len(attachments))
+        self.assertEqual('inline.txt', attachments[0].filename)
+        self.assertEqual('inline description', attachments[0].description)
+        self.assertEqual('joe', attachments[0].author)
+
+    def test_replace_does_not_add_numbered_copy_if_delete_fails(self):
+        attachment = Attachment(self.env, 'parent_realm', 'parent_id')
+        attachment.description = 'original'
+        attachment.insert('notes.txt', io.BytesIO(b'old'), 3)
+        for xhr in (True, False):
+            with self.subTest(xhr=xhr):
+                upload = Mock(filename='notes.txt', file=io.BytesIO(b'new'))
+                req = self._make_request({'action': 'new', 'attachment': upload,
+                                          'replace': 'on'}, xhr=xhr)
+                with unittest.mock.patch('trac.attachment.os.unlink',
+                                         side_effect=OSError('file busy')):
+                    if xhr:
+                        status, body = self._process(req)
+                        self.assertTrue(status.startswith('400'), status)
+                        self.assertFalse(body['ok'])
+                        self.assertEqual('Could not delete attachment',
+                                         body['message'])
+                    else:
+                        module = AttachmentModule(self.env)
+                        self.assertTrue(module.match_request(req))
+                        with self.assertRaisesRegex(TracError,
+                                                    'Could not delete attachment'):
+                            module.process_request(req)
+                saved = list(Attachment.select(self.env, 'parent_realm',
+                                               'parent_id'))
+                self.assertEqual(['notes.txt'], [a.filename for a in saved])
+                self.assertEqual('original', saved[0].description)
+                with saved[0].open() as f:
+                    self.assertEqual(b'old', f.read())
+
+    def test_replace_with_no_previous_file_and_normal_duplicate(self):
+        for replace, expected in (('on', 'notes.txt'), ('', 'notes.2.txt')):
+            upload = Mock(filename='notes.txt', file=io.BytesIO(b'notes'))
+            req = self._make_request({'action': 'new', 'attachment': upload,
+                                      'replace': replace})
+            status, body = self._process(req)
+            self.assertTrue(status.startswith('200'), status)
+            self.assertEqual(expected, body['filename'])
+
+    def test_new_form_page_loads_drop_script(self):
+        req = MockRequest(self.env, path_info='/attachment/parent_realm/'
+                                              'parent_id/',
+                          method='GET', args={'action': 'new'})
+        module = AttachmentModule(self.env)
+        self.assertTrue(module.match_request(req))
+        template, data = module.process_request(req)
+        self.assertEqual('attachment.html', template)
+        self.assertEqual('new', data['mode'])
+        urls = [script['attrs']['src']
+                for script in req.chrome['scripts']]
+        names = [url.rsplit('/', 1)[-1] for url in urls]
+        self.assertLess(names.index('attachment_image.js'),
+                        names.index('attachment_form_dnd.js'))
+        self.assertEqual(module.max_size, data['max_size'])
+
+    def test_form_redisplayed_after_validation_error_loads_drop_script(self):
+        class Rejecter(object):
+            def validate_attachment(self, req, attachment):
+                yield None, 'rejected'
+
+        module = AttachmentModule(self.env)
+        with tempfile.NamedTemporaryFile('w+b', dir=self.env.path) as file_:
+            file_.write(b'data')
+            file_.flush()
+            upload = Mock(filename=file_.name, file=file_)
+            req = MockRequest(self.env, path_info='/attachment/parent_realm/'
+                                                  'parent_id/',
+                              method='POST',
+                              args={'action': 'new', 'attachment': upload})
+            self.assertTrue(module.match_request(req))
+            with unittest.mock.patch.object(AttachmentModule, 'manipulators',
+                                            [Rejecter()]):
+                template, data = module.process_request(req)
+        self.assertEqual('new', data['mode'])
+        urls = [script['attrs']['src']
+                for script in req.chrome['scripts']]
+        names = [url.rsplit('/', 1)[-1] for url in urls]
+        self.assertLess(names.index('attachment_image.js'),
+                        names.index('attachment_form_dnd.js'))
+        self.assertEqual(module.max_size, data['max_size'])
+
+    def test_other_uploads_still_redirect(self):
+        module = AttachmentModule(self.env)
+        for xhr, drag_and_drop in ((False, False), (True, False),
+                                   (False, True)):
+            with self.subTest(xhr=xhr, drag_and_drop=drag_and_drop), \
+                    tempfile.NamedTemporaryFile('w+b',
+                                                 dir=self.env.path) as file_:
+                file_.write(b'data')
+                file_.flush()
+                upload = Mock(filename=file_.name, file=file_)
+                req = self._make_request(
+                    {'action': 'new', 'attachment': upload}, xhr=xhr,
+                    drag_and_drop=drag_and_drop)
+                self.assertTrue(module.match_request(req))
+                with self.assertRaises(RequestDone):
+                    module.process_request(req)
+                self.assertTrue(req.status_sent[0].startswith('303'))
 
 
 class LegacyAttachmentPolicyTestCase(unittest.TestCase):
@@ -769,6 +1084,7 @@ def test_suite():
     suite = unittest.TestSuite()
     suite.addTest(makeSuite(AttachmentTestCase))
     suite.addTest(makeSuite(AttachmentModuleTestCase))
+    suite.addTest(makeSuite(AttachmentXhrUploadTestCase))
     suite.addTest(makeSuite(LegacyAttachmentPolicyTestCase))
     suite.addTest(makeSuite(TracAdminTestCase))
     return suite

@@ -1,175 +1,202 @@
-// Automatic form submission and preview through XHR
+// Automatic form submission and Wiki preview. The native API accepts a
+// selector, a DOM element, or a collection of elements.
+(function() {
+  "use strict";
 
-(function($) {
-  // Enable automatic submission of forms.
-  //
-  // This method can be applied to a single form, where it enables
-  // auto-submission on all the editable elements that it contains.
-  // It can also be applied on a list of elements, in which case it
-  // enables auto-submission only for these elements.
-  //
-  // Arguments:
-  //  - `args`: additional form data to be passed with the XHR.
-  //  - `update`: the function that is called with the submission reply. It
-  //              is called with the request data and the reply.
-  //  - `busy`: an object or jQuery selector to be shown while requesting an
-  //            update.
-  $.fn.autoSubmit = function(args, update, busy) {
-    if (this.length == 0 || auto_preview_timeout <= 0)
-      return this;
-    if (this[0].nodeName == 'FORM') {
-      var form = this;
-      var inputs = this.find("textarea, select, :text, :checkbox, :radio");
-    } else {
-      var form = this.closest('form');
-      var inputs = this;
-    }
-    var timeout = auto_preview_timeout * 1000;
-    var timer = null;
-    var updating = false;
-    var queued = false;
-    var values = null;
+  function elements(target) {
+    if (typeof target === "string")
+      return Array.from(document.querySelectorAll(target));
+    return target && target.nodeType ? [target] : Array.from(target || []);
+  }
 
-    // Return true iff the values have changed
-    function values_changed(new_values) {
-      if (values.length != new_values.length)
-        return true;
-      for (var i in values) {
-        var value = values[i], new_value = new_values[i];
-        if ((value.name != new_value.name) || (value.value != new_value.value))
-          return true;
-      }
-      return false;
-    }
+  function listen(inputs, events, trigger) {
+    for (const input of inputs)
+      for (const event of events.split(" "))
+        input.addEventListener(event, trigger);
+    // The Markdown editor and plug-ins still emit jQuery-only input/change
+    // events. A browser event has already reached the native listener.
+    if (window.jQuery)
+      window.jQuery(inputs).on(events, function(event) {
+        if (!event.originalEvent)
+          trigger();
+      });
+  }
 
-    // Request a preview through XHR
-    function request() {
-      if (!updating) {
-        var new_values = form.serializeArray();
-        if (values_changed(new_values)) {
-          values = new_values;
-          updating = true;
-          if (busy != undefined)
-            $(busy).show();
+  function request(href, method, fields, success, failure) {
+    const url = new URL(href, document.baseURI);
+    const params = new URLSearchParams();
+    for (const {name, value} of fields)
+      params.append(name, value == null ? "" : value);
+    const options = {method, credentials: "same-origin",
+                     headers: {Accept: "text/html, */*; q=0.01"}};
+    if (url.origin === window.origin)
+      options.headers["X-Requested-With"] = "XMLHttpRequest";
+    if (method === "GET" || method === "HEAD")
+      url.search += (url.search ? "&" : "") + params.toString();
+    else
+      options.body = params;
+    fetch(url, options).then(function(response) {
+      if (!response.ok && response.status !== 304)
+        throw new Error("Preview failed");
+      return response.text();
+    }).then(success, failure);
+  }
 
-          // Construct request data
-          var data = values.slice(0);
-          for (var key in args)
-            data.push({name: key, value: args[key]});
-
-          $.ajax({
-            type: form.attr('method'), url: form.attr('action'),
-            data: data, traditional: true, dataType: "html",
-            success: function(reply) {
-              if (queued)
-                timer = setTimeout(request, timeout);
-              updating = false;
-              queued = false;
-              if (busy != undefined)
-                $(busy).hide();
-              update(data, reply);
-            },
-            error: function(req, err, exc) {
-              updating = false;
-              queued = false;
-              if (busy != undefined)
-                $(busy).hide();
-            }
-          });
-        }
+  function fieldsOf(forms) {
+    const fields = [];
+    for (const form of forms) {
+      for (const [name, value] of new FormData(form)) {
+        // Never include local attachments in an automatic preview.
+        if (typeof value === "string")
+          fields.push({name, value: value.replace(/\r?\n/g, "\r\n")});
       }
     }
+    return fields;
+  }
 
-    // Trigger a request after the given timeout
-    function trigger() {
-      if (values === null)
-        values = form.serializeArray();
-      if (!updating) {
-        if (timer)
-          clearTimeout(timer);
-        timer = setTimeout(request, timeout);
-      } else {
-        queued = true;
-      }
-      return true;
-    }
-
-    // See #11510
-    return inputs.on('input cut paste keydown keypress change focus blur', trigger);
-  };
-
-  // Enable automatic previewing to <textarea> elements.
-  //
-  // Arguments:
-  //  - `href`: URL to be called for fetching the preview data.
-  //  - `args`: arguments to be passed with the XHR.
-  //  - `update`: the function that is called with the preview results. It
-  //              is called with the textarea, the text that was rendered and
-  //              the rendered text.
-  $.fn.autoPreview = function(href, args, update) {
-    if (auto_preview_timeout <= 0)
-      return this;
-    var timeout = auto_preview_timeout * 1000;
-    return this.each(function() {
-      var timer = null;
-      var updating = false;
-      var textarea = this;
-      var data = {};
-      for (var key in args)
-        data[key] = args[key];
-      data["__FORM_TOKEN"] = form_token;
-      data["text"] = textarea.value;
-
-      // Request a preview through XHR
-      function request() {
-        var text = textarea.value;
-        if (!updating && (text != data["text"])) {
-          updating = true;
-          data["text"] = text;
-          $.ajax({
-            type: "POST", url: href, data: data, dataType: "html",
-            success: function(data) {
-              updating = false;
-              update(textarea, text, data);
-              if (textarea.value != text)
-                timer = setTimeout(request, timeout);
-            },
-            error: function(req, err, exc) {
-              updating = false;
-            }
-          });
-        }
-      }
-
-      // Trigger a request after the given timeout
-      function trigger() {
-        if (!updating) {
-          if (timer)
-            clearTimeout(timer);
-          timer = setTimeout(request, timeout);
-        }
-        return true;
-      }
-
-      // "input" event to detect editing using IMEs on Firefox,
-      // "cut" and "paste" events to detect editing using context
-      // menu on Internet Explorer (#11510)
-      $(this).on('input cut paste keydown keypress blur', trigger);
+  function changed(before, after) {
+    return before.length !== after.length || before.some(function(field, i) {
+      return field.name !== after[i].name || field.value !== after[i].value;
     });
-  };
+  }
 
-  // Callback for autoPreview that renders response and makes the container
-  // for rendered text (typically a div) visible.
-  $.fn.showOnPreview = function() {
-    var $preview = $(this);
-    return function(textarea, text, rendered) {
-      $preview.html(rendered);
-      if (text) {
-        $preview.show();
-      } else {
-        $preview.hide();
-      }
+  function show(target, visible) {
+    for (const element of elements(target)) {
+      element.style.display = visible ? "" : "none";
+      if (visible && getComputedStyle(element).display === "none")
+        element.style.display = element.tagName === "SPAN" ? "inline" : "block";
     }
   }
 
-})(jQuery);
+  // Watch all editable controls in a form, or only the supplied controls.
+  // The callback receives the ordered name/value pairs and the HTML reply.
+  function autoSubmit(target, args, update, busy) {
+    const selected = elements(target);
+    const timeout = auto_preview_timeout * 1000;
+    if (!selected.length || timeout <= 0)
+      return selected;
+    const watchForm = selected[0].tagName === "FORM";
+    const forms = watchForm ? selected :
+      Array.from(new Set(selected.map(el => el.closest("form")).filter(Boolean)));
+    if (!forms.length)
+      return selected;
+    const controls = 'textarea, select, input:not([type]), input[type=text], ' +
+                     'input[type=checkbox], input[type=radio]';
+    const inputs = watchForm ?
+      forms.flatMap(form => Array.from(form.querySelectorAll(controls))) : selected;
+    let timer, pending = false, queued = false;
+    let values = fieldsOf(forms);
+
+    function finish(retry) {
+      pending = queued = false;
+      show(busy, false);
+      if (retry)
+        timer = setTimeout(submit, timeout);
+    }
+
+    function submit() {
+      const next = fieldsOf(forms);
+      if (!changed(values, next))
+        return;
+      pending = true;
+      show(busy, true);
+      const data = next.slice();
+      for (const name in args)
+        data.push({name, value: args[name]});
+      const form = forms[0];
+      // The ticket workflow contains controls named "action", which
+      // shadow the corresponding HTMLFormElement property.
+      const href = form.getAttribute("action") || location.href;
+      const method = (form.getAttribute("method") || "GET").toUpperCase();
+      request(href, method, data, function(reply) {
+        const stale = queued && changed(next, fieldsOf(forms));
+        finish(stale);
+        if (!stale) {
+          values = next;
+          update(data, reply);
+        }
+      }, function() {
+        // Preserve the last successful snapshot so a later event retries.
+        finish(queued);
+      });
+    }
+
+    listen(inputs, "input cut paste keydown keypress change focus blur", function() {
+      if (pending)
+        queued = true;
+      else {
+        clearTimeout(timer);
+        timer = setTimeout(submit, timeout);
+      }
+    });
+    return inputs;
+  }
+
+  function autoPreview(target, href, args, update) {
+    const timeout = auto_preview_timeout * 1000;
+    if (timeout <= 0)
+      return;
+    for (const textarea of elements(target)) {
+      let timer, pending = false, last = textarea.value;
+      function preview() {
+        const text = textarea.value;
+        if (pending || text === last)
+          return;
+        pending = true;
+        const data = Object.assign({}, args, {__FORM_TOKEN: form_token, text});
+        const fields = Object.keys(data).map(name => ({name, value: data[name]}));
+        request(href, "POST", fields, function(rendered) {
+          pending = false;
+          // Do not overwrite the current draft with an intermediate reply.
+          if (textarea.value === text) {
+            last = text;
+            update(textarea, text, rendered);
+          } else
+            trigger();
+        }, function() {
+          pending = false;
+          if (textarea.value !== text)
+            trigger();
+        });
+      }
+
+      function trigger() {
+        if (!pending) {
+          clearTimeout(timer);
+          timer = setTimeout(preview, timeout);
+        }
+      }
+      listen([textarea], "input cut paste keydown keypress blur", trigger);
+    }
+  }
+
+  function showOnPreview(target) {
+    const containers = elements(target);
+    return function(textarea, text, rendered) {
+      // The existing server appends jQuery.loadScript/loadStyleSheet
+      // instructions for Wiki processors. Keep their loader when installed.
+      if (window.jQuery && /<script\b/i.test(rendered))
+        window.jQuery(containers).html(rendered);
+      else
+        for (const container of containers)
+          container.innerHTML = rendered;
+      show(containers, !!text);
+    };
+  }
+
+  window.TracPreview = {autoSubmit, autoPreview, showOnPreview};
+  // Keep the existing plug-in entry points and chaining behavior optional.
+  if (window.jQuery) {
+    const $ = window.jQuery;
+    $.fn.autoSubmit = function(args, update, busy) {
+      return $(autoSubmit(this, args, update, busy));
+    };
+    $.fn.autoPreview = function(href, args, update) {
+      autoPreview(this, href, args, update);
+      return this;
+    };
+    $.fn.showOnPreview = function() {
+      return showOnPreview(this);
+    };
+  }
+})();

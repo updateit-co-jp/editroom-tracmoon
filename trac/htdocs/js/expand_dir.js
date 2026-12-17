@@ -23,8 +23,17 @@
                                   function(c) { return c.match(/^f\d+$/)});
     else { // rows are toplevel rows, this is the initial call
       var anchor = window.location.hash.substr(1);
-      if (anchor)
-        autoexpand = decodeURI(anchor).split("/");
+      if (anchor) {
+        try {
+          // Split first: only literal slashes separate directory names.
+          autoexpand = anchor.split("/").map(decodeURIComponent);
+        } catch (error) {
+          if (!(error instanceof URIError))
+            throw error;
+          // Invalid percent escapes must not disable manual expansion.
+          autoexpand = null;
+        }
+      }
     }
 
     var autoexpand_expander = null;
@@ -121,7 +130,22 @@
         depth: depth,
         loading: _("Loading %(entry)s...", {entry: a.text()})
       }));
+      enableExpandDir(tr, loading_row, qargs);
       tr.after(loading_row);
+
+      function showLoadError() {
+        if (tr.hasClass("collapsed")) {
+          // Retry when a failed request finishes after the user folded it.
+          loading_row.remove();
+          tr.removeClass("collapsed");
+          return;
+        }
+        loading_row.find("span.loading")
+          .text("")
+          .append("<i>" + _("(error)") + "</i>")
+          .removeClass("loading");
+        loading_row.addClass("error");
+      }
 
       // XHR for getting the rows corresponding to the folder entries
       $.ajax({
@@ -130,36 +154,26 @@
         data: qargs,
         dataType: "html",
         success: function(data) {
-          // Safari 3.1.1 has some trouble reconstructing HTML snippets
-          // bigger than 50k - splitting in rows before building DOM nodes
-          var rows = data.replace(/^<!DOCTYPE[^>]+>/, "").split("</tr>");
+          var html = (data || "").trim()
+            .replace(/^<!DOCTYPE[^>]+>/i, "").trim();
+          var rows = $($.parseHTML(html)).filter("tr");
           if (rows.length) {
-            // insert entry rows
-            $(rows).each(function() {
-              row = $(this+"</tr>");
-              row.children("td."+td_class).css("padding-left", depth);
-              // make all entry rows collapsible but only subdir rows expandable
-              loading_row.before(row);
-              enableExpandDir(tr, row, qargs, autoexpand);
-            });
-            // remove "Loading ..." row
-            loading_row.remove();
+            var visible = tr.is(":visible") && expander.hasClass("expanded");
+            rows.children("td." + td_class).css("padding-left", depth);
+            if (!visible)
+              rows.hide();
+            loading_row.replaceWith(rows);
+            enableExpandDir(tr, rows, qargs, visible ? autoexpand : null);
+          } else if (html) {
+            showLoadError();
           } else {
             loading_row.find("span.loading")
               .text("")
               .append("<i>" + _("(empty)") + "</i>")
               .removeClass("loading");
-            enableExpandDir(tr, loading_row, qargs); // make it collapsible
           }
         },
-        error: function(req, err, exc) {
-          loading_row.find("span.loading")
-            .text("")
-            .append("<i>" + _("(error)") + "</i>")
-            .removeClass("loading");
-          loading_row.addClass("error");
-          enableExpandDir(tr, loading_row, qargs); // make it collapsible
-        }
+        error: showLoadError
       });
     }
     expander.attr("title", _("Fold directory"));
