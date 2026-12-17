@@ -1,4 +1,4 @@
-# AGENTS.md — udi-custom-trac
+# AGENTS.md — tracmoon
 
 本書はフォークしたtracについてのAIコーディング共通規則。既存仕様・互換性・利用者の変更を守り、根拠のある最小修正を行う。詳細は対象コードの既存実装を正とする。
 
@@ -42,7 +42,7 @@ Python はスペース4個で字下げし、関数名・変数名は `snake_case
 ## コミット
 
 - 作業ブランチの指定があれば従う。対象の GitHub Issue に作業ブランチが割り当てられている場合は、そのブランチにコミットする。どちらもなければ `main` への直接コミットと push を許可する。
-- push、Issue やプルリクエストの作成などの GitHub 操作は、依頼された操作を依頼の範囲内で実施する。対象は `updateit-co-jp/udi-custom-trac` に限り、push 先は `git@github.com:updateit-co-jp/udi-custom-trac.git` とする。フォーク元への push やプルリクエストの作成は禁止する。
+- push、Issue やプルリクエストの作成などの GitHub 操作は、依頼された操作を依頼の範囲内で実施する。対象は `updateit-co-jp/tracmoon` に限り、push 先は `git@github.com:updateit-co-jp/tracmoon.git` とする。フォーク元への push やプルリクエストの作成は禁止する。
 - Codex が GitHub のプルリクエストにコメントを投稿・編集するときは、通常コメント、レビュー本文、差分へのインラインコメント、返信のすべてで、本文の最終行に `by Codex` を装飾なしの独立した1行として必ず付ける。投稿・保存の直前に、署名が末尾に1回だけ入っていることを確認する。
 
 ## Copyright
