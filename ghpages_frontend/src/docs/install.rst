@@ -18,7 +18,7 @@ Ubuntu の仮想マシンで、配布 wheel から Trac を新規導入する手
 - サービス用 OS ユーザー ``trac`` をホームディレクトリ ``/home/trac`` 付きで用意します。
   uv の導入、wheel のインストール、Trac の管理コマンドはすべてこのユーザーで実行します。
   systemd とリバースプロキシの設定は OS 管理者が行います。
-- `GitHub Releases <https://github.com/updateit-co-jp/udi-custom-trac/releases>`__ から対象の wheel を取得し、
+- `GitHub Releases <https://github.com/updateit-co-jp/tracmoon/releases>`__ から対象の wheel を取得し、
   ``trac`` ユーザーが読める場所に置きます。日付付き開発版のファイル名には ``.devYYYYMMDD`` が入ります。
 
 uv と wheel をインストールする
@@ -64,8 +64,6 @@ OS 側の依存パッケージ（認証ファイルを作る場合の ``apache2-
    どの環境にも同じ版の依存を導入できます。対象は標準 CPython 3.14 の Linux で、
    glibc 2.17 以上の x86_64 と glibc 2.28 以上の aarch64 です。
    Python 本体と uv は同梱しません。zip に含まれる ``README.txt`` に手順があります。
-   バンドル版はこの機能を含むリリース以降に添付されます。それより前の版では、
-   以下の手順で自分で用意してください。
 
    バンドル版を使う場合は、以下の「接続できるマシン」での準備のうち ``pip download`` を省けます。
    ``uv`` と Python 本体の持ち込みは、引き続き必要です。
@@ -230,4 +228,4 @@ HTTPS で公開する
 ソースから開発・ビルドする
 ------------------------------------------------------
 
-`リポジトリの README <https://github.com/updateit-co-jp/udi-custom-trac/blob/main/README.rst>`__ を参照してください。
+`リポジトリの README <https://github.com/updateit-co-jp/tracmoon/blob/main/README.rst>`__ を参照してください。

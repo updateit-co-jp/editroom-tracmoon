@@ -124,7 +124,7 @@ Wiki とマイルストーンは、閲覧が許可された添付ファイルも
 公開後は検索の応答時間、エラー、制限の発動数を監視します。
 プロキシ配下でクライアント IP を使う場合は、信頼する中継だけから受け取った情報で実 IP を記録します。
 IP 単位の制限では、同じ回線を使う利用者も影響を受けます。Apache と fail2ban で運用する場合の例は、
-`同梱の TracSearch <https://github.com/updateit-co-jp/udi-custom-trac/blob/main/trac/wiki/default-pages/TracSearch>`__ を参照してください。
+`同梱の TracSearch <https://github.com/updateit-co-jp/tracmoon/blob/main/trac/wiki/default-pages/TracSearch>`__ を参照してください。
 
 未ログイン検索を止めるときは、``legacy`` に戻す前に ``anonymous`` の ``SEARCH_VIEW`` を外してください。
 先に ``legacy`` に戻すと、未ログインの検索対象が広がることがあります。

@@ -9,9 +9,9 @@ uv で運用している Trac を配布 wheel で更新する手順です。
 更新前に確認する
 --------------------------------
 
-- `GitHub Releases <https://github.com/updateit-co-jp/udi-custom-trac/releases>`__ から
+- `GitHub Releases <https://github.com/updateit-co-jp/tracmoon/releases>`__ から
   更新先の wheel とリリースノートを取得します。戻すときに備えて旧 wheel と依存パッケージも確保します。
-- `UPGRADE.rst（英語の原文） <https://github.com/updateit-co-jp/udi-custom-trac/blob/main/UPGRADE.rst>`__ の
+- `UPGRADE.rst（英語の原文） <https://github.com/updateit-co-jp/tracmoon/blob/main/UPGRADE.rst>`__ の
   ``pip`` の手順は、このフォークの運用対象外です。この手順書の ``uv pip`` と ``uv run --no-project`` を使ってください。
 - Trac 1.8 系には Python 3.13 以上が必要です。この手順では uv 管理の Python 3.14 を使います。
   更新時に Python も切り替える場合は、事前に別の作業ディレクトリに Python 3.14 の仮想環境を
@@ -100,5 +100,5 @@ OS 管理者がサービスを起動し、状態とログを確認します。
 セットで復元してから起動します。
 
 旧バージョン固有の移行作業は、
-`アップグレード原文（英語） <https://github.com/updateit-co-jp/udi-custom-trac/blob/main/UPGRADE.rst>`__
+`アップグレード原文（英語） <https://github.com/updateit-co-jp/tracmoon/blob/main/UPGRADE.rst>`__
 も参照してください。

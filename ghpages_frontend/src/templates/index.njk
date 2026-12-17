@@ -19,6 +19,7 @@
 {% block content %}
 {% set rel = site.release %}
 {% set tagUrl = site.releasesUrl + '/tag/' + rel.tag %}
+{% set assetUrl = site.releasesUrl + '/download/' + rel.tag + '/' %}
 
 <section class="masthead">
   <div class="wrap masthead-grid">
@@ -31,7 +32,7 @@
         本家 Trac 1.7.1 を基にした、update it のフォーク版です。
         チケット管理、Wiki、Git / Subversion のリポジトリ連携を提供します。
       </p>
-      <p class="dev-notice">まだ開発中です。stable 版が出た時点で、ちゃんとしたバージョンとなります。</p>
+      <p class="dev-notice">現在配布しているのは開発版 {{ rel.tag }} です。</p>
       <ul class="facts-inline">
         <li>版 {{ rel.version }}</li>
         <li>Python 3.13 以上</li>
@@ -40,7 +41,7 @@
     </div>
 
     <aside class="download-panel" aria-labelledby="latest-title">
-      <h2 id="latest-title">最新版</h2>
+      <h2 id="latest-title">公開中の開発版</h2>
       <dl class="kv">
         <dt>タグ</dt><dd><code>{{ rel.tag }}</code></dd>
         <dt>公開日</dt><dd>{{ rel.date }}</dd>
@@ -48,7 +49,7 @@
         <dt>正式版</dt><dd>まだ公開していません</dd>
       </dl>
       <div class="panel-actions">
-        <a class="btn btn-primary" href="{{ tagUrl }}" rel="noopener">wheel をダウンロード</a>
+        <a class="btn btn-primary" href="#download">ダウンロード</a>
         <a class="btn btn-ghost" href="install.html">インストール手順</a>
       </div>
     </aside>
@@ -57,82 +58,21 @@
 
 <section class="top-section" id="news">
   <div class="wrap">
-    <h2>ニュース</h2>
+    <h2>今回の開発版の主な内容</h2>
     <ul class="news-list">
       <li>
-        <time datetime="2026-12-15">2026-12-15</time>
+        <time datetime="{{ rel.date }}">{{ rel.date }}</time>
         <div>
-          <a href="{{ site.releasesUrl }}/tag/v1.8.0-dev-20261215" rel="noopener"><strong>v1.8.0-dev-20261215</strong> を公開</a>
-          <p>前回の公開以降に反映した主な変更です。</p>
+          <a href="{{ tagUrl }}" rel="noopener"><strong>{{ rel.tag }}</strong> のリリースページ</a>
           <ul class="plain-list">
-            <li>依存 wheel を同梱したオフラインバンドル（zip）を配布物に追加し、ネットワークに出られない環境の導入手順を改善</li>
+            <li>依存 wheel を同梱したオフラインバンドルで、ネットワークに接続できない Linux 環境への導入に対応</li>
+            <li>ダークモード、Markdown でのチケットコメント編集、コメントへの画像貼り付けに対応</li>
+            <li>Trac の権限に従う MCP サーバーと、SVN コミットをチケットへ自動追記する機能を追加</li>
             <li>書式ボタンの Tab 順、添付・ソースの行番号やリビジョン列、ソース一覧の Enter 操作など、キーボード操作を改善</li>
             <li>SQLite のバックアップ・hotcopy に WAL の確定済み更新を含め、<code>convert_db</code> は既存ファイルを上書きしないように変更</li>
             <li>添付の差し替え・保存失敗時に、成功扱いや DB だけが残る状態を防止</li>
             <li>チケットのコメント追加で期限・日時が変わる問題、一括編集の不要な通知、検索・タイムライン・SQL レポートのページ移動や出力の不具合を修正</li>
             <li>SVN の一覧・履歴、MCP のコメント一覧、Wiki 履歴・ページ一覧の性能改善</li>
-          </ul>
-        </div>
-      </li>
-      <li>
-        <time datetime="2026-12-14">2026-12-14</time>
-        <div>
-          <a href="{{ site.releasesUrl }}/tag/v1.8.0-dev-20261214" rel="noopener"><strong>v1.8.0-dev-20261214</strong> を公開</a>
-          <p>前回の公開以降に反映した主な変更です。</p>
-          <ul class="plain-list">
-            <li>SVN コミットメッセージのチケット番号から、リビジョンをコメントとして自動追記する任意機能を追加（MySQL にも対応）</li>
-            <li>ロードマップ・マイルストーン一覧をコンパクト化し、進捗バーに割合を表示</li>
-            <li>コメント・下書きへの画像貼り付けと、大きな添付画像の最適化に対応</li>
-            <li>テーマ切り替えや書式ボタンを Lucide アイコンに統一し、ヘッダーのナビゲーションにスキップリンクを追加</li>
-            <li>Wiki 更新時の Markdown 書式ヘルプ欠落の検出と、移行手順への確認・復旧方法を追加</li>
-            <li>trac-admin での SQLite 使用状況レポートと、停止中の VACUUM に対応</li>
-            <li>検索の抜粋、差分・パッチ、ワークフロー図、レポート・クエリのページ範囲など、多数の不具合修正</li>
-            <li>SVN タイムラインやコンフィグ読み込みなどの性能改善</li>
-          </ul>
-        </div>
-      </li>
-      <li>
-        <time datetime="2026-12-11">2026-12-11</time>
-        <div>
-          <a href="{{ site.releasesUrl }}/tag/v1.8.0-dev-20261211" rel="noopener"><strong>v1.8.0-dev-20261211</strong> を公開</a>
-          <p>前回の公開以降に反映した主な変更です。</p>
-          <ul class="plain-list">
-            <li>Trac の既存権限で読み取る MCP サーバー（trac-mcp）と、公開 Trac 向けの匿名検索モードを追加</li>
-            <li>ダークモード、<code>trac.ini</code> でのフォント設定に対応</li>
-            <li>Markdown 形式でのコメント編集・書式ボタン・コードブロックのハイライトを追加</li>
-            <li>添付・ファイル表示・差分の文字コード切り替えと、BOM なし UTF-16 の表示に対応</li>
-            <li>チケットのコメント・詳細欄へのドロップで添付と挿入に対応</li>
-            <li>リポジトリブラウザの表示改善、検索・ZIP・ロードマップなどの性能改善</li>
-          </ul>
-        </div>
-      </li>
-      <li>
-        <time datetime="2026-12-09">2026-12-09</time>
-        <div>
-          <a href="{{ site.releasesUrl }}/tag/v1.8.0-dev-20261209" rel="noopener"><strong>v1.8.0-dev-20261209</strong> を公開</a>
-          <p>前回の公開以降に反映した主な変更です。</p>
-          <ul class="plain-list">
-            <li>認証 Cookie をハッシュ化して保存（更新前に <code>trac-admin upgrade</code> が必要）</li>
-            <li>HTTPS で発行する Cookie に <code>Secure</code> を設定し、不正な Basic 認証ヘッダーは 401 を返す</li>
-            <li>SMTP の STARTTLS でサーバー証明書とホスト名を検証</li>
-            <li>チケット画面の添付フォームでドラッグ＆ドロップによるアップロードに対応</li>
-          </ul>
-        </div>
-      </li>
-      <li>
-        <time datetime="2026-12-01">2026-12-01</time>
-        <div>
-          <a href="{{ site.releasesUrl }}/tag/v1.8.0-dev-20261201" rel="noopener"><strong>v1.8.0-dev-20261201</strong> を公開</a>
-          <p>前回の公開以降に反映した主な変更です。</p>
-          <ul class="plain-list">
-            <li>Digest 認証を request-target に束縛し、プロキシ経由のリクエストに対応</li>
-            <li>salt なし SHA-1 ハッシュの Basic 認証を拒否し、移行の警告を表示</li>
-            <li>永続認証 cookie の有効期限をサーバー側でも強制</li>
-            <li>リポジトリ ZIP・revision log・Wiki 履歴に権限チェックを適用</li>
-            <li>チケットクエリのページング・件数計算の修正と、CC によるグルーピングの禁止</li>
-            <li>レポートの SQL 表示を REPORT_SQL_VIEW 権限で制御し、行のフィルタ後にページング</li>
-            <li>添付ファイルの閲覧権限を画像メタデータ読み込み前に確認</li>
-            <li>Wiki の範囲削除と履歴ページのパラメータ処理を修正</li>
           </ul>
         </div>
       </li>
@@ -151,12 +91,12 @@
         <tr>
           <td>wheel（開発版）</td>
           <td><code>{{ rel.tag }}</code></td>
-          <td><a href="{{ tagUrl }}" rel="noopener">GitHub Releases</a></td>
+          <td><a href="{{ assetUrl }}trac-{{ rel.version }}-py3-none-any.whl" rel="noopener">wheel をダウンロード</a></td>
         </tr>
         <tr>
-          <td>wheel（正式版）</td>
-          <td>—</td>
-          <td>まだ公開していません</td>
+          <td>オフラインバンドル（Linux / CPython 3.14）</td>
+          <td><code>{{ rel.tag }}</code></td>
+          <td><a href="{{ assetUrl }}trac-bundle-{{ rel.version }}-linux-cp314.zip" rel="noopener">ZIP をダウンロード</a></td>
         </tr>
         <tr>
           <td>ソースコード</td>
@@ -197,7 +137,7 @@
     <h2>ライセンス</h2>
     <p>
       {{ site.name }} は Modified BSD License で配布されています。全文は
-      <a href="https://github.com/updateit-co-jp/udi-custom-trac/blob/main/COPYING" rel="noopener">COPYING</a>
+      <a href="{{ site.repoUrl }}/blob/main/COPYING" rel="noopener">COPYING</a>
       を参照してください。
     </p>
     <div class="copyright-block">
@@ -215,7 +155,7 @@
       <li><a href="https://trac.edgewall.org/" rel="noopener">本家 Trac（trac.edgewall.org）</a></li>
       <li><a href="https://trac.edgewall.org/wiki/MailingList" rel="noopener">本家 Trac のメーリングリスト</a></li>
       <li><a href="{{ site.repoUrl }}" rel="noopener">GitHub リポジトリ</a></li>
-      <li><a href="{{ site.releasesUrl }}" rel="noopener">リリース一覧</a></li>
+      <li><a href="{{ tagUrl }}" rel="noopener">開発版のリリースページ</a></li>
     </ul>
   </div>
 </section>

@@ -12,10 +12,8 @@ Trac Moon 独自の任意機能です。Subversion のコミットメッセー�
 1. 対応版と SVN 連携を確認する
 ------------------------------
 
-リビジョン自動追記と MySQL 対応を含む Trac Moon を利用してください
-（`機能追加 #137 <https://github.com/updateit-co-jp/udi-custom-trac/pull/137>`__、
-`MySQL 対応 #138 <https://github.com/updateit-co-jp/udi-custom-trac/pull/138>`__）。
-``v1.8.0-dev-20261214`` 以降に収録しています。未対応版では、設定を追加しても動作しません。
+配布中の開発版には、リビジョンの自動追記と MySQL 対応が含まれます。
+`ダウンロード <index.html#download>`__ から入手できます。
 
 対象の SVN リポジトリを Trac に登録し、SVN 側の ``post-commit`` フックから
 ``trac-admin <環境> changeset added <リポジトリ> <リビジョン>`` を呼び出せることを確認します。

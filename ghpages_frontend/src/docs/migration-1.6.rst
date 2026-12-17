@@ -209,7 +209,7 @@ Trac は Subversion のリポジトリを直接読むためです。
 2.3 wheel を取得して仮想環境を作る
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-`GitHub Releases <https://github.com/updateit-co-jp/udi-custom-trac/releases>`__ のリリースノートを確認し、
+`GitHub Releases <https://github.com/updateit-co-jp/tracmoon/releases>`__ のリリースノートを確認し、
 対象の wheel を選びます。リポジトリは公開なので、新ホストから直接取得できます。
 タグとファイル名は実際の値に置き換えます。root で実行します。
 
@@ -219,7 +219,7 @@ Trac は Subversion のリポジトリを直接読むためです。
    cd /home/trac/udi-custom-trac
    TAG=vX.Y.Z
    WHEEL=trac-X.Y.Z-py3-none-any.whl
-   curl -fLSs -O "https://github.com/updateit-co-jp/udi-custom-trac/releases/download/${TAG}/${WHEEL}"
+   curl -fLSs -O "https://github.com/updateit-co-jp/tracmoon/releases/download/${TAG}/${WHEEL}"
    chown trac:trac "$WHEEL"
    ls -l "$WHEEL"
 
@@ -517,7 +517,7 @@ OS ユーザーが異なる場合は、OS 管理者が新環境側の所有者�
 
 チケットの列挙値に ``description`` 列が加わったため、デフォルトレポートの ``description`` が曖昧になるものです。
 自動修正は、レポートを改変していない場合だけ効きます。日本語化などで列名を書き換えていると、手動で直す必要があります
-（`UPGRADE.rst <https://github.com/updateit-co-jp/udi-custom-trac/blob/main/UPGRADE.rst>`__ の
+（`UPGRADE.rst <https://github.com/updateit-co-jp/tracmoon/blob/main/UPGRADE.rst>`__ の
 「Description field added to ticket enums」）。
 
 まず、対象のレポートで ``description`` の出現数と、``ticket`` のエイリアスを確認します（読み取りだけです）。

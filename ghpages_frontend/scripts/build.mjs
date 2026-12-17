@@ -97,8 +97,8 @@ const templatePages = [
 const site = {
   name: 'trac moon',
   description: 'update it の Trac フォーク版。チケット管理・Wiki・Git / Subversion 連携を、uv と wheel で導入できる形で配布します。',
-  repoUrl: 'https://github.com/updateit-co-jp/udi-custom-trac',
-  releasesUrl: 'https://github.com/updateit-co-jp/udi-custom-trac/releases',
+  repoUrl: 'https://github.com/updateit-co-jp/tracmoon',
+  releasesUrl: 'https://github.com/updateit-co-jp/tracmoon/releases',
   guides: rstPages,
   secondaryOutputs: rstPages.filter((page) => !page.primary).map((page) => page.output),
   setupGuides: rstPages.filter((page) => !page.optional),
@@ -106,7 +106,7 @@ const site = {
   // Update these together with each release; the top page shows them.
   release: {
     tag: 'v1.8.0-dev-20261215',
-    date: '2026-12-15',
+    date: '2026-12-17',
     version: '1.8.0.dev20261215',
     kind: '開発版（Pre-release）',
   },

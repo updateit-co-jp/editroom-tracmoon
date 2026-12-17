@@ -198,4 +198,4 @@ Web サーバーやプロキシでも認証情報やリクエスト本文を記�
 認証を通したクライアントからも MCP が使えず、標準の Web 画面は従来どおり使えることを確認します。
 MCP 用に追加した Web サーバー設定や資格情報が不要になった場合は、ほかの用途に影響しない範囲で撤去します。
 
-`実装仕様と設定の詳細 <https://github.com/updateit-co-jp/udi-custom-trac/blob/main/doc/trac-mcp.md>`__
+`実装仕様と設定の詳細 <https://github.com/updateit-co-jp/tracmoon/blob/main/doc/trac-mcp.md>`__
