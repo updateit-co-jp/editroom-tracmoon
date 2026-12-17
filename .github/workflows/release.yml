@@ -15,7 +15,7 @@ concurrency:
 jobs:
 
   release:
-    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && github.repository == 'updateit-co-jp/udi-custom-trac' }}
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && github.repository == 'updateit-co-jp/tracmoon' }}
     runs-on: ubuntu-24.04
 
     timeout-minutes: 15
