@@ -26,13 +26,40 @@
     ${ super() }
     #   if graph:
     <script>
-      jQuery(function($) {
-        $('th.trac-graph, td.trac-graph').show();
-        var canvas = $('<canvas>').css({width: '${graph.columns * 2}em',
-                                        height: '${len(items) * 1.6}em'})
-                                  .appendTo('td.trac-graph')[0];
-        canvas.width = $(canvas).width();
-        canvas.height = $(canvas).height();
+      document.addEventListener('DOMContentLoaded', function() {
+        var cell = document.querySelector('td.trac-graph');
+        if (!cell)
+          return;
+
+        var cells = document.querySelectorAll('th.trac-graph, td.trac-graph');
+        for (var i = 0; i < cells.length; ++i) {
+          if (window.getComputedStyle(cells[i]).display === 'none') {
+            // Use the same browser-specific default display as jQuery show().
+            var sample = document.body.appendChild(
+              document.createElement(cells[i].tagName));
+            var display = window.getComputedStyle(sample).display;
+            document.body.removeChild(sample);
+            cells[i].style.display = display === 'none' ? 'block' : display;
+          }
+        }
+
+        var canvas = document.createElement('canvas');
+        canvas.style.width = '${graph.columns * 2}em';
+        canvas.style.height = '${len(items) * 1.6}em';
+        cell.appendChild(canvas);
+        var style = window.getComputedStyle(canvas);
+        function contentSize(dimension, start, end) {
+          var size = parseFloat(style[dimension]);
+          if (style.boxSizing === 'border-box') {
+            size -= parseFloat(style['padding' + start]) +
+                    parseFloat(style['padding' + end]) +
+                    parseFloat(style['border' + start + 'Width']) +
+                    parseFloat(style['border' + end + 'Width']);
+          }
+          return Math.max(0, size);
+        }
+        canvas.width = contentSize('width', 'Left', 'Right');
+        canvas.height = contentSize('height', 'Top', 'Bottom');
         if (typeof(G_vmlCanvasManager) != 'undefined')
           canvas = G_vmlCanvasManager.initElement(canvas);
         paintLogGraph(graph, canvas);
