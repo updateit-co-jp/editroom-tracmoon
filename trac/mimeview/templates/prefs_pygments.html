@@ -29,17 +29,21 @@
       # endfor
     </style>
     <script>
-      jQuery(function($) {
+      document.addEventListener("DOMContentLoaded", function() {
         var selection = window.selection;
-        var default_style = window.default_style;
-        var $theme = $('#pygment_theme');
-        var $field = $theme.closest('div.field');
-        $theme.attr("autocomplete", "off").on('change keypress', function() {
-          var style = this.value || default_style;
-          $field.removeClass('trac-pygments-' + selection)
-                .addClass('trac-pygments-' + style);
+        var defaultStyle = window.default_style;
+        var theme = document.getElementById("pygment_theme");
+        var preview = document.getElementById("trac-pygments-preview");
+        function updatePreview() {
+          var style = theme.value || defaultStyle;
+          preview.classList.remove("trac-pygments-" + selection);
+          preview.classList.add("trac-pygments-" + style);
           selection = style;
-        }).change();
+        }
+        theme.setAttribute("autocomplete", "off");
+        theme.addEventListener("change", updatePreview);
+        theme.addEventListener("keypress", updatePreview);
+        updatePreview();
       });
     </script>
     # endblock head
@@ -47,7 +51,7 @@
 
   <body>
     # block prefpanel
-    <div class="field trac-pygments-${selection}">
+    <div id="trac-pygments-preview" class="field trac-pygments-${selection}">
       <label>${_("Style:")}
         <select id="pygment_theme" name="style">
           <option value="">${_("Default: %(default)s",
