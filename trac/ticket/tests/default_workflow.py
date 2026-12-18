@@ -19,6 +19,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from xml.etree import ElementTree
 
 from trac.config import ConfigurationError
 from trac.perm import PermissionSystem
@@ -754,6 +755,18 @@ class RestrictOwnerTestCase(unittest.TestCase):
         self.assertIn('value="user3">user3</option>', str(ctrl[1]))
         self.assertNotIn('value="user4">user4</option>', str(ctrl[1]))
 
+    def test_suggestions_respect_ticket_specific_denial(self):
+        self.env.config.set('ticket', 'restrict_owner', False)
+        create_file(self.authz_file, '[ticket:%s]\nuser4 = !TICKET_MODIFY\n'
+                    % self.ticket.id)
+        req = MockRequest(self.env, authname='user1',
+                          path_info='/ticket/%s' % self.ticket.id)
+        ctrl = self.ctlr.render_ticket_action_control(req, self.ticket,
+                                                      'reassign')
+        options = ElementTree.fromstring('<div>%s</div>' % ctrl[1])
+        self.assertEqual({'user1', 'user3'},
+                         {o.get('value') for o in options.findall('.//option')})
+
     def test_set_owner_show_fullnames(self):
         """Full names are sorted when [trac] show_full_names = True."""
         ctrl = self.ctlr.render_ticket_action_control(self.req1, self.ticket,
@@ -767,6 +780,111 @@ to <select id="action_reassign_reassign_owner"\
 <option selected="selected" value="user1">User C</option>\
 <option value="user3">User D</option></select>\
 """, str(ctrl[1]))
+
+
+class OwnerSuggestionsTestCase(unittest.TestCase):
+
+    def setUp(self):
+        self.env = EnvironmentStub()
+        self.ctlr = ConfigurableTicketWorkflow(self.env)
+        self.ticket = insert_ticket(self.env, status='new')
+        self.env.insert_users([
+            ('first', '同名 & 山田', 'private@example.org'),
+            ('second', '同名 & 山田', None), ('no-name', None, None),
+            ('viewer', 'Not assignable', None),
+            ('login@example.org', 'Address login', None),
+            ('visitor', 'Guest session', None, 0)])
+        self.perms = PermissionSystem(self.env)
+        self.perms.grant_permission('assigners', 'TICKET_MODIFY')
+        for user in ('first', 'second', 'no-name', 'login@example.org',
+                     'visitor'):
+            self.perms.grant_permission(user, 'assigners')
+        self.perms.grant_permission('viewer', 'TICKET_VIEW')
+
+    def tearDown(self):
+        self.env.reset_db()
+
+    def control(self, who='first', path=None, action='reassign', args=None):
+        req = MockRequest(self.env, authname=who, args=args or {},
+                          path_info=path or '/ticket/%s' % self.ticket.id)
+        control = self.ctlr.render_ticket_action_control(req, self.ticket,
+                                                         action)[1]
+        return ElementTree.fromstring('<div>%s</div>' % control)
+
+    def test_suggestions_preserve_identity_and_free_input(self):
+        field = 'action_reassign_reassign_owner'
+        control = self.control(args={field: 'not-in-list'})
+        self.assertEqual('text', control.find('input').get('type'))
+        self.assertEqual('not-in-list', control.find('input').get('value'))
+        self.assertEqual(control.find('datalist').get('id'),
+                         control.find('input').get('list'))
+        self.assertEqual({'first': '同名 & 山田 (first)',
+                          'second': '同名 & 山田 (second)',
+                          'no-name': 'no-name'},
+                         {o.get('value'): o.get('label')
+                          for o in control.findall('datalist/option')})
+        self.assertNotIn('private@example.org', ElementTree.tostring(
+            control, encoding='unicode'))
+
+    def test_selected_account_or_free_text_is_saved_unchanged(self):
+        self.perms.grant_permission('first', 'TICKET_VIEW')
+        field = self.control().find('input').get('name')
+        options = self.control().findall('datalist/option')
+        selected, = (o for o in options if o.get('label') == '同名 & 山田 (second)')
+        for value in (selected.get('value'), 'unlisted-user'):
+            req = MockRequest(self.env, authname='first', method='POST',
+                              path_info='/ticket/%s' % self.ticket.id, args={
+                'id': self.ticket.id, 'action': 'reassign', field: value,
+                'submit': True,
+                'view_time': str(to_utimestamp(self.ticket['changetime'])),
+            })
+            with self.assertRaises(RequestDone):
+                TicketModule(self.env).process_request(req)
+            self.ticket = Ticket(self.env, self.ticket.id)
+            self.assertEqual(value, self.ticket['owner'])
+
+    def test_display_settings_and_email_logins(self):
+        self.env.config.set('trac', 'show_full_names', False)
+        self.perms.grant_permission('first', 'EMAIL_VIEW')
+        options = self.control().findall('datalist/option')
+        self.assertIn('login@example.org', [o.get('value') for o in options])
+        self.assertTrue(all(o.get('label') == o.get('value') for o in options))
+
+    def test_no_disclosure_to_anonymous_or_view_only_or_batch(self):
+        for who, path in [('anonymous', None), ('viewer', None),
+                          ('first', '/query')]:
+            with self.subTest(who=who, path=path):
+                control = self.control(who, path)
+                self.assertIsNone(control.find('datalist'))
+                self.assertIsNone(control.find('input').get('list'))
+
+    def test_newticket_uses_its_own_list(self):
+        self.ticket = Ticket(self.env)
+        control = self.control(path='/newticket', action='create_and_assign')
+        self.assertEqual('action_create_and_assign_reassign_owner_suggestions',
+                         control.find('input').get('list'))
+
+    def test_restricted_or_fixed_owner_does_not_get_unrestricted_suggestions(self):
+        workflow = self.env.config['ticket-workflow']
+        for allowed, selector in [('viewer,first', 'select'),
+                                  ('viewer', 'input')]:
+            workflow.set('reassign.set_owner', allowed)
+            self.ctlr.actions = self.ctlr.get_all_actions()
+            control = self.control()
+            self.assertIsNotNone(control.find(selector))
+            self.assertIsNone(control.find('datalist'))
+            self.assertNotIn('second', ElementTree.tostring(
+                control, encoding='unicode'))
+
+    def test_no_eligible_account_leaves_plain_input(self):
+        self.perms.revoke_permission('assigners', 'TICKET_MODIFY')
+        self.env.config.set('ticket-workflow', 'reassign.permissions',
+                            'TICKET_VIEW')
+        self.ctlr.actions = self.ctlr.get_all_actions()
+        control = self.control('viewer')
+        self.assertEqual('text', control.find('input').get('type'))
+        self.assertIsNone(control.find('input').get('list'))
+        self.assertIsNone(control.find('datalist'))
 
 
 class SetResolutionAttributeTestCase(unittest.TestCase):
@@ -931,6 +1049,7 @@ def test_suite():
     suite.addTest(makeSuite(SetOwnerAttributeTestCase))
     suite.addTest(makeSuite(SetOwnerToSelfAttributeTestCase))
     suite.addTest(makeSuite(RestrictOwnerTestCase))
+    suite.addTest(makeSuite(OwnerSuggestionsTestCase))
     suite.addTest(makeSuite(SetResolutionAttributeTestCase))
     suite.addTest(makeSuite(WorkflowMacroTestCase))
     suite.addTest(makeSuite(WorkflowCommandTestCase))
