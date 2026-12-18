@@ -32,6 +32,7 @@ from trac.util import (exception_to_unicode, get_reporter_id,
                        resource_filename, sub_val, to_list)
 from trac.util.html import tag
 from trac.util.presentation import separated
+from trac.util.text import obfuscate_email_address
 from trac.util.translation import _, tag_, cleandoc_
 from trac.versioncontrol.api import RepositoryManager
 from trac.web.chrome import Chrome, add_script, add_script_data
@@ -274,10 +275,14 @@ class ConfigurableTicketWorkflow(Component):
 
             if not owners:
                 owner = req.args.get(id, default_owner)
-                control.append(
-                    tag_("to %(owner)s",
-                         owner=tag.input(type='text', id=id, name=id,
-                                         value=owner)))
+                field = tag.input(type='text', id=id, name=id, value=owner)
+                if owners is None:
+                    options = self._owner_suggestions(req, ticket, this_action)
+                    if options:
+                        list_id = id + '_suggestions'
+                        field = tag(field(list=list_id),
+                                    tag.datalist(options, id=list_id))
+                control.append(tag_("to %(owner)s", owner=field))
                 if not exists or ticket_owner is None:
                     hints.append(_("The owner will be the specified user"))
                 else:
@@ -522,13 +527,44 @@ class ConfigurableTicketWorkflow(Component):
         if 'set_owner' in action:
             return self._to_users(action['set_owner'], ticket)
         elif TicketSystem(self.env).restrict_owner:
-            users = PermissionSystem(self.env)\
-                    .get_users_with_permission('TICKET_MODIFY')
-            cache = partial(PermissionCache, self.env, resource=ticket.resource)
-            return sorted(u for u in users
-                            if 'TICKET_MODIFY' in cache(username=u))
+            return sorted(self._ticket_owners(ticket))
 
     # Internal methods
+
+    def _ticket_owners(self, ticket):
+        users = PermissionSystem(self.env).get_users_with_permission(
+            'TICKET_MODIFY')
+        cache = partial(PermissionCache, self.env, resource=ticket.resource)
+        return (u for u in users if 'TICKET_MODIFY' in cache(username=u))
+
+    def _owner_suggestions(self, req, ticket, action):
+        # Batch controls use one example ticket, not all selected resources.
+        ticket_form = (req.path_info == '/newticket' or
+                       req.path_info.startswith('/ticket/'))
+        if not ticket_form or not req.is_authenticated or not \
+                self._is_action_allowed(req, action, ticket.resource):
+            return []
+        chrome = Chrome(self.env)
+        show_email = (chrome.show_email_addresses or
+                      'EMAIL_VIEW' in req.perm(ticket.resource))
+        users = self.env.get_known_users(as_dict=True)
+        choices = []
+        for account in self._ticket_owners(ticket):
+            if account not in users or account in ('anonymous',
+                                                   'authenticated'):
+                continue
+            # An option value must contain the real account. Omit an email
+            # login rather than leaking its address or submitting a masked ID.
+            if not show_email and '@' in account:
+                continue
+            name = users[account][0] if chrome.show_full_names else None
+            if name and not show_email:
+                name = obfuscate_email_address(name)
+            label = ('%s (%s)' % (name, account) if name and name != account
+                     else account)
+            choices.append((label, account))
+        return [tag.option(label=label, value=account)
+                for label, account in sorted(choices)]
 
     def _sub_owner_keyword(self, owner, ticket):
         """Substitute keywords from the default_owner field.

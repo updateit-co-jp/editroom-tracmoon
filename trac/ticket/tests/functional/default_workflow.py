@@ -48,6 +48,7 @@ class SetOwnerOperation(FunctionalTestCaseSetup):
         tc.find('The owner will be changed from '
                 '<span class="trac-author">lammy</span>')
         tc.find('<input id="action_reassign_reassign_owner" '
+                'list="action_reassign_reassign_owner_suggestions" '
                 'name="action_reassign_reassign_owner" type="text" '
                 'value="admin" />')
 
@@ -175,6 +176,7 @@ class MaySetOwnerOperationRestrictOwnerFalse(FunctionalTestCaseSetup):
         tc.find('The owner will be changed from '
                 '<span class="trac-author">lammy</span>')
         tc.find('<input id="action_reassign_reassign_owner"'
+                ' list="action_reassign_reassign_owner_suggestions"'
                 ' name="action_reassign_reassign_owner" type="text"'
                 ' value="lammy" />')
 
@@ -189,6 +191,7 @@ class MaySetOwnerOperationRestrictOwnerFalse(FunctionalTestCaseSetup):
         tc.find(r'The owner will be changed from '
                 r'<span class="trac-author-none">\(none\)</span>')
         tc.find('<input id="action_reassign_reassign_owner"'
+                ' list="action_reassign_reassign_owner_suggestions"'
                 ' name="action_reassign_reassign_owner" type="text" />')
 
     def test_default_restrict_owner(self):
