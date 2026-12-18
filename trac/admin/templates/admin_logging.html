@@ -24,12 +24,24 @@
     # block head
     ${ super() }
     <script>
-      jQuery(function($) {
-        $("#log_type").change(function() {
-          var type = $(this).val();
-          $("#log_level").enable(type !== 'none');
-          $("#log_file").enable(type === 'file');
-        }).change();
+      document.addEventListener("DOMContentLoaded", function() {
+        var type = document.getElementById("log_type");
+        var level = document.getElementById("log_level");
+        var file = document.getElementById("log_file");
+        function setEnabled(field, enabled) {
+          field.disabled = !enabled;
+          var label = field.parentNode;
+          if (enabled)
+            label.classList.remove("disabled");
+          else
+            label.classList.add("disabled");
+        }
+        function updateLogFields() {
+          setEnabled(level, type.value !== "none");
+          setEnabled(file, type.value === "file");
+        }
+        type.addEventListener("change", updateLogFields);
+        updateLogFields();
       });
     </script>
     # endblock head

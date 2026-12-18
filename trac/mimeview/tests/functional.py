@@ -63,9 +63,25 @@ class TestSyntaxHighlightingPreferences(FunctionalTestCaseSetup):
         self._tester.go_to_preferences("Syntax Highlighting")
         tc.find('<option value="">Default: Trac</option>')
         tc.notfind('<option selected="selected" value="')
+        driver = tc.driver
+        selection = driver.find_element('id', 'pygment_theme')
+        preview = driver.find_element('id', 'trac-pygments-preview')
+        self.assertEqual('off', selection.get_attribute('autocomplete'))
+        self.assert_preview_style(preview, 'trac')
+        tc.formvalue('userprefs', 'style', 'Emacs')
+        self.assert_preview_style(preview, 'emacs')
+        tc.formvalue('userprefs', 'style', '')
+        self.assert_preview_style(preview, 'trac')
         tc.formvalue('userprefs', 'style', 'Emacs')
         tc.submit()
         tc.find('<option selected="selected" value="emacs">')
+        preview = driver.find_element('id', 'trac-pygments-preview')
+        self.assert_preview_style(preview, 'emacs')
+
+    def assert_preview_style(self, preview, style):
+        classes = preview.get_attribute('class').split()
+        self.assertEqual(['trac-pygments-' + style],
+                         [c for c in classes if c.startswith('trac-pygments-')])
 
 
 def functionalSuite(suite=None):

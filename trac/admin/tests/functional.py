@@ -153,15 +153,27 @@ class TestDefaultHandler(FunctionalTestCaseSetup):
             self._testenv.set_config('trac', 'default_handler', 'WikiModule')
 
 
-class TestLoggingNone(FunctionalTestCaseSetup):
+class LoggingPanelTestCaseSetup(FunctionalTestCaseSetup):
+
+    def assert_log_fields_enabled(self, level, filename):
+        for field, enabled in (('log_level', level), ('log_file', filename)):
+            with self.subTest(field=field):
+                control = tc.driver.find_element('id', field)
+                label = control.find_element('xpath', '..')
+                classes = label.get_attribute('class').split()
+                self.assertEqual(enabled, control.is_enabled())
+                self.assertEqual(not enabled, 'disabled' in classes)
+
+
+class TestLoggingNone(LoggingPanelTestCaseSetup):
     def runTest(self):
         """Turn off logging."""
-        # For now, we just check that it shows up.
         self._tester.go_to_admin("Logging")
         tc.find('trac.log')
         tc.formvalue('modlog', 'log_type', 'none')
         tc.submit()
         tc.find('selected="selected" value="none">None</option')
+        self.assert_log_fields_enabled(False, False)
 
 
 class TestLoggingAuthorization(AuthorizationTestCaseSetup):
@@ -171,13 +183,16 @@ class TestLoggingAuthorization(AuthorizationTestCaseSetup):
                                 "Logging")
 
 
-class TestLoggingToFile(FunctionalTestCaseSetup):
+class TestLoggingToFile(LoggingPanelTestCaseSetup):
     def runTest(self):
         """Turn logging back on."""
-        # For now, we just check that it shows up.
         self._tester.go_to_admin("Logging")
         tc.find('trac.log')
+        self.assert_log_fields_enabled(False, False)
+        tc.formvalue('modlog', 'log_type', 'stderr')
+        self.assert_log_fields_enabled(True, False)
         tc.formvalue('modlog', 'log_type', 'file')
+        self.assert_log_fields_enabled(True, True)
         tc.formvalue('modlog', 'log_file', 'trac.log2')
         tc.formvalue('modlog', 'log_level', 'INFO')
         tc.submit()
@@ -189,7 +204,6 @@ class TestLoggingToFile(FunctionalTestCaseSetup):
 class TestLoggingToFileNormal(FunctionalTestCaseSetup):
     def runTest(self):
         """Setting logging back to normal."""
-        # For now, we just check that it shows up.
         self._tester.go_to_admin("Logging")
         tc.find('trac.log')
         tc.formvalue('modlog', 'log_file', 'trac.log')
