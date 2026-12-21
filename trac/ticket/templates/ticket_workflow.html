@@ -14,18 +14,39 @@ Arguments:
  - hidden: render hidden input elements
 #}
 <script>
-  jQuery(function($) {
-    /* only enable control elements for the currently selected action */
-    var actions = $("#action input[name='action']");
-    function updateActionFields() {
-      actions.each(function () {
-        $(this).siblings().find("*[id]").enable($(this).checked());
-        $(this).siblings().filter("*[id]").enable($(this).checked());
+  (() => {
+    function initializeActionFields() {
+      const actions = document.querySelectorAll("#action input[name='action']");
+      function updateActionFields() {
+        // Only enable controls belonging to the selected action.
+        actions.forEach(action => {
+          action.parentElement.querySelectorAll("[id]").forEach(control => {
+            if (control === action)
+              return;
+            control.disabled = !action.checked;
+            const label = control.parentElement.closest("label");
+            if (label) {
+              label.classList.toggle("disabled", control.disabled);
+            } else {
+              const selector = 'label[for="' + CSS.escape(control.id) + '"]';
+              document.querySelectorAll(selector).forEach(label => {
+                label.classList.toggle("disabled", control.disabled);
+              });
+            }
+          });
+        });
+      }
+      actions.forEach(action => {
+        action.addEventListener("click", updateActionFields);
       });
+      updateActionFields();
     }
-    actions.click(updateActionFields);
-    updateActionFields();
-  });
+
+    if (document.readyState === "loading")
+      document.addEventListener("DOMContentLoaded", initializeActionFields, {once: true});
+    else
+      initializeActionFields();
+  })();
 </script>
 # if hidden:
 #   for key, label, controls, hints in action_controls if key == action:
