@@ -4,6 +4,7 @@
 # Copyright (C) 2006 Alec Thomas
 # Copyright (C) 2007 Eli Carter
 # Copyright (C) 2007 Christian Boos <cboos@edgewall.org>
+# Copyright (c) 2026 update it, Inc.
 # All rights reserved.
 #
 # This software is licensed as described in the file COPYING, which

@@ -1,5 +1,11 @@
+/* Copyright (c) 2026 update it, Inc. All rights reserved.
+ *
+ * This program and the accompanying materials are made available under the
+ * terms of the Modified BSD License which accompanies this distribution in
+ * COPYING and is available at https://trac.edgewall.org/wiki/TracLicense.
+ */
+
 /* Prepare a local upload copy; never change the original file.
- * Copyright (c) 2006-2026 update it, Inc. All rights reserved.
  */
 (function() {
   "use strict";

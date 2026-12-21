@@ -1,15 +1,10 @@
 # -*- coding: utf-8 -*-
 #
-# Copyright (C) 2015-2026 Edgewall Software
-# All rights reserved.
+# Copyright (c) 2026 update it, Inc. All rights reserved.
 #
-# This software is licensed as described in the file COPYING, which
-# you should have received as part of this distribution. The terms
-# are also available at https://trac.edgewall.org/wiki/TracLicense.
-#
-# This software consists of voluntary contributions made by many
-# individuals. For the exact contribution history, see the revision
-# history and logs, available at https://trac.edgewall.org/log/.
+# This program and the accompanying materials are made available under the
+# terms of the Modified BSD License which accompanies this distribution in
+# COPYING and is available at https://trac.edgewall.org/wiki/TracLicense.
 
 import unittest
 from unittest.mock import patch

@@ -5,6 +5,7 @@
 # Copyright (C) 2004-2006 Christopher Lenz <cmlenz@gmx.de>
 # Copyright (C) 2006 Jonas Borgström <jonas@edgewall.com>
 # Copyright (C) 2008 Matt Good <matt@matt-good.net>
+# Copyright (c) 2026 update it, Inc.
 # All rights reserved.
 #
 # This software is licensed as described in the file COPYING, which

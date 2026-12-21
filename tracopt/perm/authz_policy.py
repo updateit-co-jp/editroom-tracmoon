@@ -2,6 +2,7 @@
 #
 # Copyright (C) 2007-2026 Edgewall Software
 # Copyright (C) 2007 Alec Thomas <alec@swapoff.org>
+# Copyright (c) 2026 update it, Inc.
 # All rights reserved.
 #
 # This software is licensed as described in the file COPYING, which

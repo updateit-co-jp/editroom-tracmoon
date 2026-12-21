@@ -1,7 +1,11 @@
-/* Drag-and-drop attachment upload for the ticket view.
+/* Copyright (c) 2026 update it, Inc. All rights reserved.
  *
- * Copyright (c) 2006-2026 update it, Inc.
- * All rights reserved.
+ * This program and the accompanying materials are made available under the
+ * terms of the Modified BSD License which accompanies this distribution in
+ * COPYING and is available at https://trac.edgewall.org/wiki/TracLicense.
+ */
+
+/* Drag-and-drop attachment upload for the ticket view.
  *
  * Files dropped anywhere onto the page content are uploaded one by one
  * through the regular attachment form endpoint (action=new) using

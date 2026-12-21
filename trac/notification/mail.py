@@ -6,6 +6,7 @@
 # Copyright (C) 2008 Stephen Hansen
 # Copyright (C) 2009 Robert Corsaro
 # Copyright (C) 2010-2012 Steffen Hoffmann
+# Copyright (c) 2026 update it, Inc.
 # All rights reserved.
 #
 # This software is licensed as described in the file COPYING, which

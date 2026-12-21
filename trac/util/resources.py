@@ -1,9 +1,10 @@
-# Copyright (c) 2006-2026 update it, Inc.
-# All rights reserved.
+# -*- coding: utf-8 -*-
 #
-# This software is licensed as described in the file COPYING, which
-# you should have received as part of this distribution. The terms
-# are also available at https://trac.edgewall.org/wiki/TracLicense.
+# Copyright (c) 2026 update it, Inc. All rights reserved.
+#
+# This program and the accompanying materials are made available under the
+# terms of the Modified BSD License which accompanies this distribution in
+# COPYING and is available at https://trac.edgewall.org/wiki/TracLicense.
 
 from atexit import register
 from contextlib import ExitStack

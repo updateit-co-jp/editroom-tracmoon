@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
+
+# Copyright (c) 2026 update it, Inc. All rights reserved.
 #
-# Copyright (c) 2006-2026 update it, Inc.
-# All rights reserved.
+# This program and the accompanying materials are made available under the
+# terms of the Modified BSD License which accompanies this distribution in
+# COPYING and is available at https://trac.edgewall.org/wiki/TracLicense.
+
 #
 # Smoke test for the uv workflow: lock sync, unit tests, SQLite environment,
 # tracd HTTP response, and a translated wheel installed into a fresh uv venv.
