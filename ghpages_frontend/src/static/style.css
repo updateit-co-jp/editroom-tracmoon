@@ -1217,13 +1217,28 @@ main:has(.doc-layout) {
   align-content: start;
 }
 
-.footer-nav a {
+.footer-nav a,
+.footer-oss a {
   color: var(--color-muted);
   text-decoration: none;
 }
 
-.footer-nav a:hover {
+.footer-nav a:hover,
+.footer-oss a:hover {
   color: var(--color-accent);
+}
+
+.footer-oss {
+  margin-top: 24px;
+}
+
+.footer-oss ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 .footer-copy {

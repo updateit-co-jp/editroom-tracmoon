@@ -68,15 +68,22 @@
         <p class="footer-name">{{ site.name }}</p>
         <p class="footer-desc">{{ site.description }}</p>
       </div>
-      <nav class="footer-nav" aria-label="フッターメニュー">
-        <a href="index.html">概要・ダウンロード</a>
-        {% for guide in site.guides %}
-        <a href="{{ guide.output }}">{{ guide.title }}</a>
-        {% endfor %}
-        <a href="{{ site.releasesUrl }}" rel="noopener">GitHub Releases</a>
-        <a href="{{ site.repoUrl }}" rel="noopener">リポジトリ</a>
-        <a href="https://updateit-co-jp.github.io/udi-subclipse/" rel="noopener">udi-subclipse</a>
-      </nav>
+      <div>
+        <nav class="footer-nav" aria-label="フッターメニュー">
+          <a href="index.html">概要・ダウンロード</a>
+          {% for guide in site.guides %}
+          <a href="{{ guide.output }}">{{ guide.title }}</a>
+          {% endfor %}
+          <a href="{{ site.releasesUrl }}" rel="noopener">GitHub Releases</a>
+          <a href="{{ site.repoUrl }}" rel="noopener">リポジトリ</a>
+        </nav>
+        <nav class="footer-oss" aria-labelledby="footer-oss-label">
+          <p class="footer-name" id="footer-oss-label">update it, Inc. がメンテナンスするOSS</p>
+          <ul role="list">
+            <li><a href="https://updateit-co-jp.github.io/udi-subclipse/" rel="noopener">udi-subclipse</a></li>
+          </ul>
+        </nav>
+      </div>
       <div class="footer-copy">
         <p>Copyright © 2003-2026 Edgewall Software.</p>
         <p>Copyright © 2006-2026 update it, Inc.</p>
