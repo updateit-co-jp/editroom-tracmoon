@@ -20,16 +20,24 @@
     # block head
     ${ super() }
     <script>
-      jQuery(function($) {
+      document.addEventListener("DOMContentLoaded", function() {
         // Add group toggling behavior to row label.
-        $("#permlist tr, #grouplist tr").find("td:first").click(function () {
-          var checkboxes = $(this).closest('tr').find("input:checkbox");
-          var numChecked = checkboxes.filter(":checked").length;
-          var allChecked = numChecked === checkboxes.length;
-          checkboxes.prop("checked", !allChecked).change();
-        }).css({"cursor": "pointer"})
-          .attr({"title": _("Toggle all")});
-      });
+        document.querySelectorAll("#permlist tr > td:first-child, " +
+                                  "#grouplist tr > td:first-child")
+          .forEach(function(label) {
+            label.style.cursor = "pointer";
+            label.title = _("Toggle all");
+            label.addEventListener("click", function() {
+              const checkboxes = Array.from(label.parentElement.querySelectorAll(
+                'input[type="checkbox"]'));
+              const allChecked = checkboxes.every(checkbox => checkbox.checked);
+              checkboxes.forEach(checkbox => { checkbox.checked = !allChecked; });
+              checkboxes.forEach(checkbox => {
+                checkbox.dispatchEvent(new Event("change", {bubbles: true}));
+              });
+            });
+          });
+      }, {once: true});
     </script>
     # endblock head
   </head>

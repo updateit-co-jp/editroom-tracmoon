@@ -241,6 +241,41 @@ class TestPermissionFormWidth(FunctionalTestCaseSetup):
             driver.set_window_size(window['width'], window['height'])
 
 
+class TestPermissionRowToggle(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Toggle all permissions or members in a row from its label."""
+        perm = PermissionSystem(self._testenv.get_trac_environment())
+        for subject, action in (('row-toggle-user', 'WIKI_VIEW'),
+                                ('row-toggle-user', 'TICKET_VIEW'),
+                                ('row-toggle-first', 'row-toggle-group'),
+                                ('row-toggle-second', 'row-toggle-group')):
+            perm.grant_permission(subject, action)
+            self.addCleanup(perm.revoke_permission, subject, action)
+        self._tester.go_to_admin("Permissions")
+
+        driver = tc.driver
+        remove = driver.find_element('css selector', '#revokeform [name=remove]')
+        for table, name in (('permlist', 'row-toggle-user'),
+                            ('grouplist', 'row-toggle-group')):
+            with self.subTest(table=table):
+                label = driver.find_element(
+                    'xpath', f'//table[@id="{table}"]/tbody/tr/td[1][.="{name}"]')
+                checkboxes = label.find_elements('xpath',
+                                                 '../td//input[@type="checkbox"]')
+                self.assertEqual(2, len(checkboxes))
+                self.assertFalse(remove.is_enabled())
+
+                checkboxes[0].click()
+                self.assertFalse(checkboxes[1].is_selected())
+                label.click()
+                self.assertTrue(all(item.is_selected() for item in checkboxes))
+                self.assertTrue(remove.is_enabled())
+
+                label.click()
+                self.assertFalse(any(item.is_selected() for item in checkboxes))
+                self.assertFalse(remove.is_enabled())
+
+
 class TestCreatePermissionGroup(FunctionalTestCaseSetup):
     def runTest(self):
         """Create a permissions group"""
@@ -620,6 +655,7 @@ def functionalSuite(suite=None):
     suite.addTest(TestLoggingToFileNormal())
     suite.addTest(TestPermissionsAuthorization())
     suite.addTest(TestPermissionFormWidth())
+    suite.addTest(TestPermissionRowToggle())
     suite.addTest(TestCreatePermissionGroup())
     suite.addTest(TestRemovePermissionGroup())
     suite.addTest(TestAddUserToGroup())
