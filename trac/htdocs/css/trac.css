@@ -974,6 +974,9 @@ table.listing pre { white-space: pre-wrap }
  display: none;
  float: right;
 }
+@media screen {
+ .trac-has-js #fieldhist tbody tr:hover .inlinebuttons { display: block }
+}
 .uisymbols #fieldhist .inlinebuttons a { font-size: 85% }
 
 /* Auto-completion interface */
