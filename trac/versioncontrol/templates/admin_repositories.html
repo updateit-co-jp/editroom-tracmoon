@@ -19,17 +19,16 @@
     </title>
     # block head
     ${ super() }
+    # if view == 'detail':
     <script>
       jQuery(function($) {
-        $("#trac-reposlist").addSelectAllCheckboxes();
-      # if view == 'detail':
         TracPreview.autoPreview("#description", "${href.wiki_render()}", {
             realm: "repository",
             id: ${to_json(reponame)|safe}
           }, TracPreview.showOnPreview("#preview"));
-      # endif
       });
     </script>
+    # endif
     # endblock head
   </head>
 
@@ -237,7 +236,7 @@
       #     if sorted_repos:
       <form id="trac-repository_table" method="post" action="${req.request_path}">
         ${jmacros.form_token_input()}
-        <table class="listing" id="trac-reposlist">
+        <table class="listing" id="trac-reposlist" data-trac-select-all="">
           <thead>
             <tr><th class="sel"></th>
               <th>${_("Name")}</th><th>${_("Type")}</th><th>${_("Directory")}</th><th>${_("Revision")}</th>

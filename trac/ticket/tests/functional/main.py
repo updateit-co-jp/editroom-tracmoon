@@ -2067,6 +2067,55 @@ class TestTicketQueryLinksQueryModuleDisabled(FunctionalTestCaseSetup):
             enable_query_module(True)
 
 
+class TestTableSelectAll(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Keep selection controls in sync in admin lists and grouped queries."""
+        driver = b.driver
+        self._testenv.add_component()
+        self._testenv.add_component()
+        self._tester.go_to_url('/admin/ticket/components')
+        select_all = driver.find_element('css selector',
+                                         '#complist [name=toggle_group]')
+        items = driver.find_elements('css selector', '#complist [name=sel]')
+        remove = driver.find_element('css selector',
+                                     '#component_table [name=remove]')
+        self.assertFalse(remove.is_enabled())
+        select_all.click()
+        self.assertTrue(all(item.is_selected() for item in items))
+        self.assertTrue(remove.is_enabled())
+        items[0].click()
+        self.assertFalse(select_all.is_selected())
+        self.assertTrue(select_all.get_property('indeterminate'))
+        select_all.click()
+        select_all.click()
+        self.assertFalse(any(item.is_selected() for item in items))
+        self.assertFalse(remove.is_enabled())
+
+        ids = [self._tester.create_ticket(info={'priority': priority})
+               for priority in ('major', 'major', 'minor')]
+        tc.go(self._tester.url + '/query?id=%s&group=priority'
+              % ','.join(map(str, ids)))
+        toggles = driver.find_elements('css selector', '[name=toggle_group]')
+        groups = driver.find_elements('css selector', 'tbody.trac-query-results')
+        self.assertEqual(2, len(toggles))
+        self.assertEqual(2, len(groups))
+        items_by_group = [group.find_elements('name', 'selected_ticket')
+                          for group in groups]
+        self.assertEqual([1, 2], sorted(map(len, items_by_group)))
+        submit = driver.find_element('id', 'batchmod_submit')
+        self.assertFalse(submit.is_enabled())
+        for index, toggle in enumerate(toggles):
+            with self.subTest(group=index):
+                toggle.click()
+                self.assertTrue(all(item.is_selected()
+                                    for item in items_by_group[index]))
+                self.assertFalse(any(item.is_selected()
+                                     for item in items_by_group[1 - index]))
+                self.assertTrue(submit.is_enabled())
+                toggle.click()
+                self.assertFalse(submit.is_enabled())
+
+
 class TestTicketQueryNarrowFilters(FunctionalTestCaseSetup):
     def runTest(self):
         """Filters fit a narrow viewport, including dynamically added rows."""
@@ -3731,6 +3780,7 @@ def functionalSuite(suite=None):
     suite.addTest(TestTicketHistoryInvalidCommentVersion())
     suite.addTest(TestTicketQueryLinks())
     suite.addTest(TestTicketQueryLinksQueryModuleDisabled())
+    suite.addTest(TestTableSelectAll())
     suite.addTest(TestTicketQueryNarrowFilters())
     suite.addTest(TestTicketQueryOrClause())
     suite.addTest(TestTicketLongPropertyLabels())

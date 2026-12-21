@@ -19,14 +19,6 @@
 
       # endblock admintitle
     </title>
-    # block head
-    ${ super() }
-    <script>
-      jQuery(function($) {
-        $("#millist").addSelectAllCheckboxes();
-      });
-    </script>
-    # endblock head
   </head>
 
   <body>
@@ -82,7 +74,7 @@
       #     if milestones:
       <form id="milestone_table" method="post" action="${req.request_path}">
         ${jmacros.form_token_input()}
-        <table class="listing" id="millist">
+        <table class="listing" id="millist" data-trac-select-all="">
           <thead>
             <tr>
               # if can_remove:

@@ -19,17 +19,16 @@
     </title>
     # block head
     ${ super() }
+    # if view == 'detail':
     <script>
       jQuery(function($) {
-        $("#verlist").addSelectAllCheckboxes();
-      # if view == 'detail':
         TracPreview.autoPreview("#description", "${href.wiki_render()}", {
             realm: "${version.resource.realm}",
             id: ${to_json(version.resource.id)|safe}
           }, TracPreview.showOnPreview("#preview"));
-      # endif
       });
     </script>
+    # endif
     # endblock head
   </head>
 
@@ -121,7 +120,7 @@
       #     if versions:
       <form id="version_table" method="post" action="${req.request_path}">
         ${jmacros.form_token_input()}
-        <table class="listing" id="verlist">
+        <table class="listing" id="verlist" data-trac-select-all="">
           <thead>
             <tr><th class="sel"></th>
               <th>${_("Name")}</th><th>${_("Released")}</th><th>${_("Default")}</th>

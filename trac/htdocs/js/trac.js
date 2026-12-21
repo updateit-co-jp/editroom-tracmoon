@@ -1,3 +1,46 @@
+(() => {
+  function addSelectAllCheckboxes(table) {
+    if (!table.querySelector("tr td.sel"))
+      return;
+
+    table.querySelectorAll("tr th.sel").forEach(heading => {
+      const body = heading.closest("thead, tbody")?.nextElementSibling;
+      const toggle = document.createElement("input");
+      toggle.type = "checkbox";
+      toggle.name = "toggle_group";
+      toggle.title = _("Toggle group");
+      heading.append(toggle);
+
+      if (!body)
+        return;
+      function checkboxes() {
+        return Array.from(body.querySelectorAll("tr td.sel input"));
+      }
+      toggle.addEventListener("click", () => {
+        const inputs = checkboxes();
+        inputs.forEach(input => { input.checked = toggle.checked; });
+        inputs.forEach(input => {
+          input.dispatchEvent(new Event("change", {bubbles: true}));
+        });
+      });
+      body.querySelectorAll("tr td.sel").forEach(cell => {
+        cell.addEventListener("click", () => {
+          const inputs = checkboxes();
+          const selected = inputs.filter(input => input.checked).length;
+          toggle.checked = selected === inputs.length;
+          toggle.indeterminate = selected > 0 && !toggle.checked;
+        });
+      });
+    });
+  }
+
+  window.addSelectAllCheckboxes = addSelectAllCheckboxes;
+  document.addEventListener("DOMContentLoaded", () => {
+    document.querySelectorAll("table[data-trac-select-all]")
+      .forEach(addSelectAllCheckboxes);
+  }, {once: true});
+})();
+
 (function($){
 
   if (typeof _ == 'undefined')
@@ -173,30 +216,9 @@
     }
   };
 
-  // Add a Select All checkbox to each thead in the table.
+  // Compatibility with callers of the jQuery helper.
   $.fn.addSelectAllCheckboxes = function() {
-    var $table = this;
-    if ($("tr td.sel", $table).length > 0) {
-      $("tr th.sel", $table).append(
-        $('<input type="checkbox" name="toggle_group" />').attr({
-          title: _("Toggle group")
-        }).click(function() {
-          $("tr td.sel input",
-            $(this).closest("thead, tbody").next())
-              .prop("checked", this.checked).change();
-        })
-      );
-      $("tr td.sel", $table).click(function() {
-        var $tbody = $(this).closest("tbody");
-        var $checkboxes = $("tr td.sel input", $tbody);
-        var num_selected = $checkboxes.filter(":checked").length;
-        var none_selected = num_selected === 0;
-        var all_selected = num_selected === $checkboxes.length;
-        $("tr th.sel input", $tbody.prev())
-          .prop({"checked": all_selected,
-                 "indeterminate": !(none_selected || all_selected)});
-      });
-    }
+    this.get().forEach(window.addSelectAllCheckboxes);
   };
 
   $.fn.exclusiveOnClick = function(selector) {
