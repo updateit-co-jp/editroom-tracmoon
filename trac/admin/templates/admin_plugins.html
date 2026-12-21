@@ -20,29 +20,33 @@
     # block head
     ${ super() }
     <script>
-      jQuery(function($) {
-        // Sets state of group toggler when component checkboxes are clicked
-        function setGroupTogglerState() {
-          var table = $(this).closest("table.listing");
-          var checkboxes = $("td.sel input:checkbox:enabled", table);
-          var num_selected = checkboxes.filter(":checked").length;
-          var none_selected = num_selected === 0;
-          var all_selected = num_selected === checkboxes.length;
-          $("th.sel input:checkbox", table)
-            .prop({"checked": all_selected,
-                   "indeterminate": !(none_selected || all_selected)});
-        }
-        // Add group event behavior for controlling state of toggler
-        $("table.listing td.sel input:checkbox:enabled")
-          .click(setGroupTogglerState);
-        // Add click behavior for the group toggler and initialize its state
-        $("table.listing th.sel").wrapInner('<label></label>').children()
-          .each(function() {
-            $('<input type="checkbox"/>').click(function() {
-              $("td.sel input:checkbox:enabled",
-                $(this).closest("table.listing")).prop("checked", this.checked);
-            }).prependTo(this).each(setGroupTogglerState);
+      document.addEventListener("DOMContentLoaded", function() {
+        document.querySelectorAll(".plugin table.listing th.sel").forEach(heading => {
+          const table = heading.closest("table");
+          const checkboxes = Array.from(table.querySelectorAll(
+            'td.sel input[type="checkbox"]:enabled'));
+          const toggle = document.createElement("input");
+          toggle.type = "checkbox";
+          const label = document.createElement("label");
+          label.append(toggle, ...heading.childNodes);
+          heading.append(label);
+
+          function updateToggle() {
+            const selected = checkboxes.filter(checkbox => checkbox.checked).length;
+            toggle.checked = selected === checkboxes.length;
+            toggle.indeterminate = selected > 0 && !toggle.checked;
+          }
+          checkboxes.forEach(checkbox => {
+            checkbox.addEventListener("click", updateToggle);
           });
+          toggle.addEventListener("click", function() {
+            checkboxes.forEach(checkbox => { checkbox.checked = toggle.checked; });
+          });
+          updateToggle();
+        });
+      }, {once: true});
+
+      jQuery(function($) {
         $("h3.foldable").enableFolding(true, true);
         $("p.foldable").enableFolding(true, false);
         $("thead .trac-toggler a").each(function() {
