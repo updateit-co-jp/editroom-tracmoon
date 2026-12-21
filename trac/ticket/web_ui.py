@@ -815,7 +815,7 @@ class TicketModule(Component):
         add_script(req, 'common/js/markdown_editor.js')
         if not disable_submit:
             chrome.add_auto_preview(req)
-        chrome.add_jquery_ui(req)
+        chrome.add_date_picker(req)
         if (not disable_submit and
                 'ATTACHMENT_CREATE' in req.perm(ticket.resource.child(
                     'attachment'))):
@@ -1113,7 +1113,7 @@ class TicketModule(Component):
         add_script(req, 'common/js/markdown_editor.js')
         if not data['disable_submit']:
             chrome.add_auto_preview(req)
-        chrome.add_jquery_ui(req)
+        chrome.add_date_picker(req)
 
         # Add registered converters
         for conversion in mime.get_supported_conversions('trac.ticket.Ticket'):

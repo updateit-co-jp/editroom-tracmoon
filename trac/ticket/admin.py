@@ -370,7 +370,7 @@ class MilestoneAdminPanel(TicketAdminPanel):
                     'ticket_default': ticket_default,
                     'retarget_default': retarget_default}
 
-        Chrome(self.env).add_jquery_ui(req)
+        Chrome(self.env).add_date_picker(req)
 
         data.update({
             'datetime_hint': get_datetime_format_hint(req.lc_time),
@@ -539,7 +539,7 @@ class VersionAdminPanel(TicketAdminPanel):
                     'versions': list(model.Version.select(self.env)),
                     'default': default}
 
-        Chrome(self.env).add_jquery_ui(req)
+        Chrome(self.env).add_date_picker(req)
         data.update({'datetime_hint': get_datetime_format_hint(req.lc_time)})
 
         return 'admin_versions.html', data

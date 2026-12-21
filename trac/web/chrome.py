@@ -158,9 +158,9 @@ def add_link(req, rel, href, title=None, mimetype=None, classname=None,
 # copy of the rules or a change in stylesheet precedence.
 _DARK_STYLESHEETS = {
     'common/css/%s.css' % name for name in (
-        'admin', 'browser', 'changeset', 'code', 'diff', 'jquery-ui-addons',
-        'prefs', 'report', 'roadmap', 'search', 'ticket', 'timeline', 'trac',
-        'wiki')
+        'admin', 'browser', 'changeset', 'code', 'diff', 'flatpickr',
+        'jquery-ui-addons', 'prefs', 'report', 'roadmap', 'search', 'ticket',
+        'timeline', 'trac', 'wiki')
 }
 _DARK_MEDIA = 'screen and (prefers-color-scheme: dark)'
 
@@ -1285,6 +1285,18 @@ class Chrome(Component):
                             or 'common/css/jquery-ui/jquery-ui.css')
         add_script(req, 'common/js/jquery-ui-addons.js')
         add_stylesheet(req, 'common/css/jquery-ui-addons.css')
+        add_script_data(req, jquery_ui=self._date_picker_data(req))
+        add_script(req, 'common/js/jquery-ui-i18n.js')
+
+    def add_date_picker(self, req):
+        """Load the picker for Trac's date and datetime text fields."""
+        add_stylesheet(req, 'common/css/flatpickr.css')
+        add_script(req, 'common/js/flatpickr.js')
+        add_script_data(req, trac_date_picker=self._date_picker_data(req))
+        add_script(req, 'common/js/datepicker.js')
+
+    @staticmethod
+    def _date_picker_data(req):
         is_iso8601 = req.lc_time == 'iso8601'
         now = datetime_now(req.tz)
         tzoffset = now.strftime('%z')
@@ -1292,7 +1304,7 @@ class Chrome(Component):
                            (int(tzoffset[1:3]) * 60 + int(tzoffset[3:5]))
         timezone_list = get_timezone_list_jquery_ui(now) \
                         if is_iso8601 else None
-        add_script_data(req, jquery_ui={
+        return {
             'month_names': get_month_names_jquery_ui(req),
             'day_names': get_day_names_jquery_ui(req),
             'date_format': get_date_format_jquery_ui(req.lc_time),
@@ -1305,8 +1317,7 @@ class Chrome(Component):
             'default_timezone': default_timezone,
             'timezone_list': timezone_list,
             'timezone_iso8601': is_iso8601,
-        })
-        add_script(req, 'common/js/jquery-ui-i18n.js')
+        }
 
     # Template data (Jinja2)
 

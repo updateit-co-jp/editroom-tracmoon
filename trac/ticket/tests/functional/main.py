@@ -2178,6 +2178,32 @@ class TestTicketQueryNarrowFilters(FunctionalTestCaseSetup):
         self.assertEqual([], outside)
 
 
+class TestTicketQueryDatePicker(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Date-only picker attaches to both bounds of a new date filter."""
+        tc.go(self._tester.url + '/query?summary=~DatePicker')
+        driver = b.driver
+        driver.execute_script("""
+            const add = document.getElementById('add_filter_0');
+            add.value = 'time';
+            add.dispatchEvent(new Event('change', {bubbles: true}));
+        """)
+        start = driver.find_element('name', '0_time')
+        end = driver.find_element('name', 'end:0_time')
+        calendar = '.flatpickr-calendar.open'
+        tc.wait_for('visibility_of_element_located', calendar)
+        self.assertFalse(driver.find_elements('css selector',
+                                              calendar + ' .flatpickr-time'))
+        tc.click(calendar + ' .flatpickr-day.today')
+        date = start.get_property('value')
+        self.assertTrue(date)
+        self.assertEqual('', end.get_property('value'))
+
+        end.click()
+        tc.click(calendar + ' .flatpickr-day.today')
+        self.assertEqual(date, end.get_property('value'))
+
+
 class TestTicketQueryOrClause(FunctionalTestCaseSetup):
     @tc.javascript_disabled
     def runTest(self):
@@ -3807,6 +3833,7 @@ def functionalSuite(suite=None):
     suite.addTest(TestTicketQueryLinksQueryModuleDisabled())
     suite.addTest(TestTableSelectAll())
     suite.addTest(TestTicketQueryNarrowFilters())
+    suite.addTest(TestTicketQueryDatePicker())
     suite.addTest(TestTicketQueryOrClause())
     suite.addTest(TestTicketLongPropertyLabels())
     suite.addTest(TestTicketCustomFieldTextNoFormat())

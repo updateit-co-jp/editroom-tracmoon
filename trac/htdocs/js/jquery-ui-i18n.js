@@ -49,4 +49,17 @@ jQuery(function($){
     pmNames: jquery_ui.period_names.pm,
     showSecond: true
   });
+
+  // Plugins loading only the legacy assets still use these field classes.
+  if (!window.TracDatePicker) {
+    $(".trac-datepicker:not([readonly])")
+      .prop("autocomplete", "off").datepicker();
+    var goToToday = $.datepicker._gotoToday;
+    $.datepicker._gotoToday = function(id) {
+      goToToday.call(this, id);
+      this._selectDate(id);
+    };
+    $(".trac-datetimepicker:not([readonly])")
+      .prop("autocomplete", "off").datetimepicker();
+  }
 });

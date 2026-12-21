@@ -1003,7 +1003,7 @@ class MilestoneModule(Component):
                                   "can create it here.", name=milestone.name))
 
         chrome = Chrome(self.env)
-        chrome.add_jquery_ui(req)
+        chrome.add_date_picker(req)
         chrome.add_wiki_toolbars(req)
         chrome.add_auto_preview(req)
         add_stylesheet(req, 'common/css/roadmap.css')

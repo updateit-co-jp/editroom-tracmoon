@@ -220,10 +220,10 @@
               {start: startElement, end: endElement})));
           focusElement = td.find('input[name="' + propertyName + '"]');
           if (property.format == "datetime") {
-            td.find('input').datetimepicker();
+            td.find('input').get().forEach(input => TracDatePicker.attach(input, true));
           } else if (property.format == "date" ||
                      property.format == "relative") {
-            td.find('input').datepicker();
+            td.find('input').get().forEach(input => TracDatePicker.attach(input, false));
           }
         }
         tr.append(td);
@@ -361,9 +361,9 @@
           focusElement = createText(inputName, 42).addClass("time")
                                                   .attr("id", inputName);
           if (property.format == "datetime") {
-            focusElement.datetimepicker();
+            TracDatePicker.attach(focusElement[0], true);
           } else if (property.format == "date") {
-            focusElement.datepicker();
+            TracDatePicker.attach(focusElement[0], false);
           }
           td.append(focusElement);
           break;
