@@ -98,7 +98,7 @@ history and logs, available at https://trac.edgewall.org/.
       <form id="enumtable" method="post" action="${req.request_path}">
         ${jmacros.form_token_input()}
         <input type="hidden" name="old_default" value="${default}" />
-        <table class="listing" id="enumlist">
+        <table class="listing" id="enumlist" data-trac-select-all="">
           <thead>
             <tr><th class="sel"></th>
               <th>${_("Name")}</th><th>${_("Default")}</th><th>${_("Order")}</th>

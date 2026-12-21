@@ -3,8 +3,6 @@ jQuery(function($) {
   var $enumlist = $('#enumlist', $enumtable);
   var $apply_button = $('input[name="apply"]', $enumtable);
 
-  $enumlist.addSelectAllCheckboxes();
-
   // Insert 'Revert changes' button after the 'Apply changes' button
   var $revert_button = $($.htmlFormat(
     '<input type="submit" name="revert" value="$1" disabled="disabled" />',
