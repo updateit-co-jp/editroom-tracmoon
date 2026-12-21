@@ -10,32 +10,54 @@
 #}
 # import 'macros.html' as jmacros with context
   <script>
-    jQuery(function($) {
+    document.addEventListener("DOMContentLoaded", function() {
+      const due = document.getElementById("due");
+      const dueDate = document.getElementById("duedate");
+      const completed = document.getElementById("completed");
+      const completedDate = document.getElementById("completeddate");
+      const retargeting = document.getElementById("retargeting");
+      const retarget = document.getElementById("retarget");
+      const target = document.getElementById("target");
+      const retargetComment = document.getElementById("retarget-comment");
+
+      function setEnabled(control, enabled) {
+        control.disabled = !enabled;
+        for (const label of control.labels)
+          label.classList.toggle("disabled", !enabled);
+      }
+
       function updateDueDate() {
-        $("#duedate").enable($("#due").checked());
+        setEnabled(dueDate, due.checked);
       }
-      $("#due").click(updateDueDate);
-      updateDueDate();
+
+      function updateRetargetFields() {
+        const enabled = completed.checked && retarget.checked;
+        setEnabled(target, enabled);
+        setEnabled(retargetComment, enabled);
+      }
+
       function updateCompletedDate() {
-        var checked = $("#completed").checked();
-        $("#completeddate").enable(checked);
-        var retarget = $("#retarget");
-        retarget.enable(checked);
-        $("#target").enable(checked && retarget.checked());
-        $("#retarget-comment").enable(checked && retarget.checked());
-        $("#retargeting").toggleClass("disabled", !checked);
+        setEnabled(completedDate, completed.checked);
+        if (retargeting)
+          retargeting.classList.toggle("disabled", !completed.checked);
+        if (retarget) {
+          setEnabled(retarget, completed.checked);
+          updateRetargetFields();
+        }
       }
-      $("#completed").click(updateCompletedDate);
+
+      due.addEventListener("change", updateDueDate);
+      completed.addEventListener("change", updateCompletedDate);
+      if (retarget)
+        retarget.addEventListener("change", updateRetargetFields);
+      updateDueDate();
       updateCompletedDate();
-      $("#retarget").click(function() {
-        $("#target").enable(this.checked);
-        $("#retarget-comment").enable(this.checked);
-      });
+
       TracPreview.autoPreview("#description", "${href.wiki_render()}", {
           realm: "${milestone.resource.realm}",
           id: ${to_json(milestone.resource.id)|safe}
         }, TracPreview.showOnPreview("#preview"));
-    });
+    }, {once: true});
   </script>
   # with
   <form id="edit" class="mod" method="post" action="${req.request_path}">
