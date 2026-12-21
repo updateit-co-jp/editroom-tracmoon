@@ -979,6 +979,14 @@ table.listing pre { white-space: pre-wrap }
 }
 .uisymbols #fieldhist .inlinebuttons a { font-size: 85% }
 
+.trac-date-picker-actions {
+ display: flex;
+ justify-content: end;
+ gap: .4em;
+ padding: .4em;
+}
+.trac-date-picker-actions select { margin-inline-end: auto }
+
 /* Auto-completion interface */
 .suggestions { background: #fff; border: 1px solid #886; color: #222; }
 .suggestions ul {

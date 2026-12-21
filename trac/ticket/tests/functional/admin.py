@@ -893,10 +893,10 @@ class TestAdminVersionDetailTime(FunctionalTestCaseSetup):
         self._tester.go_to_url('/admin/ticket/versions')
         tc.follow(name)
 
-        # Clear value and send ENTER to close the datepicker.
+        # Clear the value and close the date picker.
         tc.formvalue('edit', 'time', '')
         tc.send_keys(tc.keys.ESCAPE)  # close datepicker
-        tc.wait_for('invisibility_of_element', id='ui-datepicker-div')
+        tc.wait_for('invisibility_of_element_located', '.flatpickr-calendar.open')
         tc.submit('save')
         version_admin = self._tester.url + "/admin/ticket/versions"
         tc.url(version_admin, regexp=False)
@@ -910,6 +910,46 @@ class TestAdminVersionDetailTime(FunctionalTestCaseSetup):
         tc.url(version_admin, regexp=False)
         tc.find(name + '(<[^>]*>|\\s)*<[^>]* name="default" value="%s"'
                 % name, 's')
+
+
+class TestAdminVersionDatePicker(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Keep manual text and save the date picker's selected UTC offset."""
+        env = self._testenv.get_trac_environment()
+        for option, value in (('default_date_format', 'iso8601'),
+                              ('default_timezone', 'Asia/Tokyo')):
+            original = env.config.get('trac', option)
+            self.addCleanup(self._testenv.set_config, 'trac', option, original)
+            self._testenv.set_config('trac', option, value)
+
+        name = self._testenv.add_version(time='2026-02-14T03:04:58+09:00')
+        self._tester.go_to_url('/admin/ticket/versions')
+        tc.follow(name)
+        driver = b.driver
+        field = driver.find_element('id', 'releaseddate')
+        field.click()
+        tc.wait_for('visibility_of_element_located', '.flatpickr-calendar.open')
+        self.assertEqual('2026-02-14T03:04:58+09:00', field.get_property('value'))
+        self.assertEqual('14', driver.find_element(
+            'css selector', '.flatpickr-calendar.open .flatpickr-day.selected').text)
+        tc.send_keys(tc.keys.ARROW_DOWN)
+        self.assertEqual('14', driver.switch_to.active_element.text)
+        driver.switch_to.active_element.send_keys(tc.keys.SHIFT + tc.keys.TAB)
+        self.assertEqual(field, driver.switch_to.active_element)
+        tc.click('.flatpickr-calendar.open .flatpickr-day[aria-label="2026-02-15"]')
+        tc.click('.flatpickr-calendar.open select[aria-label="Time Zone"] option[value="-570"]')
+        self.assertEqual('2026-02-15T03:04:58-09:30', field.get_property('value'))
+        tc.click('.trac-date-picker-actions button:last-child')
+        tc.submit('save', formname='edit')
+        tc.follow(name)
+        field = driver.find_element('id', 'releaseddate')
+        self.assertEqual('2026-02-15T21:34:58+09:00', field.get_property('value'))
+
+        field.click()
+        field.clear()
+        field.send_keys('tomorrow')
+        tc.send_keys(tc.keys.ESCAPE)
+        self.assertEqual('tomorrow', field.get_property('value'))
 
 
 class TestAdminVersionDetailCancel(FunctionalTestCaseSetup):
@@ -1125,6 +1165,7 @@ def functionalSuite(suite=None):
     suite.addTest(TestAdminVersionDuplicates())
     suite.addTest(TestAdminVersionDetail())
     suite.addTest(TestAdminVersionDetailTime())
+    suite.addTest(TestAdminVersionDatePicker())
     suite.addTest(TestAdminVersionDetailCancel())
     suite.addTest(TestAdminVersionRemove())
     suite.addTest(TestAdminVersionRemoveMulti())

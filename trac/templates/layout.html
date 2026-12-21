@@ -90,21 +90,9 @@
         }, 1);
       }, {once: true});
 
-      // Keep jQuery UI and Trac's form plugins on their original ready queue.
+      // Keep Trac's form plugins on their original ready queue.
       if (window.jQuery) {
         jQuery(function($) {
-          if ($.ui) {
-            $(".trac-datepicker:not([readonly])")
-              .prop("autocomplete", "off").datepicker();
-            // Input current date when today is pressed.
-            var _goToToday = $.datepicker._gotoToday;
-            $.datepicker._gotoToday = function(id) {
-              _goToToday.call(this, id);
-              this._selectDate(id);
-            };
-            $(".trac-datetimepicker:not([readonly])")
-              .prop("autocomplete", "off").datetimepicker();
-          }
           $(".trac-disable").disableSubmit(".trac-disable-determinant");
           $(".trac-disable-on-submit").disableOnSubmit();
         });
