@@ -51,7 +51,7 @@ Python はスペース4個で字下げし、関数名・変数名は `snake_case
 
 ```
 Copyright (C) 2003-2026 Edgewall Software.
-Copyright (c) 2006-2026 update it, Inc.
+Copyright (c) 2026 update it, Inc.
 All rights reserved.
 ```
 

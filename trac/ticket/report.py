@@ -4,6 +4,7 @@
 # Copyright (C) 2003-2004 Jonas Borgström <jonas@edgewall.com>
 # Copyright (C) 2006 Christian Boos <cboos@edgewall.org>
 # Copyright (C) 2006 Matthew Good <trac@matt-good.net>
+# Copyright (c) 2026 update it, Inc.
 # All rights reserved.
 #
 # This software is licensed as described in the file COPYING, which

@@ -1,3 +1,10 @@
+/* Copyright (c) 2026 update it, Inc. All rights reserved.
+ *
+ * This program and the accompanying materials are made available under the
+ * terms of the Modified BSD License which accompanies this distribution in
+ * COPYING and is available at https://trac.edgewall.org/wiki/TracLicense.
+ */
+
 /* Apply before the stylesheets load so stored choices don't flash the
  * system theme. This script doesn't depend on jQuery or on the footer. */
 (function () {

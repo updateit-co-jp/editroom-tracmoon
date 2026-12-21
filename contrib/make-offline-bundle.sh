@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
+
+# Copyright (c) 2026 update it, Inc. All rights reserved.
 #
-# Copyright (c) 2006-2026 update it, Inc.
-# All rights reserved.
+# This program and the accompanying materials are made available under the
+# terms of the Modified BSD License which accompanies this distribution in
+# COPYING and is available at https://trac.edgewall.org/wiki/TracLicense.
+
 #
 # Build the offline install bundle: a zip holding the Trac wheel and every
 # runtime dependency wheel (all extras), pinned by uv.lock, for Linux x86_64

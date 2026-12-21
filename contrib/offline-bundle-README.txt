@@ -58,5 +58,5 @@ directory (GNU coreutils):
 
 Trac is licensed under the modified BSD license.
 Copyright (C) 2003-2026 Edgewall Software.
-Copyright (c) 2006-2026 update it, Inc.
+Copyright (c) 2026 update it, Inc.
 All rights reserved.

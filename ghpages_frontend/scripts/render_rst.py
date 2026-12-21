@@ -1,5 +1,11 @@
-# Copyright (c) 2006-2026 update it, Inc.
-# All rights reserved.
+# -*- coding: utf-8 -*-
+#
+# Copyright (c) 2026 update it, Inc. All rights reserved.
+#
+# This program and the accompanying materials are made available under the
+# terms of the Modified BSD License which accompanies this distribution in
+# COPYING and is available at https://trac.edgewall.org/wiki/TracLicense.
+
 """Render reStructuredText documents to HTML fragments.
 
 Usage: render_rst.py FILE.rst [FILE.rst ...]

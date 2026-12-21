@@ -1,7 +1,11 @@
-/* Drag-and-drop file selection for the "Add Attachment" page.
+/* Copyright (c) 2026 update it, Inc. All rights reserved.
  *
- * Copyright (c) 2006-2026 update it, Inc.
- * All rights reserved.
+ * This program and the accompanying materials are made available under the
+ * terms of the Modified BSD License which accompanies this distribution in
+ * COPYING and is available at https://trac.edgewall.org/wiki/TracLicense.
+ */
+
+/* Drag-and-drop file selection for the "Add Attachment" page.
  *
  * A file dropped anywhere on the page is put into the file input of the
  * attachment form, as if it had been chosen with the file dialog. The form

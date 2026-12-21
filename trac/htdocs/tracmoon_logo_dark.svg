@@ -1,3 +1,10 @@
+<!--
+Copyright (c) 2026 update it, Inc. All rights reserved.
+
+This program and the accompanying materials are made available under the
+terms of the Modified BSD License which accompanies this distribution in
+COPYING and is available at https://trac.edgewall.org/wiki/TracLicense.
+-->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 224 48" role="img" aria-label="trac moon">
   <style>
     .ticket{fill:#34457A}.moon{fill:#B89654}.ink{fill:#F4E3B5}.perf{stroke:#F4E3B5}.word{fill:#E9ECF5}

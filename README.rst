@@ -57,10 +57,12 @@ trac moon
 .. code-block:: text
 
    Copyright (C) 2003-2026 Edgewall Software
-   Copyright (c) 2006-2026 update it, Inc.
+   Copyright (c) 2026 update it, Inc.
    All rights reserved.
 
 本家の著作権表示（Edgewall Software）は変更せず、update it, Inc. の表示を追加しています。
+
+アップデイティット株式会社は 2006 年設立で、本フォークの開発には 2026 年から参画しています。
 再配布や改変の際は、著作権表示・条件・免責の文言を保持し、著作権者の名前を推奨や宣伝に使わないでください。
 
 依存パッケージは、それぞれ独自のライセンスで配布されています。詳細は ``uv.lock`` と各パッケージの配布物を確認してください。

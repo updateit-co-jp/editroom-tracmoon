@@ -1,3 +1,10 @@
+/* Copyright (c) 2026 update it, Inc. All rights reserved.
+ *
+ * This program and the accompanying materials are made available under the
+ * terms of the Modified BSD License which accompanies this distribution in
+ * COPYING and is available at https://trac.edgewall.org/wiki/TracLicense.
+ */
+
 // trac moon GitHub Pages — progressive enhancements.
 // The site works without this script: the menu links stay reachable and the
 // code blocks can still be selected by hand.

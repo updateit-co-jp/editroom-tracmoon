@@ -1,5 +1,6 @@
 # Japanese translations for Trac.
 # Copyright (C) 2010-2026 Edgewall Software
+# Copyright (c) 2026 update it, Inc.
 # This file is distributed under the same license as the Trac project.
 # Jun Omae <jun66j5@gmail.com>, 2010-2017.
 #
