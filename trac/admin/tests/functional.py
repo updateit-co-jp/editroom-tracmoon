@@ -526,6 +526,35 @@ class TestPluginSettings(FunctionalTestCaseSetup):
         tc.find('Install Plugin')
 
 
+class TestPluginComponentToggle(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Toggle optional components without affecting required ones."""
+        self._tester.go_to_admin("Plugins")
+        tc.toggle_foldable('#trac-plugin-Trac.collapsed .foldable')
+        plugin = tc.driver.find_element('id', 'trac-plugin-Trac')
+        toggle = plugin.find_element('css selector', 'th.sel input')
+        optional = plugin.find_elements('css selector', 'td.sel [type=checkbox]:enabled')
+        required = plugin.find_elements('css selector', 'td.sel [type=checkbox]:disabled')
+        self.assertGreater(len(optional), 1)
+        self.assertTrue(required)
+        required_states = [item.is_selected() for item in required]
+
+        if not toggle.is_selected():
+            toggle.click()
+        self.assertTrue(all(item.is_selected() for item in optional))
+
+        optional[0].click()
+        self.assertFalse(toggle.is_selected())
+        self.assertTrue(toggle.get_property('indeterminate'))
+        toggle.click()
+        self.assertTrue(all(item.is_selected() for item in optional))
+        self.assertFalse(toggle.get_property('indeterminate'))
+
+        toggle.click()
+        self.assertFalse(any(item.is_selected() for item in optional))
+        self.assertEqual(required_states, [item.is_selected() for item in required])
+
+
 class TestPluginsAuthorization(AuthorizationTestCaseSetup):
     def runTest(self):
         """Check permissions required to access Logging panel."""
@@ -663,6 +692,7 @@ def functionalSuite(suite=None):
     suite.addTest(TestGroupMembershipLabels())
     suite.addTest(TestCopyPermissions())
     suite.addTest(TestPluginSettings())
+    suite.addTest(TestPluginComponentToggle())
     suite.addTest(TestPluginsAuthorization())
     suite.addTest(RegressionTestTicket10752())
     suite.addTest(RegressionTestTicket11069())
