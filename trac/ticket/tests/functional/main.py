@@ -1871,6 +1871,30 @@ class TestNonTicketSearch(FunctionalTestCaseSetup):
         tc.find('No matches found')
 
 
+class TestTicketWorkflowFields(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Enable only the selected action's fields in both ticket forms."""
+        ticket_id = self._tester.create_ticket()
+        for path, heading in ((f'/ticket/{ticket_id}', '#propertyform .foldable'),
+                              (f'/query?id={ticket_id}', '#batchmod_fieldset .foldable')):
+            with self.subTest(path=path):
+                tc.go(self._tester.url + path)
+                tc.toggle_foldable(heading)
+                owner = b.driver.find_element('id', 'action_reassign_reassign_owner')
+                resolution = b.driver.find_element('id',
+                                                   'action_resolve_resolve_resolution')
+                self.assertFalse(owner.is_enabled())
+                self.assertFalse(resolution.is_enabled())
+
+                tc.click('#action_resolve')
+                self.assertFalse(owner.is_enabled())
+                self.assertTrue(resolution.is_enabled())
+
+                tc.click('#action_reassign')
+                self.assertTrue(owner.is_enabled())
+                self.assertFalse(resolution.is_enabled())
+
+
 class TestTicketHistory(FunctionalTestCaseSetup):
     def runTest(self):
         """Test ticket history"""
@@ -3726,6 +3750,7 @@ def functionalSuite(suite=None):
     suite.addTest(TestTicketRSSFormat())
     suite.addTest(TestTicketSearch())
     suite.addTest(TestNonTicketSearch())
+    suite.addTest(TestTicketWorkflowFields())
     suite.addTest(TestTicketHistory())
     suite.addTest(TestTicketHistoryDiff())
     suite.addTest(TestTicketHistoryInvalidCommentVersion())
