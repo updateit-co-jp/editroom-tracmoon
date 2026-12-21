@@ -216,11 +216,6 @@
     }
   };
 
-  // Compatibility with callers of the jQuery helper.
-  $.fn.addSelectAllCheckboxes = function() {
-    this.get().forEach(window.addSelectAllCheckboxes);
-  };
-
   $.fn.exclusiveOnClick = function(selector) {
     var $container = $(this);
     $container.on("click", selector,
