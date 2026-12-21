@@ -375,3 +375,12 @@ div.system-message .trac-close-msg:hover {
 .searchword2 { background: #1d5663; color: #d4f4fa }
 .searchword3 { background: #3a4a8f; color: #e1e6ff }
 .searchword4 { background: #6b2f6b; color: #ffe1ff }
+
+/* The stock "All Tickets By Milestone" report styles closed rows inline with
+   a light gray background (#ddd); darken them to match the theme. */
+.tickets tr[style*="background: #ddd" i],
+.tickets tr[style*="background:#ddd" i] {
+ background: #252b36 !important;
+ color: var(--tm-fg-muted) !important;
+ border-color: var(--tm-border) !important;
+}
