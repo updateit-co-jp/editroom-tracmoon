@@ -96,7 +96,7 @@ const templatePages = [
 
 const site = {
   name: 'trac moon',
-  description: 'update it の Trac フォーク版。チケット管理・Wiki・Git / Subversion 連携を、uv と wheel で導入できる形で配布します。',
+  description: 'update it, Inc. の Trac フォーク版。チケット管理・Wiki・Git / Subversion 連携を、uv と wheel で導入できる形で配布します。',
   repoUrl: 'https://github.com/updateit-co-jp/tracmoon',
   releasesUrl: 'https://github.com/updateit-co-jp/tracmoon/releases',
   guides: rstPages,
