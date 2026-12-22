@@ -8,371 +8,398 @@
 
 // Create and modify custom queries (incl. support for batch modification)
 
-(function($){
+(() => {
+
+  // Create an element with the given attributes and children
+  function createElement(tagName, attributes = {}, ...children) {
+    const element = document.createElement(tagName);
+    for (const name in attributes)
+      element.setAttribute(name, attributes[name]);
+    element.append(...children);
+    return element;
+  }
 
   // Create a <label>
   function createLabel(text, htmlFor) {
-    var label = $($.htmlFormat("<label>$1</label>", text));
-    if (htmlFor)
-      label.attr("for", htmlFor).addClass("control");
+    const label = createElement("label", {}, text);
+    if (htmlFor) {
+      label.htmlFor = htmlFor;
+      label.className = "control";
+    }
     return label;
-  }
-
-  function createTextHtml(name, size) {
-    return $.htmlFormat('<input type="text" name="$1" size="$2" />',
-                        name, size);
   }
 
   // Create an <input type="text">
   function createText(name, size) {
-    return $(createTextHtml(name, size));
+    return createElement("input", {type: "text", name, size});
   }
 
   // Create an <input type="checkbox">
   function createCheckbox(name, value, id) {
-    return $($.htmlFormat('<input type="checkbox" id="$1" name="$2"' +
-                          ' value="$3">', id, name, value));
+    return createElement("input", {type: "checkbox", id, name, value});
   }
 
   // Create an <input type="radio">
   function createRadio(name, value, id) {
-    // Workaround for IE, otherwise the radio buttons are not selectable
-    return $($.htmlFormat('<input type="radio" id="$1" name="$2"' +
-                          ' value="$3">', id, name, value));
+    return createElement("input", {type: "radio", id, name, value});
+  }
+
+  // Create a button for removing a row
+  function createRemoveCell(remove) {
+    const button = createElement("input", {type: "button", value: "\u2013"});
+    button.addEventListener("click", () => remove(button));
+    return createElement("td", {},
+                         createElement("div", {"class": "inlinebuttons"},
+                                       button));
   }
 
   // Append a list of <option> to an element
-  function appendOptions(e, options) {
-    for (var i = 0; i < options.length; i++) {
-      var opt = options[i], v = opt, t = opt;
-      if (typeof opt == "object")
-        v = opt.value, t = opt.name;
-      $($.htmlFormat('<option value="$1">$2</option>', v, t)).appendTo(e);
+  function appendOptions(element, options) {
+    for (const option of options) {
+      if (option !== null && typeof option === "object")
+        element.append(new Option(option.name, option.value));
+      else
+        element.append(new Option(option, option));
     }
   }
 
   // Create a <select>
   function createSelect(name, options, optional, optgroups) {
-    var e = $("<select>").attr("name", name);
+    const select = createElement("select", {name});
     if (optional)
-      $("<option>").appendTo(e);
-    appendOptions(e, options);
-    if (optgroups) {
-      for (var i = 0; i < optgroups.length; i++) {
-        var grp = optgroups[i];
-        var optgrp = $("<optgroup>").attr("label", grp.label);
-        appendOptions(optgrp, grp.options);
-        optgrp.appendTo(e);
-      }
+      select.append(createElement("option"));
+    appendOptions(select, options);
+    for (const group of optgroups || []) {
+      const optgroup = createElement("optgroup", {label: group.label});
+      appendOptions(optgroup, group.options);
+      select.append(optgroup);
     }
-    return e;
+    return select;
+  }
+
+  function isChecked(input) {
+    return input.checked;
+  }
+
+  // The clause number is the last part of the control's name
+  function getClauseNum(select) {
+    return select.name.split("_").pop();
+  }
+
+  function removeButtonsAfter(select) {
+    const buttons = select.nextElementSibling;
+    if (buttons && buttons.matches("div.inlinebuttons"))
+      buttons.remove();
   }
 
   window.initializeFilters = function() {
+    const filters = document.getElementById("filters");
+    const getAddClause = () => document.getElementById("add_clause");
+
     // Remove an existing row from the filters table
     function removeRow(button, propertyName) {
-      var m = propertyName.match(/^(\d+)_(.*)$/);
-      var clauseNum = m[1], field = m[2];
-      var tr = $(button).closest("tr");
+      const [, clauseNum, field] = propertyName.match(/^(\d+)_(.*)$/);
+      const tr = button.closest("tr");
 
       // Keep the filter label when removing the first row
-      var label = $("#label_" + propertyName);
-      if (label.length && (label.closest("tr")[0] == tr[0])) {
-        var next = tr.next("." + field);
-        if (next.length) {
-          var thisTh = tr.children().eq(1);
-          var nextTh = next.children().eq(1);
-          if (nextTh.attr("colSpan") == 1) {
+      const label = document.getElementById("label_" + propertyName);
+      if (label && label.closest("tr") === tr) {
+        const next = tr.nextElementSibling;
+        if (next && next.classList.contains(field)) {
+          const thisTh = tr.children[1];
+          const nextTh = next.children[1];
+          if (nextTh.getAttribute("colspan") === "1") {
             nextTh.replaceWith(thisTh);
           } else {
-            nextTh.attr("colSpan", 1).before(thisTh);
-            next.children().eq(2).replaceWith(tr.children().eq(1));
+            nextTh.colSpan = 1;
+            nextTh.before(thisTh);
+            next.children[2].replaceWith(tr.children[1]);
           }
         }
       }
 
       // Remove the row, filter tbody or clause tbody
-      var tbody = tr.closest("tbody");
-      if (tbody.children("tr").length > 1) {
+      const tbody = tr.closest("tbody");
+      if (tbody.rows.length > 1) {
         tr.remove();
       } else {
-        var table = tbody.closest("table.trac-clause");
-        var ctbody = table.closest("tbody");
-        if (table.children().length > 2 || !ctbody.siblings().length) {
+        const table = tbody.closest("table.trac-clause");
+        const clause = table.closest("tbody");
+        const onlyClause = clause.parentElement.children.length === 1;
+        if (table.children.length > 2 || onlyClause) {
           tbody.remove();
-          if (!ctbody.siblings().length && table.children().length == 1) {
-            $("#add_clause").attr("disabled", true);
-          }
+          if (onlyClause && table.children.length === 1)
+            getAddClause().disabled = true;
         } else {
-          var add_clause = $("#add_clause", ctbody);
-          if (add_clause.length)
-            $("tr.actions td.and", ctbody.prev()).attr("colSpan", 2)
-              .after(add_clause.closest("td"));
-          if (ctbody.prev().length == 0)
-            ctbody.next().children("tr:first").attr("style", "display: none");
-          ctbody.remove();
+          const previous = clause.previousElementSibling;
+          const addClause = clause.querySelector("#add_clause");
+          if (addClause && previous) {
+            const cell = previous.querySelector("tr.actions td.and");
+            cell.colSpan = 2;
+            cell.after(addClause.closest("td"));
+          }
+          if (!previous)
+            clause.nextElementSibling.querySelector(":scope > tr")
+              .style.display = "none";
+          clause.remove();
           return;
         }
       }
 
       // Re-enable non-multiline filter
-      $("#add_filter_" + clauseNum + " option[value='" + field + "']")
-        .enable();
+      const select = document.getElementById("add_filter_" + clauseNum);
+      for (const option of select.options) {
+        if (option.value === field)
+          option.disabled = false;
+      }
     }
 
-    var $filters = $("#filters");
-
     // Invert or flip checkboxes in the row
-    $filters.on("click", "th label", function(event) {
-      var name = this.id.slice(6);
-      var $checkboxes = $filters.find("input[name=" + name + "]")
-                                .filter(":checkbox");
-      if (event.metaKey || event.altKey) {
-        $checkboxes.each(function() {
-          $(this).prop("checked", !this.checked)
-        });
-      }
-      else {
-        var numChecked = $checkboxes.filter(":checked").length;
-        var allChecked = numChecked == $checkboxes.length;
-        $checkboxes.each(function() { $(this).prop("checked", !allChecked) });
-      }
-      return false;
+    filters.addEventListener("click", event => {
+      const label = event.target.closest("th label");
+      if (!label)
+        return;
+      event.preventDefault();
+      const name = label.id.slice(6);
+      const checkboxes = Array.from(
+        filters.querySelectorAll("input[type=checkbox]"))
+        .filter(checkbox => checkbox.name === name);
+      const invert = event.metaKey || event.altKey;
+      const allChecked = checkboxes.every(isChecked);
+      checkboxes.forEach(checkbox => {
+        checkbox.checked = invert ? !checkbox.checked : !allChecked;
+      });
     });
 
     // Select only clicked checkbox and clear others
-    $filters.exclusiveOnClick("td :checkbox, td :checkbox + label");
-    $("fieldset#columns").exclusiveOnClick("label");
+    Trac.exclusiveOnClick(filters, "td input[type=checkbox], " +
+                                   "td input[type=checkbox] + label");
+    const columns = document.querySelector("fieldset#columns");
+    if (columns)
+      Trac.exclusiveOnClick(columns, "label");
 
     // Make the submit buttons for removing filters client-side triggers
-    $filters.find("input[type='submit'][name^='rm_filter_']").each(function() {
-      var idx = this.name.search(/_\d+$/);
-      if (idx < 0)
-        idx = this.name.length;
-      var propertyName = this.name.substring(10, idx);
-      $(this).replaceWith(
-        $($.htmlFormat('<input type="button" value="$1">', this.value))
-          .click(function() {
-            removeRow(this, propertyName);
-            return false;
-      }));
-    });
+    filters.querySelectorAll("input[type='submit'][name^='rm_filter_']")
+      .forEach(submit => {
+        const propertyName = submit.name.slice(10).replace(/_\d+$/, "");
+        const button = createElement("input",
+                                     {type: "button", value: submit.value});
+        button.addEventListener("click",
+                                () => removeRow(button, propertyName));
+        submit.replaceWith(button);
+      });
 
     // Make the drop-down menu for adding a filter a client-side trigger
-    $filters.find("select[name^=add_filter_]").change(function() {
-      if (this.selectedIndex < 1)
+    function addFilter(select) {
+      if (select.selectedIndex < 1)
         return;
 
-      if (this.options[this.selectedIndex].disabled) {
-        // IE doesn't support disabled options
-        alert(_("A filter already exists for that property"));
-        this.selectedIndex = 0;
-        return;
-      }
-
-      var propertyName = this.options[this.selectedIndex].value;
-      var property = properties[propertyName];
-      var table = $(this).closest("table.trac-clause")[0];
-      var tbody = $("tr." + propertyName, table).closest("tbody").eq(0);
-      var tr = $("<tr>").addClass(propertyName);
-
-      var clauseNum = $(this).attr("name").split("_").pop();
-      propertyName = clauseNum + "_" + propertyName;
+      const field = select.value;
+      const property = properties[field];
+      const table = select.closest("table.trac-clause");
+      const sameField = Array.from(table.querySelectorAll("tr"))
+        .find(row => row.classList.contains(field));
+      let tbody = sameField && sameField.closest("tbody");
+      const isFirst = !tbody;
+      const propertyName = getClauseNum(select) + "_" + field;
+      const tr = createElement("tr", {"class": field});
 
       // Add the remove button
-      tr.append($('<td>')
-        .append($('<div class="inlinebuttons"></div>')
-          .append($('<input type="button" value="&ndash;" />')
-            .click(function() { removeRow(this, propertyName); }))));
+      tr.append(createRemoveCell(button => removeRow(button, propertyName)));
 
       // Add the row header
-      var th = $('<th scope="row"></th>');
-      if (!tbody.length) {
-        th.append(createLabel(property.label)
-                    .attr("id", "label_" + propertyName));
+      const th = createElement("th", {scope: "row"});
+      if (isFirst) {
+        const label = createLabel(property.label);
+        label.id = "label_" + propertyName;
+        th.append(label);
       } else {
-        th.attr("colSpan", property.type == "time"? 1: 2)
-          .append(createLabel(_("or")))
+        th.colSpan = property.type === "time" ? 1 : 2;
+        th.append(createLabel(_("or")));
       }
       tr.append(th);
 
-      var td = $("<td>");
-      var focusElement = null;
-      if (property.type == "radio" || property.type == "checkbox"
-          || property.type == "time") {
-        td.addClass("filter").attr("colSpan", 2);
-        if (property.type == "radio") {
-          for (var i = 0; i < property.options.length; i++) {
-            var option = property.options[i];
-            var control = createCheckbox(propertyName, option,
-                                         propertyName + "_" + option);
-            if (i == 0)
-              focusElement = control;
-            td.append($('<span class="trac-filter-option">')
-              .append(control).append(" ")
-              .append(createLabel(option || _("none"),
-                                  propertyName + "_" + option))).append(" ");
-          }
-        } else if (property.type == "checkbox") {
-          focusElement = createRadio(propertyName, "1", propertyName + "_on");
-          td.append(focusElement)
-            .append(" ").append(createLabel(_("yes"), propertyName + "_on"))
-            .append(" ")
-            .append(createRadio(propertyName, "0", propertyName + "_off"))
-            .append(" ").append(createLabel(_("no"), propertyName + "_off"));
-        } else if (property.type == "time") {
-          var startElement = createTextHtml(propertyName, 14);
-          var endElement = createTextHtml("end:" + propertyName, 14);
-          td.append($.parseHTML(
-            _("<label>between %(start)s</label> <label>and %(end)s</label>",
-              {start: startElement, end: endElement})));
-          focusElement = td.find('input[name="' + propertyName + '"]');
-          if (property.format == "datetime") {
-            td.find('input').get().forEach(input => TracDatePicker.attach(input, true));
-          } else if (property.format == "date" ||
-                     property.format == "relative") {
-            td.find('input').get().forEach(input => TracDatePicker.attach(input, false));
-          }
+      const td = createElement("td", {"class": "filter"});
+      let focusElement = null;
+      if (property.type === "radio") {
+        td.colSpan = 2;
+        for (const option of property.options) {
+          const id = propertyName + "_" + option;
+          const control = createCheckbox(propertyName, option, id);
+          focusElement = focusElement || control;
+          td.append(createElement("span", {"class": "trac-filter-option"},
+                                  control, " ",
+                                  createLabel(option || _("none"), id)), " ");
         }
-        tr.append(td);
+      } else if (property.type === "checkbox") {
+        td.colSpan = 2;
+        focusElement = createRadio(propertyName, "1", propertyName + "_on");
+        td.append(focusElement, " ",
+                  createLabel(_("yes"), propertyName + "_on"), " ",
+                  createRadio(propertyName, "0", propertyName + "_off"), " ",
+                  createLabel(_("no"), propertyName + "_off"));
+      } else if (property.type === "time") {
+        td.colSpan = 2;
+        td.innerHTML =
+          _("<label>between %(start)s</label> <label>and %(end)s</label>",
+            {start: createText(propertyName, 14).outerHTML,
+             end: createText("end:" + propertyName, 14).outerHTML});
+        const inputs = Array.from(td.querySelectorAll("input"));
+        focusElement = inputs.find(input => input.name === propertyName);
+        if (["datetime", "date", "relative"].includes(property.format)) {
+          inputs.forEach(input => {
+            TracDatePicker.attach(input, property.format === "datetime");
+          });
+        }
       } else {
-        if (!tbody.length) {
+        if (isFirst) {
           // Add the mode selector
-          td.addClass("mode")
-            .append(createSelect(propertyName + "_mode", modes[property.type]))
-            .appendTo(tr);
+          tr.append(createElement("td", {"class": "mode"},
+                                  createSelect(propertyName + "_mode",
+                                               modes[property.type])));
         }
 
         // Add the selector or text input for the actual filter value
-        td = $("<td>").addClass("filter");
-        if (property.type == "select") {
+        if (property.type === "select") {
           focusElement = createSelect(propertyName, property.options,
                                       property.optional, property.optgroups);
-        } else if ((property.type == "text") || (property.type == "id")
-                   || (property.type == "textarea")) {
+        } else if (["text", "id", "textarea"].includes(property.type)) {
           focusElement = createText(propertyName, 42);
         }
-        td.append(focusElement).appendTo(tr);
+        if (focusElement)
+          td.append(focusElement);
       }
+      tr.append(td);
 
-      if (!tbody.length) {
-        tbody = $("<tbody>");
+      if (isFirst) {
+        tbody = createElement("tbody");
 
         // Find the insertion point for the new row. We try to keep the filter
         // rows in the same order as the options in the 'Add filter' drop-down,
         // because that's the order they'll appear in when submitted
-        var insertionPoint = $(this).closest("tbody");
-        outer:
-        for (var i = this.selectedIndex + 1; i < this.options.length; i++) {
-          for (var j = 0; j < table.tBodies.length; j++) {
-            if (table.tBodies[j].rows[0].className == this.options[i].value) {
-              insertionPoint = $(table.tBodies[j]);
-              break outer;
-            }
-          }
-        }
-        insertionPoint.before(tbody);
+        const following = Array.from(select.options)
+          .slice(select.selectedIndex + 1)
+          .map(option => Array.from(table.tBodies).find(
+            body => body.rows[0].className === option.value))
+          .find(Boolean);
+        (following || select.closest("tbody")).before(tbody);
       }
       tbody.append(tr);
 
-      if(focusElement)
-          focusElement.focus();
+      if (focusElement)
+        focusElement.focus();
 
       // Disable the add filter in the drop-down list
-      if (property.type == "radio" || property.type == "checkbox"
-          || property.type == "id")
-        this.options[this.selectedIndex].disabled = true;
+      if (["radio", "checkbox", "id"].includes(property.type))
+        select.options[select.selectedIndex].disabled = true;
 
-      this.selectedIndex = 0;
+      select.selectedIndex = 0;
 
       // Enable the Or... button if it's been disabled
-      $("#add_clause").attr("disabled", false);
-    }).next("div.inlinebuttons").remove();
-
-    // Add a new empty clause at the end by cloning the current last clause
-    function addClause(select) {
-      var clauseNum = parseInt($(select).attr("name").split("_").pop());
-      var tbody = $(select).closest("tbody").parents("tbody").eq(0);
-      var copy = tbody.clone(true);
-      $(select).closest("td").next().attr("colSpan", 4).end().remove();
-      $("tr:first", copy).removeAttr("style");
-      $("tr tbody:not(:last)", copy).remove();
-      var newId = "add_filter_" + clauseNum;
-      $("select[name^=add_filter_]", copy).attr("id", newId)
-        .attr("name", newId)
-        .children().enable().end()
-        .prev().attr("for", newId);
-      $("select[name^=add_clause_]", copy)
-        .attr("name", "add_clause_" + (clauseNum + 1));
-      tbody.after(copy);
+      const addClause = getAddClause();
+      if (addClause)
+        addClause.disabled = false;
     }
 
-    var add_clause = $("#add_clause");
-    add_clause.change(function() {
-      // Add a new clause and fire a change event on the new clause's
-      // add_filter select.
-      var field = $(this).val();
-      addClause(this);
-      $("#add_clause").closest("tr").find("select[name^=add_filter_]")
-        .val(field).change();
-    }).next("div.inlinebuttons").remove();
-    if (!add_clause.closest("tbody").siblings().length) {
+    // Add a new empty clause at the end by cloning the current last clause.
+    // Return the drop-down menu for adding a filter to it.
+    function addClause(select) {
+      const clauseNum = getClauseNum(select);
+      const clause = select.closest("tbody").parentElement.closest("tbody");
+      const copy = clause.cloneNode(true);
+      const cell = select.closest("td");
+      cell.nextElementSibling.colSpan = 4;
+      cell.remove();
+      copy.querySelector("tr").removeAttribute("style");
+      Array.from(copy.querySelectorAll("tr tbody")).slice(0, -1)
+        .forEach(tbody => tbody.remove());
+      const addFilterSelect = copy.querySelector("select[name^=add_filter_]");
+      addFilterSelect.id = addFilterSelect.name = "add_filter_" + clauseNum;
+      for (const option of addFilterSelect.options)
+        option.disabled = false;
+      addFilterSelect.previousElementSibling.htmlFor = addFilterSelect.id;
+      copy.querySelector("select[name^=add_clause_]").name =
+        "add_clause_" + (Number(clauseNum) + 1);
+      clause.after(copy);
+      return addFilterSelect;
+    }
+
+    // The clauses are cloned, so listen on their common container.
+    filters.addEventListener("change", event => {
+      const select = event.target;
+      if (select.matches("select[name^=add_filter_]")) {
+        addFilter(select);
+      } else if (select.id === "add_clause") {
+        // Add a new clause and the selected filter to it.
+        const field = select.value;
+        const addFilterSelect = addClause(select);
+        addFilterSelect.value = field;
+        addFilter(addFilterSelect);
+      }
+    });
+    filters.querySelectorAll("select[name^=add_filter_], #add_clause")
+      .forEach(removeButtonsAfter);
+
+    const select = getAddClause();
+    if (select &&
+        select.closest("tbody").parentElement.children.length === 1) {
       // That is, if there are no filters added to this clause
-      add_clause.attr("disabled", true);
+      select.disabled = true;
     }
   };
 
   window.initializeBatch = function() {
+    const addField = document.getElementById("add_batchmod_field");
+    const batchForm = document.getElementById("batchmod_form");
+
+    function getBatchInputName(propertyName) {
+      return 'batchmod_value_' + propertyName;
+    }
+
     // Create the appropriate input for the property.
     function createBatchInput(propertyName, property) {
-      var td = $('<td class="batchmod_property"></td>');
-      var inputName = getBatchInputName(propertyName);
-      var focusElement = null;
+      const td = createElement("td", {"class": "batchmod_property"});
+      const inputName = getBatchInputName(propertyName);
+      let focusElement = null;
       switch (property.type) {
         case 'select':
           focusElement = createSelect(inputName, property.options,
                                       property.optional, property.optgroups);
-          focusElement.attr("id", inputName);
+          focusElement.id = inputName;
           td.append(focusElement);
           break;
         case 'radio':
-          for (var i = 0; i < property.options.length; i++) {
-            var option = property.options[i];
-            var control = createRadio(inputName, option,
-                                      inputName + "_" + option);
-            if (i == 0)
-              focusElement = control;
-            td.append(control).append(" ")
-              .append(createLabel(option ? option : "none",
-                                  inputName + "_" + option))
-              .append(" ");
+          for (const option of property.options) {
+            const id = inputName + "_" + option;
+            const control = createRadio(inputName, option, id);
+            focusElement = focusElement || control;
+            td.append(control, " ", createLabel(option || "none", id), " ");
           }
           break;
         case 'checkbox':
           focusElement = createRadio(inputName, "1", inputName + "_on");
-          td.append(focusElement)
-            .append(" ").append(createLabel(_("yes"), inputName + "_on"))
-            .append(" ")
-            .append(createRadio(inputName, "0", inputName + "_off"))
-            .append(" ").append(createLabel(_("no"), inputName + "_off"));
+          td.append(focusElement, " ",
+                    createLabel(_("yes"), inputName + "_on"), " ",
+                    createRadio(inputName, "0", inputName + "_off"), " ",
+                    createLabel(_("no"), inputName + "_off"));
           break;
         case 'text':
-          if ($.inArray(propertyName, batch_list_properties) >= 0) {
+          if (batch_list_properties.includes(propertyName)) {
             focusElement = appendBatchListControls(td, propertyName,
                                                    inputName);
           } else {
-            focusElement = createText(inputName, 42).attr("id", inputName);
+            focusElement = createText(inputName, 42);
+            focusElement.id = inputName;
             td.append(focusElement);
           }
           break;
         case 'time':
-          focusElement = createText(inputName, 42).addClass("time")
-                                                  .attr("id", inputName);
-          if (property.format == "datetime") {
-            TracDatePicker.attach(focusElement[0], true);
-          } else if (property.format == "date") {
-            TracDatePicker.attach(focusElement[0], false);
-          }
+          focusElement = createText(inputName, 42);
+          focusElement.id = inputName;
+          focusElement.className = "time";
+          if (property.format === "datetime" || property.format === "date")
+            TracDatePicker.attach(focusElement,
+                                  property.format === "datetime");
           td.append(focusElement);
           break;
       }
@@ -380,171 +407,140 @@
     }
 
     function appendBatchListControls(td, propertyName, inputName) {
-      var modeSelect = createSelect("batchmod_mode_" + propertyName,
-                                    batch_list_modes).attr("id", inputName);
-      var name1 = "batchmod_primary_" + propertyName;
-      var name2 = "batchmod_secondary_" + propertyName;
-      var text1 = createText(name1, 42).attr("id", name1);
-      var text2 = createText(name2, 42).attr("id", name2);
-      var label1 = createLabel(" " + batch_list_modes[0]['name'] + ":", name1);
-      var label2 = createLabel(_(" remove:"), name2);
-      td.append(modeSelect);
-      td.append(label1);
-      td.append(text1);
+      const modeSelect = createSelect("batchmod_mode_" + propertyName,
+                                      batch_list_modes);
+      modeSelect.id = inputName;
+      const name1 = "batchmod_primary_" + propertyName;
+      const name2 = "batchmod_secondary_" + propertyName;
+      const text1 = createText(name1, 42);
+      text1.id = name1;
+      const text2 = createText(name2, 42);
+      text2.id = name2;
+      const label1 = createLabel(" " + batch_list_modes[0].name + ":", name1);
+      const label2 = createLabel(_(" remove:"), name2);
+      td.append(modeSelect, label1, text1);
 
       // Only mode 2 ("Add / remove") has a second text field:
-      $(modeSelect).change(function() {
-        if (this.selectedIndex == 2) {
-          td.append(label2);
-          td.append(text2);
-          label1.text(_(" add:"));
+      modeSelect.addEventListener("change", () => {
+        if (modeSelect.selectedIndex === 2) {
+          td.append(label2, text2);
+          label1.textContent = _(" add:");
         } else {
-          if (td.has(text2).length) {
-            text2.remove();
-            label2.remove();
-          }
-          label1.text(" " + batch_list_modes[this.selectedIndex]['name'] +
-                      ":"); // FIXME: french l10n
+          text2.remove();
+          label2.remove();
+          label1.textContent =
+            " " + batch_list_modes[modeSelect.selectedIndex].name +
+            ":"; // FIXME: french l10n
         }
       });
 
       return text1;
     }
 
-    function getBatchInputName(propertyName) {
-      return 'batchmod_value_' + propertyName;
-    }
-
-    function getDisabledBatchOptions() {
-      return $("#add_batchmod_field option:disabled");
-    }
-
-    var $table = $("table.listing");
-
     // Add a new column with checkboxes for each ticket.
     // Selecting a ticket marks it for inclusion in the batch.
-    var $results_cells = $(".trac-query-results tr td.id", $table);
-    if ($results_cells.length > 0) {
-      $(".trac-query-heading tr th.id", $table)
-        .before($('<th class="sel"></th>'));
-      $results_cells.each(function() {
-        var tId = $(this).text().substring(1);
-        $(this).before(
-          $('<td class="sel"></td>').append(
-            $('<input type="checkbox" name="selected_ticket" />').attr({
-              title: babel.format(_("Select ticket #%(id)s for modification"), {id: tId}),
-              value: tId
-            })
-          )
-        );
+    const tables = document.querySelectorAll("table.listing");
+    tables.forEach(table => {
+      const cells = table.querySelectorAll(".trac-query-results tr td.id");
+      if (!cells.length)
+        return;
+      table.querySelectorAll(".trac-query-heading tr th.id")
+        .forEach(th => th.before(createElement("th", {"class": "sel"})));
+      cells.forEach(cell => {
+        const id = cell.textContent.trim().substring(1);
+        cell.before(createElement("td", {"class": "sel"},
+          createElement("input", {
+            type: "checkbox", name: "selected_ticket", value: id,
+            title: babel.format(_("Select ticket #%(id)s for modification"),
+                                {id})
+          })));
       });
-      $(".trac-query-summary tr td.id", $table).before($('<td>'));
-      $("tbody tr .trac-colspan", $table).each(function () {
-        $(this).attr('colspan', $(this).attr('colspan') + 1);
-      });
-    }
+      table.querySelectorAll(".trac-query-summary tr td.id")
+        .forEach(td => td.before(createElement("td")));
+      table.querySelectorAll("tbody tr .trac-colspan")
+        .forEach(cell => { cell.colSpan += 1; });
+    });
 
     // Add a Select All checkbox at the top of the column.
-    $table.get().forEach(window.addSelectAllCheckboxes);
+    tables.forEach(window.addSelectAllCheckboxes);
 
     // Prevent submit of form if required items are not selected.
-    $("#batchmod_submit").disableSubmit("input[name='selected_ticket']")
-      .click(function() {
-        var valid = true;
-        // Remove existing validation messages.
-        $(".batchmod_required").remove();
-        // Check that each radio property has something selected.
-        getDisabledBatchOptions().each(function() {
-          var propertyName = $(this).val();
-          if (properties[propertyName].type == "radio") {
-            var isChecked = false;
-            var inputName = getBatchInputName(propertyName);
-            $("[name=" + inputName + "]").each(function() {
-              isChecked = isChecked || $(this).is(':checked');
-            });
-            if (!isChecked) {
-              // Select the last label in the row to add the error message.
-              $("[name=" + inputName + "] ~ label:last")
-                .after('<span class="batchmod_required">Required</span>');
-              valid = false;
-            }
-          }
-        });
-        return valid;
-      });
+    const submit = document.getElementById("batchmod_submit");
+    Trac.disableSubmit(submit, "input[name='selected_ticket']");
+    submit.addEventListener("click", event => {
+      // Remove existing validation messages.
+      document.querySelectorAll(".batchmod_required")
+        .forEach(message => message.remove());
+      // Check that each radio property has something selected.
+      for (const option of addField.options) {
+        if (!option.disabled || !option.value ||
+            properties[option.value].type !== "radio")
+          continue;
+        const radios = Array.from(
+          document.getElementsByName(getBatchInputName(option.value)));
+        if (radios.length && !radios.some(isChecked)) {
+          // Append the error message to the last label in the row.
+          const labels = radios[0].parentElement.querySelectorAll("label");
+          labels[labels.length - 1].after(
+            createElement("span", {"class": "batchmod_required"}, "Required"));
+          event.preventDefault();
+        }
+      }
+    });
 
     // Create an array of selected items on form submit.
-    $("form#batchmod_form").submit(function() {
-      var selectedTix = [];
-      $("input[name=selected_ticket]:checked").each(function() {
-        selectedTix.push(this.value);
-      });
-      $("input[name=selected_tickets]").val(selectedTix);
+    batchForm.addEventListener("submit", () => {
+      const selected = document.querySelectorAll(
+        "input[name=selected_ticket]:checked");
+      document.querySelector("input[name=selected_tickets]").value =
+        Array.from(selected, input => input.value).join(",");
     });
 
     // Collapse the form by default
-    $("#batchmod_fieldset").toggleClass("collapsed");
+    document.getElementById("batchmod_fieldset").classList.toggle("collapsed");
 
     // Add the new batch modify field when the user selects one from the
     // dropdown.
-    $("#add_batchmod_field").change(function() {
-      if (this.selectedIndex < 1) {
-          return;
-      }
+    addField.addEventListener("change", () => {
+      if (addField.selectedIndex < 1)
+        return;
 
       // Trac has a properties object that has information about each property
       // that filters could be built with. We use it here to add batchmod
       // fields.
-      var propertyName = this.options[this.selectedIndex].value;
-      var property = properties[propertyName];
+      const option = addField.options[addField.selectedIndex];
+      const propertyName = option.value;
+      const property = properties[propertyName];
+      const [batchCell, focusElement] = createBatchInput(propertyName,
+                                                         property);
 
-      var tr = $("<tr>").attr('id', 'batchmod_' + propertyName);
-
-      // Add the remove button
-      tr.append($('<td>')
-          .append($('<div class="inlinebuttons"></div>')
-            .append($('<input type="button" value="&ndash;" />')
-              .click(function() {
-                $('#batchmod_' + propertyName).remove();
-                $($.htmlFormat("#add_batchmod_field option[value='$1']",
-                               propertyName)).enable();
-              })
-            )
-          )
-      );
-
-      // Add the header row.
-      tr.append($('<th scope="row"></th>')
-        .append(createLabel(property.label + ":",  // FIXME: french l10n
-                            getBatchInputName(propertyName)))
-      );
-
-      // Add the input element.
-      var batchInput = createBatchInput(propertyName, property);
-      tr.append(batchInput[0]);
+      const tr = createElement("tr", {id: "batchmod_" + propertyName},
+        createRemoveCell(() => {
+          tr.remove();
+          option.disabled = false;
+        }),
+        // Add the header row.
+        createElement("th", {scope: "row"},
+                      createLabel(property.label + ":",  // FIXME: french l10n
+                                  getBatchInputName(propertyName))),
+        batchCell);
 
       // New rows are added in the same order as listed in the dropdown.
       // This is the same behavior as the filters.
-      var insertionPoint = null;
-      for (var i = this.selectedIndex + 1; i < this.options.length; i++) {
-        if (insertionPoint === null && this.options[i].disabled) {
-          insertionPoint = $("#batchmod_" + this.options[i].value);
-        }
-      }
-      if (insertionPoint === null) {
-        insertionPoint = $("#add_batchmod_field_row");
-      }
-      insertionPoint.before(tr);
+      const following = Array.from(addField.options)
+        .slice(addField.selectedIndex + 1).find(other => other.disabled);
+      document.getElementById(following ? "batchmod_" + following.value :
+                              "add_batchmod_field_row").before(tr);
 
       // Disable each element from the option list when it is selected.
-      this.options[this.selectedIndex].disabled = true;
-      if (batchInput[1])
-        batchInput[1].focus();
-      this.selectedIndex = 0;
+      option.disabled = true;
+      if (focusElement)
+        focusElement.focus();
+      addField.selectedIndex = 0;
     });
 
     // Make the form visible
-    $("#batchmod_form").show();
-  }
+    Trac.toggle(batchForm, true);
+  };
 
-})(jQuery);
+})();

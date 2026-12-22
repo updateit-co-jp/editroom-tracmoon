@@ -60,7 +60,7 @@
         selection = pickFirst();
     }
 
-    // Handled: prevent the default action (like returning false in jQuery).
+    // Handled: prevent the default action.
     function done() {
       event.preventDefault();
       event.stopPropagation();

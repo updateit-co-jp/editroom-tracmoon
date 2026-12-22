@@ -6,13 +6,13 @@
  * COPYING and is available at https://trac.edgewall.org/wiki/TracLicense.
  */
 
-(function($){
+(function() {
 
   function computeBoundsAndJustify(ctx, nodes, width, height) {
     var borderx = 20, bordery = 20, r = 7, h = 13;
     ctx.font = '13px Arial';
     var bws = [], xs = [], ys = [];
-    $.each(nodes, function (index, node) {
+    nodes.forEach(function (node) {
       var w = ctx.measureText(node.label).width;
       node.labelWidth = w;
       node.bw = w + r + r;
@@ -38,7 +38,7 @@
       miny -= 1;
       maxy += 1;
     }
-    $.each(nodes, function (index, node) {
+    nodes.forEach(function (node) {
       node.x = bx + (node.x - minx) * (width - 2 * bx) / (maxx - minx);
       node.y = by + (node.y - miny) * (height - 2 * by) / (maxy - miny);
       node.bx = node.x - node.bw / 2;
@@ -206,7 +206,7 @@
   }
 
   function layoutCircular(graph) {
-    $.each(graph.nodes, function (index, node) {
+    graph.nodes.forEach(function (node, index) {
       var radian = index * 2 * Math.PI / graph.nodes.length;
       node.x = Math.cos(radian);
       node.y = Math.sin(radian);
@@ -227,8 +227,8 @@
     var colors = darkMode ?
       [inkColor, '#7ea6ff', '#ff7b86', '#6fd39a', '#f08cf0'] :
       ['Black', 'Blue', 'Red', 'Green', 'Fuchsia'];
-    $('.trac-workflow-graph').each(function (index) {
-      var data = window['graph_' + this.id.slice(-12)];
+    document.querySelectorAll('.trac-workflow-graph').forEach(function (container) {
+      var data = window['graph_' + container.id.slice(-12)];
       var width = data.width, height = data.height;
       var nodes = [], actions = [], edges = [];
       for (var i = 0; i < data.nodes.length; ++i)
@@ -244,12 +244,12 @@
                     source: nodes[sourceindex], target: nodes[targetindex]});
       }
 
-      var canvas = $('<canvas>').css({width: width, height: height})[0];
-      canvas.width = $(canvas).width();
-      canvas.height = $(canvas).height();
-      if (typeof(G_vmlCanvasManager) != 'undefined')
-        canvas = G_vmlCanvasManager.initElement(canvas);
-      $(this).empty().append(canvas);
+      var canvas = document.createElement('canvas');
+      canvas.style.width = width + 'px';
+      canvas.style.height = height + 'px';
+      canvas.width = width;
+      canvas.height = height;
+      container.replaceChildren(canvas);
       var ctx = canvas.getContext('2d');
 
       if (nodes.length == 0)
@@ -259,19 +259,19 @@
       layoutCircular(graph);
       computeBoundsAndJustify(ctx, nodes, width, height);
 
-      $.each(nodes, function (index, node) {
+      nodes.forEach(function (node) {
         drawNode(ctx, node, inkColor);
       });
-      $.each(edges, function (index, edge) {
+      edges.forEach(function (edge) {
         drawEdge(ctx, edge);
       });
-      $.each(edges, function (index, edge) {
+      edges.forEach(function (edge) {
         drawEdgeLabel(ctx, edge, haloColor);
       });
     });
   }
 
-  $.documentReady(function() {
+  Trac.documentReady(function() {
     drawGraphs();
     // CSS follows OS changes automatically, but existing canvas pixels don't.
     document.addEventListener('trac:themechange', drawGraphs);
@@ -285,4 +285,4 @@
     });
   });
 
-})(jQuery);
+})();

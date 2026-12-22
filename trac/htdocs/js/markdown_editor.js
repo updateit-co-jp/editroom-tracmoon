@@ -10,137 +10,156 @@
 // The server converts the draft (see TicketModule._send_converted_text), the
 // format that is submitted is kept in the hidden "<name>_format" input.
 
-(function($) {
+(function() {
 
   function setupSwitch(sw) {
-    var $sw = $(sw);
-    var form = $sw.closest("form");
-    var name = $sw.data("field");
-    var textarea = form.find("textarea[name='" + name + "']")[0];
+    const form = sw.closest("form");
+    const name = sw.dataset.field;
+    const textarea = form &&
+                     form.querySelector("textarea[name='" + name + "']");
     if (!textarea)
       return;
-    var $textarea = $(textarea);
-    var hidden = $sw.find("input[name='" + name + "_format']");
-    var baseline = $sw.find("input[name='markdown_baseline_" + name + "']");
-    var error = $sw.find(".trac-format-error");
-    var buttons = $sw.find(".trac-format-button");
-    var status = $sw.find(".trac-format-status");
-    var xhr = null;
-    var pending = 0;
+    const hidden = sw.querySelector("input[name='" + name + "_format']");
+    const baseline =
+      sw.querySelector("input[name='markdown_baseline_" + name + "']");
+    const error = sw.querySelector(".trac-format-error");
+    const buttons = sw.querySelectorAll(".trac-format-button");
+    const status = sw.querySelector(".trac-format-status");
+    let controller = null;
+    let pending = 0;
 
     var fieldNames = {field_description: "description",
                       comment: "comment", edited_comment: "edited_comment"};
 
+    function setBaseline(value) {
+      if (baseline)
+        baseline.value = value;
+    }
+
     function showFormat(format) {
-      hidden.val(format);
-      buttons.each(function() {
-        $(this).attr("aria-pressed",
-                     $(this).data("format") === format ? "true" : "false");
+      hidden.value = format;
+      buttons.forEach(button => {
+        button.setAttribute("aria-pressed",
+                            String(button.dataset.format === format));
       });
-      $textarea.data("trac-format", format)
-               .triggerHandler("trac:format-changed");
+      textarea.dataset.tracFormat = format;
+      textarea.dispatchEvent(new CustomEvent("trac:format-changed"));
     }
 
     function showError(messages) {
-      error.empty();
-      $.each(messages, function(i, message) {
-        $("<div>").text(message).appendTo(error);
-      });
-      error.show();
+      error.replaceChildren(...messages.map(message => {
+        const line = document.createElement("div");
+        line.textContent = message;
+        return line;
+      }));
+      Trac.toggle(error, true);
     }
 
     function clearError() {
-      error.hide().empty();
+      Trac.toggle(error, false);
+      error.replaceChildren();
     }
 
     // The draft can't be edited while the server converts it.
     function setBusy(busy) {
-      buttons.prop("disabled", busy);
+      buttons.forEach(button => { button.disabled = busy; });
       textarea.readOnly = busy;
-      status.toggle(busy);
+      Trac.toggle(status, busy);
     }
 
     function cancelConversion() {
       ++pending;
-      if (xhr)
-        xhr.abort();
-      xhr = null;
+      if (controller)
+        controller.abort();
+      controller = null;
       setBusy(false);
     }
 
-    status.find(".trac-format-cancel").on("click", function() {
-      cancelConversion();
-      $textarea.trigger("focus");
-      return false;
-    });
+    status.querySelector(".trac-format-cancel")
+      .addEventListener("click", event => {
+        event.preventDefault();
+        cancelConversion();
+        textarea.focus();
+      });
 
-    buttons.on("click", function() {
-      var format = $(this).data("format");
-      if (format === hidden.val())
-        return false;
-      var request = ++pending;
-      var sent = textarea.value;
-      var data = {
-        __FORM_TOKEN: form.find("input[name='__FORM_TOKEN']").val(),
+    function convert(format) {
+      if (format === hidden.value)
+        return;
+      const request = ++pending;
+      const sent = textarea.value;
+      const data = new URLSearchParams({
+        __FORM_TOKEN: form.querySelector("input[name='__FORM_TOKEN']").value,
         convert_field: fieldNames[name],
         convert_format: format,
         convert_text: sent,
-        convert_baseline: baseline.val()
-      };
-      var cnum = form.find("input[name='cnum_edit']").val();
-      if (cnum !== undefined)
-        data.convert_cnum = cnum;
+        convert_baseline: baseline ? baseline.value : ""
+      });
+      const cnum = form.querySelector("input[name='cnum_edit']");
+      if (cnum)
+        data.set("convert_cnum", cnum.value);
       clearError();
       setBusy(true);
-      xhr = $.ajax({
-        type: "POST", url: form.attr("action"), data: data,
-        dataType: "json",
-        success: function(reply) {
-          // ignore the answer of a canceled conversion
-          if (request !== pending)
-            return;
-          xhr = null;
-          setBusy(false);
-          // Other controls can still change a read-only textarea.
-          if (textarea.value !== sent)
-            return;
-          if (reply.ok) {
-            clearError();
-            textarea.value = reply.text;
-            baseline.val(reply.baseline || "");
-            showFormat(reply.format);
-            // let the automatic preview know
-            $textarea.trigger("change");
-          } else {
-            showError(reply.errors);
-          }
-        },
-        error: function() {
-          if (request !== pending)
-            return;
-          xhr = null;
-          setBusy(false);
-          if (textarea.value === sent)
-            showError([_("The text could not be converted.")]);
+      controller = new AbortController();
+      // The ticket workflow contains controls named "action", which
+      // shadow the corresponding HTMLFormElement property.
+      fetch(form.getAttribute("action") || location.href, {
+        method: "POST", body: data, credentials: "same-origin",
+        headers: {"X-Requested-With": "XMLHttpRequest"},
+        signal: controller.signal
+      }).then(response => {
+        if (!response.ok)
+          throw new Error(response.status);
+        return response.json();
+      }).then(reply => {
+        // ignore the answer of a canceled conversion
+        if (request !== pending)
+          return;
+        controller = null;
+        setBusy(false);
+        // Other controls can still change a read-only textarea.
+        if (textarea.value !== sent)
+          return;
+        if (reply.ok) {
+          clearError();
+          textarea.value = reply.text;
+          setBaseline(reply.baseline || "");
+          showFormat(reply.format);
+          // let the automatic preview know
+          textarea.dispatchEvent(new Event("change", {bubbles: true}));
+        } else {
+          showError(reply.errors);
         }
+      }, () => {
+        if (request !== pending)
+          return;
+        controller = null;
+        setBusy(false);
+        if (textarea.value === sent)
+          showError([_("The text could not be converted.")]);
       });
-      return false;
+    }
+
+    buttons.forEach(button => {
+      button.addEventListener("click", event => {
+        event.preventDefault();
+        convert(button.dataset.format);
+      });
     });
 
     // a new edit invalidates the old reason
-    $textarea.on("input", clearError);
-    $textarea.on("trac:restore-wiki", function() {
+    textarea.addEventListener("input", clearError);
+    textarea.addEventListener("trac:restore-wiki", () => {
       cancelConversion();
       clearError();
-      baseline.val("");
+      setBaseline("");
       showFormat("wiki");
     });
 
-    showFormat(hidden.val());
+    showFormat(hidden.value);
   }
 
-  $(function() {
-    $(".trac-format-switch").each(function() { setupSwitch(this); });
+  Trac.ready(() => {
+    document.querySelectorAll(".trac-format-switch").forEach(setupSwitch);
   });
 
-})(jQuery);
+})();

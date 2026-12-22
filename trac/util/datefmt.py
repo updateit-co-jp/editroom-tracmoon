@@ -318,7 +318,7 @@ def _format_datetime_babel(t, format, locale, hint):
     if hint in ('datetime', 'time'):
         time_format = get_time_format(format, locale)
         # Use `a` period instead of `b` and `B` periods because `parse_date`
-        # and jQuery timepicker addon don't support the periods
+        # and the date picker don't support the periods
         if '%(b' in time_format.format or '%(B' in time_format.format:
             timepart = time_format.format % _DateTimeFormatFixup(t, locale)
         else:
@@ -410,8 +410,8 @@ def _libc_get_datetime_format_hint(format=None):
         tmpl = tmpl.replace(unit[0], unit[1], 1)
     return tmpl
 
-def get_month_names_jquery_ui(req):
-    """Get the month names for the jQuery UI datepicker library"""
+def get_month_names_date_picker(req):
+    """Get the month names for the date picker"""
     locale = req.lc_time
     if locale == 'iso8601':
         locale = req.locale
@@ -431,8 +431,8 @@ def get_month_names_jquery_ui(req):
             'Oct', 'Nov', 'Dec'),
     }
 
-def get_day_names_jquery_ui(req):
-    """Get the day names for the jQuery UI datepicker library"""
+def get_day_names_date_picker(req):
+    """Get the day names for the date picker"""
     locale = req.lc_time
     if locale == 'iso8601':
         locale = req.locale
@@ -450,8 +450,8 @@ def get_day_names_jquery_ui(req):
         'narrow': ('Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'),
     }
 
-def get_date_format_jquery_ui(locale):
-    """Get the date format for the jQuery UI datepicker library."""
+def get_date_format_date_picker(locale):
+    """Get the date format for the date picker."""
     if locale == 'iso8601':
         return 'yy-mm-dd'
     if babel and locale:
@@ -464,8 +464,8 @@ def get_date_format_jquery_ui(locale):
     return tmpl.replace('1999', 'yy', 1).replace('99', 'y', 1) \
                .replace('10', 'mm', 1).replace('29', 'dd', 1)
 
-def get_time_format_jquery_ui(locale):
-    """Get the time format for the jQuery UI timepicker addon."""
+def get_time_format_date_picker(locale):
+    """Get the time format for the date picker."""
     if locale == 'iso8601':
         return 'HH:mm:ssZ'
 
@@ -473,8 +473,8 @@ def get_time_format_jquery_ui(locale):
     if babel and locale:
         values = {'h': 'h', 'hh': 'hh', 'H': 'H', 'HH': 'HH',
                   'm': 'm', 'mm': 'mm', 's': 's', 'ss': 'ss'}
-        # Use `a` period instead of `b` and `B` periods, because jQuery
-        # timepicker addon doesn't support the periods.
+        # Use `a` period instead of `b` and `B` periods, because
+        # the date picker doesn't support the periods.
         tmpl = babel_format_time(t, tzinfo=utc, locale=locale)
         if '23' not in tmpl:
             ampm = babel_format_datetime(t, 'a', None, locale)
@@ -491,8 +491,8 @@ def get_time_format_jquery_ui(locale):
         return tmpl.replace('23', 'HH', 1).replace('11', 'hh', 1) \
                    .replace('59', 'mm', 1).replace('58', 'ss', 1)
 
-def get_timezone_list_jquery_ui(t=None):
-    """Get timezone list for jQuery timepicker addon"""
+def get_timezone_list_date_picker(t=None):
+    """Get timezone list for the date picker"""
     def utcoffset(tz, t):  # in minutes
         offset = t.astimezone(get_timezone(tz)).utcoffset()
         return offset.days * 24 * 60 + offset.seconds // 60
@@ -504,8 +504,8 @@ def get_timezone_list_jquery_ui(t=None):
     return [{'value': offset, 'label': label(offset)}
             for offset in sorted(offsets)]
 
-def get_first_week_day_jquery_ui(req):
-    """Get first week day for jQuery date picker"""
+def get_first_week_day_date_picker(req):
+    """Get first week day for the date picker"""
     locale = req.lc_time
     if locale == 'iso8601':
         return 1 # Monday
@@ -528,7 +528,7 @@ def get_first_week_day_jquery_ui(req):
         return (locale.first_week_day + 1) % 7
     return 0 # Sunday
 
-def get_timepicker_separator_jquery_ui(req):
+def get_timepicker_separator_date_picker(req):
     locale = req.lc_time
     if locale == 'iso8601':
         return 'T'
@@ -537,7 +537,7 @@ def get_timepicker_separator_jquery_ui(req):
                .replace('{0}', '').replace('{1}', '')
     return ' '
 
-def get_period_names_jquery_ui(req):
+def get_period_names_date_picker(req):
     # allow to use always English am/pm markers
     english_names = {'am': 'AM', 'pm': 'PM'}
     locale = req.lc_time

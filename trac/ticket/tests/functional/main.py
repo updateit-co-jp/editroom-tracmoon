@@ -383,7 +383,7 @@ class MarkdownEditorTestCase(FunctionalTestCaseSetup):
 
     def expand_modify_ticket(self):
         self.driver.execute_script(
-            "jQuery('#modify').parent().removeClass('collapsed')")
+            "document.querySelector('#modify').parentNode.classList.remove('collapsed')")
         self.wait(lambda d: self.find('#modify').is_displayed())
 
     def error_text(self, field):
@@ -403,6 +403,7 @@ class TestNativeAutoPreview(MarkdownEditorTestCase):
           document.body.append(frame);
           const w = frame.contentWindow;
           const doc = w.document;
+          w.Trac = Trac;
           w.form_token = form_token;
           w.auto_preview_timeout = 0.05;
           const script = doc.createElement("script");
@@ -481,13 +482,13 @@ class TestTicketAutoPreviewRetry(MarkdownEditorTestCase):
           };
           arguments[0].focus();
           arguments[0].value = 'Earlier preview';
-          jQuery(arguments[0]).trigger('input');
+          arguments[0].dispatchEvent(new Event('input', {bubbles: true}));
         """, area)
         self.wait(lambda d: d.execute_script(
             "return typeof window.failedPreview === 'function'"))
         self.driver.execute_script("""
           arguments[0].value = 'Queued preview after failure';
-          jQuery(arguments[0]).trigger('input');
+          arguments[0].dispatchEvent(new Event('input', {bubbles: true}));
           window.failedPreview();
         """, area)
         self.wait(lambda d: 'Queued preview after failure' in
@@ -516,13 +517,13 @@ class TestTicketAutoPreviewStale(MarkdownEditorTestCase):
           };
           arguments[0].focus();
           arguments[0].value = 'Older draft';
-          jQuery(arguments[0]).trigger('input');
+          arguments[0].dispatchEvent(new Event('input', {bubbles: true}));
         """, area)
         self.wait(lambda d: d.execute_script(
             "return typeof window.delayedPreview === 'function'"))
         old_preview_displayed = self.driver.execute_async_script("""
           arguments[0].value = 'Current draft';
-          jQuery(arguments[0]).trigger('input');
+          arguments[0].dispatchEvent(new Event('input', {bubbles: true}));
           window.delayedPreview('<div id="ticket">Stale response</div>');
           const done = arguments[arguments.length - 1];
           setTimeout(() => done(document.querySelector('#ticket')
@@ -778,31 +779,35 @@ class TestTicketMarkdownComment(MarkdownEditorTestCase):
         # Deliver a delayed response after cancel or a programmatic edit.
         self.type_text(area, "**stale**")
         for cancel in (True, False):
-            requests, aborted, busy = self.driver.execute_script("""
-                var textarea = document.querySelector(arguments[0]);
-                var buttons = document.querySelector(arguments[1]);
-                var ajax = jQuery.ajax, requests = 0, aborted = false, reply;
-                jQuery.ajax = function(options) {
-                  if (options.data && options.data.convert_field) {
-                    requests++;
-                    reply = options.success;
-                    return {abort: function() { aborted = true; }};
-                  } else {
-                    return ajax.apply(this, arguments);
-                  }
+            requests, aborted, busy = self.driver.execute_async_script("""
+                const [area, buttonsSelector, cancel, done] = arguments;
+                const textarea = document.querySelector(area);
+                const buttons = document.querySelector(buttonsSelector);
+                const original = window.fetch;
+                let requests = 0, aborted = false, reply;
+                window.fetch = function(url, options) {
+                  const body = options && options.body;
+                  if (!(body instanceof URLSearchParams) ||
+                      !body.has('convert_field'))
+                    return original.apply(this, arguments);
+                  requests++;
+                  options.signal.addEventListener('abort',
+                                                  () => { aborted = true; });
+                  // Reply even if the request was aborted.
+                  return new Promise(resolve => { reply = resolve; });
                 };
                 try {
                   buttons.querySelector('[data-format=markdown]').click();
-                  var busy = textarea.readOnly;
-                  if (arguments[2]) {
+                  const busy = textarea.readOnly;
+                  if (cancel)
                     buttons.querySelector('.trac-format-cancel').click();
-                  } else {
+                  else
                     textarea.value += ' typed meanwhile';
-                  }
-                  reply({ok: true, format: "markdown", text: "old response"});
-                  return [requests, aborted, busy];
+                  reply(new Response(JSON.stringify(
+                    {ok: true, format: "markdown", text: "old response"})));
+                  setTimeout(() => done([requests, aborted, busy]), 50);
                 } finally {
-                  jQuery.ajax = ajax;
+                  window.fetch = original;
                 }
             """, area, self.switch(field), cancel)
             self.assertEqual(1, requests)
@@ -1353,8 +1358,10 @@ class TestTicketDropInsertHandlerFailure(TicketEditorDropTestCase):
         editor = self.find('#comment')
         self.type_text('#comment', 'Keep this comment')
         self.driver.execute_script("""
-          jQuery(arguments[0]).off('trac:attachment-uploaded')
-            .on('trac:attachment-uploaded', function() { throw new Error(); });
+          arguments[0].addEventListener('trac:attachment-uploaded', event => {
+            event.stopImmediatePropagation();
+            throw new Error();
+          }, true);
         """, editor)
         self.drop_files('#comment', 'insert-error.png')
         self.wait(lambda d: self.find('#comment + p.error').is_displayed())

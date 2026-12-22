@@ -35,7 +35,7 @@
         var cells = document.querySelectorAll('th.trac-graph, td.trac-graph');
         for (var i = 0; i < cells.length; ++i) {
           if (window.getComputedStyle(cells[i]).display === 'none') {
-            // Use the same browser-specific default display as jQuery show().
+            // Use the same browser-specific default display.
             var sample = document.body.appendChild(
               document.createElement(cells[i].tagName));
             var display = window.getComputedStyle(sample).display;

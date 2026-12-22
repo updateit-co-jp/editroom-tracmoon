@@ -7,7 +7,7 @@
  */
 
 
-(function($){
+(function(){
 
   window.enableBlame = function(url, reponame, original_path) {
     var message = null;
@@ -18,15 +18,18 @@
                                       .join("/");
 
     function highlight(rev, active) {
-      $("table.code th." + rev).parent().toggleClass("hilite", active);
+      if (!rev)
+        return;
+      document.querySelectorAll("table.code th." + CSS.escape(rev))
+        .forEach(cell => cell.parentElement.classList.toggle("hilite", active));
     }
 
     function hide() {
       if (message)
-        message.hide();
+        message.style.display = "none";
       highlight(message_rev, false);
       if (pending) {
-        // Invalidate callbacks before abort() can invoke the error handler.
+        // Invalidate callbacks before abort() can reject the response.
         const request = pending;
         pending = null;
         request.abort();
@@ -34,10 +37,10 @@
     }
 
     /* for each blame cell... */
-    $("table.code th.blame").each(function() {
+    document.querySelectorAll("table.code th.blame").forEach(cell => {
       // determine path from the changeset link
-      var a = $(this).find("a");
-      var href = a.attr("href");
+      const a = cell.querySelector("a");
+      let href = a && a.getAttribute("href");
       if (!href)
         return; // was "Rev" column title
 
@@ -50,7 +53,7 @@
       }
 
       // determine rev from th class, which is of the form "blame r123"
-      var rev = $(this).attr("class").split(" ")[1];
+      var rev = cell.className.split(" ")[1];
       if (!rev)
         return;
 
@@ -58,12 +61,13 @@
       // annotations enabled its action is to open an inline panel instead.
       const trigger = document.createElement("button");
       trigger.type = "button";
-      trigger.title = a[0].title;
-      trigger.textContent = a[0].textContent;
-      a[0].replaceWith(trigger);
+      trigger.title = a.title;
+      trigger.textContent = a.textContent;
+      a.replaceWith(trigger);
 
-      $(this).css("cursor", "pointer").click(function() {
-        var row = this.parentNode;
+      cell.style.cursor = "pointer";
+      cell.addEventListener("click", () => {
+        const row = cell.parentNode;
         // Only the link is encoded. The repository name and the fallback
         // path come directly from the template and may contain literal '%'.
         var annotate_path = decodeURIComponent(encoded_path);
@@ -75,7 +79,7 @@
         function show() {
           /* Display commit message for the selected revision */
 
-          var message_w = message.get(0).offsetWidth;
+          var message_w = message.offsetWidth;
 
           // limit message panel width to 3/5 of the row width
           var row_w = row.offsetWidth;
@@ -83,16 +87,19 @@
           if (!message_w || message_w > max_w) {
             message_w = max_w;
             var borderw = (3+8)*2; // borderwidth + padding on both sides
-            message.css({width: message_w - borderw + "px"});
+            message.style.width = message_w - borderw + "px";
           }
 
-          var row_offset = $(row).offset();
-          var left = row_offset.left + row.offsetWidth - message_w;
-          message.css({display: "block", top: row_offset.top+"px", left: left-2+"px"});
+          const row_rect = row.getBoundingClientRect();
+          const left = row_rect.left + window.scrollX + row.offsetWidth -
+                       message_w;
+          message.style.display = "block";
+          message.style.top = row_rect.top + window.scrollY + "px";
+          message.style.left = left - 2 + "px";
 
           // A cached panel can be opened from a different line of this
           // revision. Return to that line, not the one first clicked.
-          const panel = message[0];
+          const panel = message;
           const close = panel.querySelector(".inlinebuttons input");
           close.onclick = () => trigger.focus();
           panel.onkeydown = event => {
@@ -106,7 +113,7 @@
             close.focus();
         }
 
-        if (pending || (message && message.is(":visible"))) {
+        if (pending || (message && Trac.isVisible(message))) {
           hide();
           if (message_rev === rev)
             return;
@@ -123,29 +130,45 @@
           message = null;
         }
         message_rev = rev;
-        const request = $.get(url + [rev.substr(1), repo_path].join("/"),
-                              {annotate: annotate_path}, null, "html");
+        const request = new AbortController();
         pending = request;
-        request.done(function(data) {
+        const params = new URLSearchParams({annotate: annotate_path});
+        fetch(url + [rev.slice(1), repo_path].join("/") + "?" + params, {
+          credentials: "same-origin",
+          headers: {"X-Requested-With": "XMLHttpRequest"},
+          signal: request.signal
+        }).then(response => {
+          if (!response.ok)
+            throw new Error(response.status);
+          return response.text();
+        }).then(data => {
           // Compare requests, not revisions: A -> B -> A can overlap.
           if (pending !== request)
             return;
           pending = null;
-          if (!data)
-            data = $.htmlFormat("<strong>$1</strong>",
-                                _("(no changeset information)"));
-          var button = $("<input>")
-                       .attr({type: "button", value: _("Close")})
-                       .click(hide);
-          message = $("<div>")
-                    .addClass("message")
-                    .css("position", "absolute")
-                    .append(
-                      $('<div class="inlinebuttons"></div>').append(button),
-                      $('<div class="embedded"></div>').html(data))
-                    .appendTo("body");
+          const button = document.createElement("input");
+          button.type = "button";
+          button.value = _("Close");
+          button.addEventListener("click", hide);
+          const buttons = document.createElement("div");
+          buttons.className = "inlinebuttons";
+          buttons.append(button);
+          const embedded = document.createElement("div");
+          embedded.className = "embedded";
+          message = document.createElement("div");
+          message.className = "message";
+          message.style.position = "absolute";
+          message.append(buttons, embedded);
+          document.body.append(message);
+          if (data) {
+            Trac.setHTML(embedded, data);
+          } else {
+            const empty = document.createElement("strong");
+            empty.textContent = _("(no changeset information)");
+            embedded.append(empty);
+          }
           show();
-        }).fail(function() {
+        }, () => {
           if (pending !== request)
             return;
           pending = null;
@@ -155,4 +178,4 @@
     });
   }
 
-})(jQuery);
+})();

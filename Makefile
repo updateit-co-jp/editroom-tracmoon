@@ -397,17 +397,15 @@ define HELP_code
 
   pylint              check code with pylint
   jinja               check Jinja2 templates
-  coffee              compile .coffee script files into .js files
 
   [module=...]        module or package to check with pylint
   [templates=...]     list of Jinja2 templates to check
-  [coffeescripts=...] list of coffee script files to compile
   [jinjaopts=]        list of options for jinja checker
 
 endef
 export HELP_code
 
-.PHONY: pylint jinja coffee
+.PHONY: pylint jinja
 
 pylintopts = --persistent=n --init-import=y \
 --disable=E0102,E0211,E0213,E0602,E0611,E1002,E1101,E1102,E1103 \
@@ -432,17 +430,6 @@ templates ?= $(shell \
 
 jinja:
 	$(PYTHON) contrib/jinjachecker.py $(jinjaopts) $(templates)
-
-coffeescripts ?= $(shell find trac tracopt -name \*.coffee)
-coffeescript_major_version ?= \
-    $(shell coffee -v 2> /dev/null | \
-        sed -E s'/CoffeeScript version ([0-9]+)\.[0-9]+\.[0-9]+/\1/')
-
-coffee:
-ifneq "$(coffeescript_major_version)" "1"
-	$(error "CoffeeScript version 1.x is required")
-endif
-	coffee -c $(coffeescripts)
 
 
 # ----------------------------------------------------------------------------
@@ -706,7 +693,7 @@ else
 	    -exec $(SED) $(copyright_re) {} \;
 	@PREFIX="\# "; find . -type f \
 	    \( -name "*.py" -o -name "*.po" -o -name "*.pot" -o \
-	       -name "*.ps1" -o -name "*.coffee" \) \
+	       -name "*.ps1" \) \
 	    -exec $(SED) $(copyright_re) {} \;
 	@PREFIX="\{\#\#\}\# "; $(SED) $(copyright_re) \
 	    trac/web/templates/deploy_trac.*

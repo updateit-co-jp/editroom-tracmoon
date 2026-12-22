@@ -6,7 +6,7 @@
  * COPYING and is available at https://trac.edgewall.org/wiki/TracLicense.
  */
 
-(function($){
+(function(){
 
   // Lucide v0.468.0, under ISC and Feather MIT (see the notices in htdocs).
   // The shapes below are the original SVG geometry; only the display size
@@ -79,7 +79,6 @@
       return;
     }
 
-    var $textarea = $(textarea);
     var toolbar = document.createElement("div");
     toolbar.className = "wikitoolbar";
     toolbar.setAttribute("role", "toolbar");
@@ -116,12 +115,12 @@
       button.appendChild(toolbarIcon(type));
       var markdown = false;
       function updateFormat() {
-        markdown = !!markdownFn && $textarea.data("trac-format") === "markdown";
+        markdown = !!markdownFn && textarea.dataset.tracFormat === "markdown";
         button.title = markdown && markdownTitle ? markdownTitle : title;
         button.setAttribute("aria-label", button.title);
       }
       if (markdownFn)
-        $textarea.on("trac:format-changed", updateFormat);
+        textarea.addEventListener("trac:format-changed", updateFormat);
       updateFormat();
       button.onclick = function() {
         if (!textarea.disabled && !textarea.readOnly) {
@@ -224,7 +223,7 @@
       textarea.setSelectionRange(start + cursor,
                                  start + cursor + selectionLength);
       textarea.scrollTop = scrollTop;
-      $textarea.trigger("input");
+      textarea.dispatchEvent(new Event("input", {bubbles: true}));
     }
 
     addButton("strong", _("Bold text: **Example**"), function() {
@@ -274,22 +273,29 @@
     });
 
     function insertImage(insertManually) {
-      if (!$textarea.triggerHandler("trac:pick-image", [toolbar, insertManually]))
+      // The ticket view cancels the event if it lets the user pick an image.
+      const event = new CustomEvent("trac:pick-image", {
+        cancelable: true, detail: {toolbar, insertManually}
+      });
+      if (textarea.dispatchEvent(event))
         insertManually();
     }
 
     // Lay the toolbar out together with the format switch of the editor.
-    var $switch = $textarea.closest("form").find(".trac-format-switch")
-      .filter(function() { return $(this).data("field") === textarea.name; });
-    if (textarea.name && $switch.length)
-      $switch.first().append(toolbar);
+    const form = textarea.closest("form");
+    const formatSwitch = textarea.name && form &&
+      Array.from(form.querySelectorAll(".trac-format-switch"))
+           .find(element => element.dataset.field === textarea.name);
+    if (formatSwitch)
+      formatSwitch.append(toolbar);
     else
-      $textarea.before(toolbar);
+      textarea.before(toolbar);
   }
 
   // Add toolbar to all <textarea> elements on the page with the class 'wikitext'.
-  $(function() {
-    $("textarea.wikitext").each(function() { addWikiFormattingToolbar(this) });
+  Trac.ready(function() {
+    document.querySelectorAll("textarea.wikitext")
+      .forEach(textarea => addWikiFormattingToolbar(textarea));
   });
 
-})(jQuery);
+})();

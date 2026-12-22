@@ -106,10 +106,10 @@ Example snippet of adding introduction text to the new ticket form (but not show
 
 {{{#!xml
 <script>
-  jQuery(function($) {
-    var $ntg = $("#newticketguide");
-    if ($ntg.length)
-      $("#propertyform").prepend($ntg.detach());
+  document.addEventListener("DOMContentLoaded", () => {
+    const guide = document.getElementById("ntg");
+    if (guide)
+      document.getElementById("propertyform").prepend(guide);
   });
 </script>
 }}}

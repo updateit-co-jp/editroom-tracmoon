@@ -176,7 +176,7 @@ class TestSearchHighlightMixedChildren(FunctionalTestCaseSetup):
           emphasis.textContent = 'match inside';
           root.append(emphasis);
           root.append(' match after');
-          jQuery(root).highlightText('match', 'searchword0');
+          TracSearch.highlightText([root], 'match', 'searchword0');
           return Array.from(root.querySelectorAll('.searchword0'),
                             function(el) { return el.textContent; });
         """)
@@ -194,9 +194,8 @@ class TestSearchHighlightMultipleClasses(FunctionalTestCaseSetup):
               <em class="match accent">Hit</em>
               <em class="accent other match">Hit</em>
               <em>Hit</em>`;
-            const target = jQuery(root);
-            target.highlightText("Hit", "accent match")
-                  .highlightText("Hit", "accent match");
+            TracSearch.highlightText([root], "Hit", "accent match");
+            TracSearch.highlightText([root], "Hit", "accent match");
             return Array.from(root.children,
                 el => el.querySelectorAll("span.accent.match").length);
         """)

@@ -1,15 +1,19 @@
-(function($){
+(() => {
+
+  function textOf(element) {
+    return element ? element.textContent : '';
+  }
 
   function convertDiff(name, table, pre) {
-    var inline = $(table).hasClass('inline');
+    var inline = table.classList.contains('inline');
     var ths = table.tHead.rows[0].cells;
     var afile, bfile;
     if ( inline ) {
         afile = ths[0].title;
         bfile = ths[1].title;
     } else {
-        afile = $(ths[0]).find('a').text();
-        bfile = $(ths[1]).find('a').text();
+        afile = textOf(ths[0].querySelector('a'));
+        bfile = textOf(ths[1].querySelector('a'));
     }
     if ( afile.match(/^Revision /) ) {
         afile = 'a/' + name;
@@ -25,7 +29,7 @@
     var oldOffset = 0, oldLength = 0, newOffset = 0, newLength = 0;
     var title = "";
     if (inline)
-      title = $('em', ths[2]).text();
+      title = textOf(ths[2].querySelector('em'));
 
     for (var i = 0; i < table.tBodies.length; i++) {
       var tBody = table.tBodies[i];
@@ -43,17 +47,17 @@
         oldOffset = 0, oldLength = 0, newOffset = 0, newLength = 0;
         if (tBody.className == "skipped") {
           if (inline)
-            title = $('em', tBody.rows[0].cells[2]).text();
+            title = textOf(tBody.rows[0].cells[2].querySelector('em'));
           continue;
         }
       }
       var tmpLines = [];
       for (var j = 0; j < tBody.rows.length; j++) {
         var cells = tBody.rows[j].cells;
-        var oldLineNo = parseInt($(cells[0]).text());
-        var newLineNo = parseInt($(cells[inline ? 1 : 2]).text());
+        var oldLineNo = parseInt(cells[0].textContent);
+        var newLineNo = parseInt(cells[inline ? 1 : 2].textContent);
         if (tBody.className == 'unmod') {
-          lines.push(" " + $(cells[inline ? 2 : 1]).text());
+          lines.push(" " + cells[inline ? 2 : 1].textContent);
           oldLength += 1;
           newLength += 1;
           if (!oldOffset) oldOffset = oldLineNo;
@@ -64,13 +68,13 @@
           var oldTag = "-";
           var newTag = "+";
           if (inline) {
-            oldLine = newLine = $(cells[2]).text();
-            if ($('em', cells[2]).length) oldTag = newTag = "\\";
+            oldLine = newLine = cells[2].textContent;
+            if (cells[2].querySelector('em')) oldTag = newTag = "\\";
           } else {
-            oldLine = $(cells[1]).text();
-            if ($('em', cells[1]).length) oldTag = "\\";
-            newLine = $(cells[3]).text();
-            if ($('em', cells[3]).length) newTag = "\\";
+            oldLine = cells[1].textContent;
+            if (cells[1].querySelector('em')) oldTag = "\\";
+            newLine = cells[3].textContent;
+            if (cells[3].querySelector('em')) newTag = "\\";
           }
           if (!isNaN(oldLineNo)) {
             lines.push(oldTag + oldLine);
@@ -98,36 +102,52 @@
     for (var i = 0; i < lines.length; i++)
         if (lines[i]) {
             var line = lines[i].replace(/\xa0$/, '') + "\n";
-            var span = $('<span>');
+            var span = document.createElement('span');
             switch (lines[i][0]) {
-              case '+': span.addClass('add'); break;
-              case '-': span.addClass('rem'); break;
+              case '+': span.className = 'add'; break;
+              case '-': span.className = 'rem'; break;
             }
-            pre.append(span.text(line));
+            span.textContent = line;
+            pre.append(span);
         }
   }
 
-  $.documentReady(function($) {
-    $("div.diff h2").each(function() {
-      var switcher = $("<span class='switch'></span>").prependTo(this);
-      var name = $.trim($(this).text());
-      var table = $(this).siblings("table").get(0);
-      if (! table) return;
-      var pre = $("<pre>").addClass("diff").hide().insertAfter(table);
-      $("<span>").text(_("Tabular")).click(function() {
-        $(pre).hide();
-        $(table).show();
-        $(this).addClass("active").siblings("span").removeClass("active");
-        return false;
-      }).addClass("active").appendTo(switcher);
-      $("<span>").text(_("Unified")).click(function() {
-        $(table).hide();
-        if (!pre.get(0).firstChild) convertDiff(name, table, pre);
-        $(pre).fadeIn("fast")
-        $(this).addClass("active").siblings("span").removeClass("active");
-        return false;
-      }).appendTo(switcher);
-    });
+  function addSwitcher(heading) {
+    const table = Array.from(heading.parentElement.children)
+      .find(sibling => sibling.tagName === "TABLE");
+    if (heading.querySelector(":scope > .switch"))
+      return; // already there before a preview was updated
+    const name = heading.textContent.trim();
+    const switcher = document.createElement("span");
+    switcher.className = "switch";
+    heading.prepend(switcher);
+    if (!table)
+      return;
+    const pre = document.createElement("pre");
+    pre.className = "diff";
+    pre.style.display = "none";
+    table.after(pre);
+
+    function addView(label, unified) {
+      const button = document.createElement("span");
+      button.textContent = label;
+      button.addEventListener("click", () => {
+        if (unified && !pre.firstChild)
+          convertDiff(name, table, pre);
+        Trac.toggle(table, !unified);
+        Trac.toggle(pre, unified);
+        for (const other of switcher.children)
+          other.classList.toggle("active", other === button);
+      });
+      switcher.append(button);
+      return button;
+    }
+    addView(_("Tabular"), false).className = "active";
+    addView(_("Unified"), true);
+  }
+
+  Trac.documentReady(() => {
+    document.querySelectorAll("div.diff h2").forEach(addSwitcher);
   });
 
-})(jQuery);
+})();

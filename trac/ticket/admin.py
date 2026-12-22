@@ -690,7 +690,7 @@ class AbstractEnumAdminPanel(TicketAdminPanel):
 
                 req.redirect(req.href.admin(cat, page))
 
-            Chrome(self.env).add_jquery_ui(req)
+            add_script(req, 'common/js/sortable.js')
             add_script(req, 'common/js/admin_enums.js')
             data.update(dict(enums=list(self._enum_cls.select(self.env)),
                              default=default, view='list'))

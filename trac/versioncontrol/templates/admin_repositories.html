@@ -22,7 +22,7 @@
     ${ super() }
     # if view == 'detail':
     <script>
-      jQuery(function($) {
+      Trac.ready(function() {
         TracPreview.autoPreview("#description", "${href.wiki_render()}", {
             realm: "repository",
             id: ${to_json(reponame)|safe}

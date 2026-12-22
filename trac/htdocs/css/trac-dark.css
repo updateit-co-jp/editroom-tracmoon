@@ -375,7 +375,16 @@ div.system-message .trac-close-msg:hover {
 #environmentinfo table tr.disabled th,
 #environmentinfo table tr.disabled td { color: var(--tm-fg-faint) }
 #environmentinfo #config tr.modified { background: var(--tm-highlight) }
-.trac-placeholder { background: var(--tm-surface-hover) }
+.trac-sorting { background: var(--tm-surface-hover) }
+.trac-autocomplete {
+ background: var(--tm-surface);
+ border-color: var(--tm-border-strong);
+ color: var(--tm-fg);
+}
+.trac-autocomplete li[aria-selected="true"] {
+ background: var(--tm-surface-select);
+ outline-color: var(--tm-gold);
+}
 
 .searchword0 { background: #6b5a14; color: #fff6cf }
 .searchword1 { background: #1f5a3a; color: #d9f7e5 }

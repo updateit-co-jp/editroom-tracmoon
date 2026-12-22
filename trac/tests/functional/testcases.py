@@ -187,7 +187,7 @@ class TestThemeToggle(FunctionalTestCaseSetup):
 
 class TestCommonLayout(FunctionalTestCaseSetup):
     def runTest(self):
-        """Core layout works without jQuery, legacy form helpers still run."""
+        """The core layout and form helpers work without jQuery."""
         driver = tc.driver
         tc.go(self._tester.url + '/search?q=x&noquickjump=1')
         self.assertEqual('q', driver.switch_to.active_element.get_attribute('id'))
@@ -233,12 +233,8 @@ class TestCommonLayout(FunctionalTestCaseSetup):
         """)
         self.assertEqual(['undefined', 'focus', True, True, '_blank', True,
                           True], result)
-        tc.go(self._tester.url + '/timeline')
-        self.assertTrue(driver.execute_script("""
-            const field = document.getElementById('fromdate');
-            return field.classList.contains('hasDatepicker') &&
-                   field.autocomplete === 'off';
-        """))
+        self.assertTrue(driver.execute_script(
+            "return !('jQuery' in window) && !('$' in window)"))
         tc.go(self._tester.url + '/admin/ticket/components')
         self.assertTrue(driver.execute_script("""
             const box = document.querySelector('.trac-disable-determinant');

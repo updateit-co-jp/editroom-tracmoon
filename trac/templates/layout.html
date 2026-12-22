@@ -90,14 +90,6 @@
             window.scrollTo(0, target.getBoundingClientRect().top + window.scrollY);
         }, 1);
       }, {once: true});
-
-      // Keep Trac's form plugins on their original ready queue.
-      if (window.jQuery) {
-        jQuery(function($) {
-          $(".trac-disable").disableSubmit(".trac-disable-determinant");
-          $(".trac-disable-on-submit").disableOnSubmit();
-        });
-      }
     </script>
     <!--   # include 'site_head.html' (layout.html) -->
     #   include 'site_head.html' ignore missing
@@ -139,9 +131,9 @@
     #   if chrome.late_links:
     <script>
       #   for link in chrome.late_links.get('stylesheet', []):
-      jQuery.loadStyleSheet(${to_json(link.href)|safe}, ${to_json(link.type)|safe},
-                            ${to_json(link.get('media', ''))|safe},
-                            ${to_json('data-trac-dark-stylesheet' in link)|safe});
+      Trac.loadStyleSheet(${to_json(link.href)|safe}, ${to_json(link.type)|safe},
+                          ${to_json(link.get('media', ''))|safe},
+                          ${to_json('data-trac-dark-stylesheet' in link)|safe});
       #   endfor
     </script>
     <noscript>
@@ -159,7 +151,7 @@
     #   endif
     #   for script in chrome.late_scripts:
     <script>
-      jQuery.loadScript("${script.attrs.src}", "${script.attrs.type}");
+      Trac.loadScript("${script.attrs.src}", "${script.attrs.type}");
     </script>
     #   endfor
 

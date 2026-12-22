@@ -423,42 +423,42 @@ class ChromeTestCase(unittest.TestCase):
                          links['icon'][0]['href'])
         self.assertNotIn('shortcut icon', links)
 
-    def _get_jquery_ui_script_data(self, lc_time):
+    def _get_date_picker_data(self, lc_time):
         req = MockRequest(self.env, lc_time=lc_time)
-        Chrome(self.env).add_jquery_ui(req)
-        return req.chrome['script_data']['jquery_ui']
+        Chrome(self.env).add_date_picker(req)
+        return req.chrome['script_data']['trac_date_picker']
 
-    def test_add_jquery_ui_is_iso8601(self):
-        data = self._get_jquery_ui_script_data('iso8601')
+    def test_add_date_picker_is_iso8601(self):
+        data = self._get_date_picker_data('iso8601')
         self.assertIn({'value': -60, 'label': '-01:00'}, data['timezone_list'])
         self.assertIn({'value': 0, 'label': '+00:00'}, data['timezone_list'])
         self.assertIn({'value': 60, 'label': '+01:00'}, data['timezone_list'])
 
-    def test_add_jquery_ui_default_format(self):
-        data = self._get_jquery_ui_script_data(locale_en)
+    def test_add_date_picker_default_format(self):
+        data = self._get_date_picker_data(locale_en)
         self.assertIsNone(data['timezone_list'])
 
     @unittest.skipUnless(has_babel, 'Babel unavailable')
-    def test_add_jquery_ui_time_format(self):
+    def test_add_date_picker_time_format(self):
         from babel.core import Locale
-        data = self._get_jquery_ui_script_data(locale_en)
+        data = self._get_date_picker_data(locale_en)
         self.assertEqual(True, data['ampm'])
         self.assertIn(data['time_format'], ('h:mm:ss TT', 'h:mm:ss\u202fTT'))
         locale_ja = Locale.parse('ja')
-        data = self._get_jquery_ui_script_data(locale_ja)
+        data = self._get_date_picker_data(locale_ja)
         self.assertEqual(False, data['ampm'])
         self.assertEqual('H:mm:ss', data['time_format'])
         locale_zh_tw = Locale.parse('zh_TW')
-        data = self._get_jquery_ui_script_data(locale_zh_tw)
+        data = self._get_date_picker_data(locale_zh_tw)
         self.assertEqual(True, data['ampm'])
         self.assertEqual('tth:mm:ss', data['time_format'])
 
     @unittest.skipUnless(has_babel, 'Babel unavailable')
-    def test_add_jquery_ui_available_locales(self):
+    def test_add_date_picker_available_locales(self):
         from babel.core import Locale
         for locale in get_available_locales():
             locale = Locale.parse(locale)
-            data = self._get_jquery_ui_script_data(locale)
+            data = self._get_date_picker_data(locale)
 
     def test_invalid_default_dateinfo_format_raises_exception(self):
         self.env.config.set('trac', 'default_dateinfo_format', 'ābšolute')
@@ -468,14 +468,14 @@ class ChromeTestCase(unittest.TestCase):
         with self.assertRaises(ConfigurationError):
             Chrome(self.env).default_dateinfo_format
 
-    def test_add_jquery_ui_first_week_day(self):
+    def test_add_date_picker_first_week_day(self):
         def first_week_day(locale, lc_time, languages):
             chrome = Chrome(self.env)
             languages = ','.join(languages) if languages else ''
             req = MockRequest(self.env, locale=locale, lc_time=lc_time,
                               language=languages)
-            chrome.add_jquery_ui(req)
-            return req.chrome['script_data']['jquery_ui']['first_week_day']
+            chrome.add_date_picker(req)
+            return req.chrome['script_data']['trac_date_picker']['first_week_day']
 
         # Babel is unavailable
         self.assertEqual(0, first_week_day(None, None, None))
@@ -503,7 +503,7 @@ class ChromeTestCase(unittest.TestCase):
             self.assertEqual(1, first_week_day(fr, fr, ['fr', 'fr-']))
             self.assertEqual(0, first_week_day(fr, fr, ['fr', 'fr-', 'fr-ca']))
 
-    def test_add_jquery_ui_timezone_list_has_default_timezone(self):
+    def test_add_date_picker_timezone_list_has_default_timezone(self):
         chrome = Chrome(self.env)
         gmt07b = timezone('GMT -7:00')
         gmt04a = timezone('GMT +4:00')
@@ -511,8 +511,8 @@ class ChromeTestCase(unittest.TestCase):
         def verify_tzprops(lc_time, tz, tz_default, tz_label):
             req = MockRequest(self.env, locale=locale_en, lc_time=lc_time,
                               tz=tz)
-            chrome.add_jquery_ui(req)
-            data = req.chrome['script_data']['jquery_ui']
+            chrome.add_date_picker(req)
+            data = req.chrome['script_data']['trac_date_picker']
             self.assertEqual(tz_default, data['default_timezone'])
             if tz_label is not None:
                 self.assertIn({'value': tz_default, 'label': tz_label},
@@ -1394,9 +1394,9 @@ class ChromeTemplateRenderingTestCase(unittest.TestCase):
                                               {'fragment': True})
         self.assertIsInstance(content, bytes)
         self.assertIn(b'<div>blahblah</div>', content)
-        self.assertIn(b' jQuery.loadScript("/trac.cgi/chrome/'
+        self.assertIn(b' Trac.loadScript("/trac.cgi/chrome/'
                       b'common/js/blahblah.js", "");', content)
-        self.assertIn(b' jQuery.loadStyleSheet("/trac.cgi/chrome/'
+        self.assertIn(b' Trac.loadStyleSheet("/trac.cgi/chrome/'
                       b'common/css/blahblah.css", "text/css",', content)
         self.assertIn(b'common/css/wiki-dark.css", "text/css",', content)
         self.assertIn(b'"screen and (prefers-color-scheme: dark)",', content)

@@ -7,7 +7,7 @@
 
 /* Drop files or paste images into the description of a new ticket.
  */
-jQuery(function($) {
+Trac.ready(function() {
   var cfg = window.ticket_draft_attachments;
   var editor = document.getElementById("field-description");
   if (!cfg || !editor || !editor.form || !window.FormData || !window.fetch)
@@ -18,35 +18,47 @@ jQuery(function($) {
   var busy = false;
   var preparing = false;
   var pending = [];
-  var panel = $("<div class='trac-draft-attachments'></div>")
-    .insertAfter(editor);
-  var list = $("<ul></ul>").appendTo(panel).hide();
-  $("<p></p>").text(
-    _("Drop files or paste images here to attach them when the ticket is created.")).appendTo(panel);
-  var status = $("<p role='status' class='attachment-dnd-status'></p>")
-    .appendTo(panel).hide();
+  var panel = document.createElement("div");
+  panel.className = "trac-draft-attachments";
+  var list = document.createElement("ul");
+  var help = document.createElement("p");
+  help.textContent =
+    _("Drop files or paste images here to attach them when the ticket is created.");
+  var status = document.createElement("p");
+  status.className = "attachment-dnd-status";
+  status.setAttribute("role", "status");
+  panel.append(list, help, status);
+  editor.after(panel);
+  Trac.toggle([list, status], false);
 
   function message(text, error) {
-    status.text(text).toggleClass("error", !!error).toggle(!!text);
+    status.textContent = text;
+    status.classList.toggle("error", !!error);
+    Trac.toggle(status, !!text);
   }
 
   function renderFiles() {
-    list.empty().toggle(files.length !== 0);
-    files.forEach(function(file, index) {
+    list.replaceChildren(...files.map(function(file, index) {
       var ext = file.name.split(".").pop().toLowerCase();
       var image = file.name.indexOf(".") !== -1 &&
                   cfg.image_extensions.indexOf(ext) !== -1;
       var label = image ? _("Image: %(filename)s", {filename: file.name}) :
                           _("Attachment: %(filename)s", {filename: file.name});
-      var item = $("<li></li>").text(label + " ").appendTo(list);
-      $("<button type='button'></button>").text(_("Remove"))
-        .attr("aria-label", _("Remove %(filename)s", {filename: file.name}))
-        .on("click", function() {
-          files.splice(index, 1);
-          message("");
-          renderFiles();
-        }).appendTo(item);
-    });
+      var item = document.createElement("li");
+      var button = document.createElement("button");
+      button.type = "button";
+      button.textContent = _("Remove");
+      button.setAttribute("aria-label",
+                          _("Remove %(filename)s", {filename: file.name}));
+      button.addEventListener("click", function() {
+        files.splice(index, 1);
+        message("");
+        renderFiles();
+      });
+      item.append(label + " ", button);
+      return item;
+    }));
+    Trac.toggle(list, files.length !== 0);
   }
 
   function hasFiles(event) {
@@ -54,27 +66,33 @@ jQuery(function($) {
            Array.prototype.indexOf.call(event.dataTransfer.types, "Files") !== -1;
   }
 
-  $(window).on("dragover drop", function(event) {
-    if (hasFiles(event.originalEvent))
-      event.preventDefault();
+  ['dragover', 'drop'].forEach(function(type) {
+    window.addEventListener(type, function(event) {
+      if (hasFiles(event))
+        event.preventDefault();
+    });
   });
-  $(editor).on("dragover", function(event) {
-    if (!hasFiles(event.originalEvent))
+  editor.addEventListener("dragover", function(event) {
+    if (!hasFiles(event))
       return;
     event.preventDefault();
     if (!busy && !editor.readOnly) {
-      event.originalEvent.dataTransfer.dropEffect = "copy";
-      $(editor).addClass("trac-editor-file-drop");
+      event.dataTransfer.dropEffect = "copy";
+      editor.classList.add("trac-editor-file-drop");
     }
-  }).on("dragleave drop", function(event) {
-    $(editor).removeClass("trac-editor-file-drop");
-    if (event.type !== "drop" || !hasFiles(event.originalEvent))
+  });
+  editor.addEventListener("dragleave", function() {
+    editor.classList.remove("trac-editor-file-drop");
+  });
+  editor.addEventListener("drop", function(event) {
+    editor.classList.remove("trac-editor-file-drop");
+    if (!hasFiles(event))
       return;
     event.preventDefault();
     if (busy || editor.readOnly)
       return;
 
-    queueFiles(event.originalEvent.dataTransfer.files, false);
+    queueFiles(event.dataTransfer.files, false);
   });
 
   editor.addEventListener("paste", function(event) {
@@ -159,7 +177,7 @@ jQuery(function($) {
       return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    $(form).removeClass("trac-submit-is-disabled").off("submit.prevent-submit");
+    Trac.enableSubmit(form);
     if (preparing) {
       message(_("Optimizing image…"), false);
       return;
@@ -180,12 +198,13 @@ jQuery(function($) {
     }
 
     busy = true;
-    var controls = $(form).find(":input:enabled");
-    controls.prop("disabled", true);
+    var controls = Array.from(form.querySelectorAll(
+      "input:enabled, select:enabled, textarea:enabled, button:enabled"));
+    controls.forEach(function(control) { control.disabled = true; });
     message(preview ? _("Loading…") : _("Creating ticket and uploading attachments…"));
     function unlock() {
       busy = false;
-      controls.prop("disabled", false);
+      controls.forEach(function(control) { control.disabled = false; });
     }
 
     fetch(requestHref, {
@@ -196,10 +215,10 @@ jQuery(function($) {
         if (!response.ok || response.redirected)
           throw new Error();
         return response.text().then(function(html) {
-          var reply = $(html);
-          if (!reply.filter("#ticket").length)
+          var reply = Trac.parseHTML(html);
+          if (!Array.from(reply.children).some(el => el.id === "ticket"))
             throw new Error();
-          $("#ticket").replaceWith(reply);
+          Trac.replaceWithHTML(document.getElementById("ticket"), html);
           message("");
           unlock();
         });

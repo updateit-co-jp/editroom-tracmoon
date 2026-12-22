@@ -27,13 +27,11 @@
     ${ super() }
 
     <script>
-      jQuery(function($) {
-        $(".trac-toggledeleted").show().click(function() {
-                  $(this).siblings().find(".trac-deleted").toggle();
-                  return false;
-        }).click();
-        $("#content").find("li.entry h2 a").parent()
-          .addAnchor(_("Link to this diff"));
+      Trac.ready(function() {
+        Trac.enableToggleDeleted();
+        document.querySelectorAll("#content li.entry h2 > a").forEach(link => {
+          Trac.addAnchors(link.parentElement, _("Link to this diff"));
+        });
       });
     </script>
     # endblock head

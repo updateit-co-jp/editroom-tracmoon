@@ -21,7 +21,7 @@
         return false;
       if (!multiple)
         return parent.classList.contains(className);
-      // Like jQuery.hasClass, match consecutive tokens in the given order.
+      // Match consecutive tokens in the given order.
       const classes = parent.getAttribute("class") || "";
       const tokens = classes.match(/[^ \t\r\n\f]+/g) || [];
       return (" " + tokens.join(" ") + " ").includes(" " + className + " ");
@@ -57,13 +57,7 @@
     Array.from(nodes).forEach(highlight);
   }
 
-  // Preserve the extension API for plugins while Trac still loads jQuery.
-  if (window.jQuery && window.jQuery.fn) {
-    window.jQuery.fn.highlightText = function(text, className, caseSensitive) {
-      highlightText(this, text, className, caseSensitive);
-      return this;
-    };
-  }
+  window.TracSearch = {highlightText};
 
   function init() {
     const filters = document.querySelector("#fullsearch .filters");

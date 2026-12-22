@@ -25,50 +25,61 @@
 
     #   if frames:
     <script>
-      jQuery(function($) {
-        $("#traceback a").click(function() {
-          $("div", this.parentNode).slideToggle("fast");
-          return false;
+      document.addEventListener("DOMContentLoaded", function() {
+        const traceback = document.getElementById("traceback");
+        const button = document.getElementById("tbtoggle");
+        if (!traceback || !button)
+          return;
+        const frames = traceback.querySelectorAll("li.frame");
+
+        function show(element, visible) {
+          element.style.display = visible ? "" : "none";
+        }
+
+        function showDetails(frame, visible) {
+          frame.querySelectorAll(":scope > div")
+               .forEach(details => show(details, visible));
+        }
+
+        function showInteractive(interactive) {
+          show(traceback.querySelector("ul"), interactive);
+          show(traceback.querySelector("pre"), !interactive);
+          show(button.querySelector(".plaintext"), interactive);
+          show(button.querySelector(".interactive"), !interactive);
+        }
+
+        frames.forEach(frame => {
+          frame.querySelector("a").addEventListener("click", event => {
+            event.preventDefault();
+            const details = frame.querySelector(":scope > div");
+            if (details)
+              showDetails(frame, details.style.display === "none");
+          });
         });
-        $("#plugins td.file a").click(function() {
-          var idx = parseInt($(this).attr("href").substring(6));
-          $("#traceback li").eq(idx).children("div").slideDown("fast");
-          return true;
+        document.querySelectorAll("#plugins td.file a").forEach(link => {
+          link.addEventListener("click", () => {
+            const index = parseInt(link.getAttribute("href").substring(6));
+            if (frames[index])
+              showDetails(frames[index], true);
+          });
         });
-        $("#tbtoggle").click(function() {
-          var $this = $(this);
-          var plaintext = $this.children('.plaintext');
-          var interactive = $this.children('.interactive');
-          if (plaintext.is(':visible')) {
-            $("#traceback ul").fadeOut("fast", function() {
-              $("#traceback pre").fadeIn("fast");
-              plaintext.hide();
-              interactive.show();
-            });
-          } else {
-            $("#traceback pre").fadeOut("fast", function() {
-              $("#traceback ul").fadeIn("fast");
-              plaintext.show();
-              interactive.hide();
-            });
-          }
-          return false;
+        let interactive = true;
+        button.addEventListener("click", event => {
+          event.preventDefault();
+          interactive = !interactive;
+          showInteractive(interactive);
         });
-       /* Only activate interactive view if Javascript is enabled */
-       $("#traceback ul").show();
-       $("#traceback pre").hide();
-       $("#tbtoggle").parent().show();
+        // Only activate interactive view if Javascript is enabled
+        showInteractive(true);
+        show(button.parentElement, true);
       });
     </script>
     #   endif
     <script>
-      jQuery(function($) {
-        $("form.newticket textarea").each(function() {
-          $(this).val($(this).val()
-                             .replace(/#USER_AGENT#/m, navigator.userAgent)
-                             .replace(/#JQUERY#/m, $().jquery)
-                             .replace(/#JQUERYUI#/m, $.ui.version)
-                             .replace(/#JQUERYTP#/m, $.timepicker.version));
+      document.addEventListener("DOMContentLoaded", function() {
+        document.querySelectorAll("form.newticket textarea").forEach(area => {
+          area.value = area.value.replace(/#USER_AGENT#/m,
+                                          () => navigator.userAgent);
         });
       });
     </script>

@@ -610,9 +610,9 @@ if selenium:
                 raise AssertionError('Timed out for page load in %s' %
                                      self.write_source())
 
-            expr = 'window.jQuery !== undefined && jQuery.isReady'
+            expr = 'document.readyState === "complete"'
             if self._javascript_enabled and not wait_for(expr):
-                raise AssertionError('Timed out for jQuery.ready() in %s' %
+                raise AssertionError('Timed out for document ready in %s' %
                                      self.write_source())
 
         # When we can't find something we expected, or find something we didn't

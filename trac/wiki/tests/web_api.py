@@ -46,7 +46,7 @@ class WikiRendererTestCase(unittest.TestCase):
             output = req.response_sent.getvalue()
             self.assertIn(b'<div class="wiki-code">', output)
             self.assertIn(b'<table class="trac-diff inline"', output)
-            self.assertIn(b'jQuery.loadStyleSheet("'
+            self.assertIn(b'Trac.loadStyleSheet("'
                           b'/trac.cgi/chrome/common/css/diff.css"', output)
 
 
