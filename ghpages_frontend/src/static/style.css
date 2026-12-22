@@ -1685,3 +1685,26 @@ main:has(.doc-layout) {
     gap: 4px;
   }
 }
+
+/* The supplied two-colour EDITROOM mark needs a dark backing in both themes. */
+.editroom-signature {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem .55rem;
+  margin: 0 0 .5rem;
+  font-size: .83rem;
+  line-height: 1.35;
+}
+.editroom-signature__mark {
+  display: inline-flex;
+  padding: .35rem .5rem;
+  background: #100e0d;
+  border: 1px solid #6d6058;
+  border-radius: .375rem;
+}
+.editroom-signature__mark img {
+  display: block;
+  width: 7rem;
+  height: auto;
+}
