@@ -5,13 +5,16 @@
  * COPYING and is available at https://trac.edgewall.org/wiki/TracLicense.
  */
 
-// Reorder the rows of a table body by dragging them vertically.
+// Reorder the rows of a table body by dragging them vertically. The page
+// scrolls while the pointer is held near the top or bottom of the window.
 //
 //  - `handle`, optional selector of the part of a row that starts dragging
 //  - `onSort`, called with the row after it was moved
 (() => {
   const CONTROLS = "input, textarea, button, select, option";
   const DISTANCE = 3; // pixels to move before a click becomes a drag
+  const EDGE = 20; // height in pixels of the areas that scroll the page
+  const SPEED = 0.6; // pixels to scroll per millisecond
 
   function middle(row) {
     const rect = row.getBoundingClientRect();
@@ -31,14 +34,42 @@
     function move(event) {
       if (event.pointerId !== drag.pointerId)
         return;
-      const {row, startY} = drag;
-      const y = event.clientY;
+      drag.y = event.clientY;
       if (!drag.active) {
-        if (Math.abs(y - startY) < DISTANCE)
+        if (Math.abs(drag.y - drag.startY) < DISTANCE)
           return;
         drag.active = true;
-        row.classList.add("trac-sorting");
+        drag.row.classList.add("trac-sorting");
+        // The rows also move under a resting pointer, e.g. with the wheel.
+        document.addEventListener("scroll", reorder);
       }
+      reorder();
+      if (!drag.frame && direction())
+        drag.frame = requestAnimationFrame(start => scroll(start, start));
+    }
+
+    // Return -1 or 1 if the pointer is near or beyond an edge of the window.
+    function direction() {
+      if (drag.y < EDGE)
+        return -1;
+      return drag.y > document.documentElement.clientHeight - EDGE ? 1 : 0;
+    }
+
+    function scroll(previous, now) {
+      const step = direction();
+      if (!step) {
+        drag.frame = null;
+        return;
+      }
+      // Don't jump after a delayed frame.
+      const elapsed = Math.min(now - previous, 50);
+      window.scrollBy({top: step * SPEED * elapsed, behavior: "instant"});
+      reorder();
+      drag.frame = requestAnimationFrame(next => scroll(now, next));
+    }
+
+    function reorder() {
+      const {row, y} = drag;
       let other;
       while ((other = row.previousElementSibling) && y < middle(other))
         other.before(row);
@@ -47,8 +78,10 @@
     }
 
     function finish(cancelled) {
-      const {row, next, active} = drag;
+      const {row, next, active, frame} = drag;
       drag = null;
+      cancelAnimationFrame(frame);
+      document.removeEventListener("scroll", reorder);
       document.removeEventListener("pointermove", move);
       document.removeEventListener("pointerup", drop);
       document.removeEventListener("pointercancel", cancel);
@@ -92,7 +125,7 @@
       if (!row)
         return;
       drag = {row, next: row.nextElementSibling, startY: event.clientY,
-              pointerId: event.pointerId, active: false};
+              pointerId: event.pointerId, active: false, frame: null};
       document.addEventListener("pointermove", move);
       document.addEventListener("pointerup", drop);
       document.addEventListener("pointercancel", cancel);

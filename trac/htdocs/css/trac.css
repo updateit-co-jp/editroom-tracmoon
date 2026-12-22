@@ -1166,6 +1166,7 @@ div.system-message .trac-close-msg:hover {
 #environmentinfo #config td.doc { padding: 3px 1em; }
 
 /* Styles for sortable.js */
+.trac-sortable { overflow-anchor: none } /* don't follow the dragged row */
 .trac-sorting { background: #eed; cursor: move }
 
 /* Styles for autocomplete.js */

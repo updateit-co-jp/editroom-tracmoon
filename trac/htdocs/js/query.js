@@ -307,9 +307,7 @@
       const clauseNum = getClauseNum(select);
       const clause = select.closest("tbody").parentElement.closest("tbody");
       const copy = clause.cloneNode(true);
-      const cell = select.closest("td");
-      cell.nextElementSibling.colSpan = 4;
-      cell.remove();
+      select.closest("td").remove();
       copy.querySelector("tr").removeAttribute("style");
       Array.from(copy.querySelectorAll("tr tbody")).slice(0, -1)
         .forEach(tbody => tbody.remove());

@@ -15,6 +15,7 @@
 
 import datetime
 import re
+import time
 import unittest
 
 from trac.admin.tests.functional import AuthorizationTestCaseSetup
@@ -757,6 +758,71 @@ class TestAdminPriorityRenumberDup(FunctionalTestCaseSetup):
         tc.find('Order numbers must be unique')
 
 
+class TestAdminPriorityDragScroll(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Dragging a row to a window edge scrolls a long list"""
+        from selenium.webdriver.common.action_chains import ActionChains
+
+        self._tester.go_to_url('/admin/ticket/priority')
+        driver = b.driver
+        # Fill up the page only, to keep the priorities of the environment.
+        driver.execute_script("""
+            const body = document.querySelector('#enumlist tbody');
+            const row = body.rows[0];
+            for (const other of Array.from(body.rows).slice(1))
+                other.remove();
+            for (let i = 1; i < 60; i++)
+                body.append(row.cloneNode(true));
+            row.id = 'dragged';
+            window.scrollTo(0, 0);
+        """)
+
+        def get_state():
+            return driver.execute_script("""
+                const row = document.getElementById('dragged');
+                return [row.sectionRowIndex, window.scrollY];
+            """)
+
+        def wait_for_index(index):
+            tc.wait_for(lambda: get_state()[0] == index, timeout=20)
+
+        def hold(y):
+            """Move the pointer once and leave it there."""
+            actions = ActionChains(driver, duration=50)
+            actions.w3c_actions.pointer_action.move_to_location(x, y)
+            actions.perform()
+
+        cell = driver.find_element('css selector',
+                                   '#dragged td:nth-child(2)')
+        rect = cell.rect
+        x = int(rect['x'] + rect['width'] - 10)
+        height = driver.execute_script(
+            'return document.documentElement.clientHeight')
+        ActionChains(driver).move_to_element_with_offset(
+            cell, int(rect['width'] / 2) - 10, 0).click_and_hold().perform()
+        try:
+            hold(height - 5)
+            wait_for_index(59)
+            bottom = get_state()[1]
+            self.assertGreater(bottom, 0)
+            hold(5)
+            wait_for_index(0)
+            self.assertLess(get_state()[1], bottom)
+            # Scrolling stops when the pointer leaves the edge.
+            hold(height - 5)
+            tc.wait_for(lambda: get_state()[0] > 20, timeout=20)
+            hold(height // 2)
+            state = get_state()
+            time.sleep(0.3)
+            self.assertEqual(state, get_state())
+        finally:
+            ActionChains(driver).release().perform()
+        state = get_state()
+        time.sleep(0.3)
+        self.assertEqual(state, get_state())
+        driver.execute_script('Trac.setWarningUnsavedChanges(false)')
+
+
 class TestAdminResolution(FunctionalTestCaseSetup):
     def runTest(self):
         """Admin create resolution"""
@@ -1149,6 +1215,7 @@ def functionalSuite(suite=None):
     suite.addTest(TestAdminPriorityDetail())
     suite.addTest(TestAdminPriorityRenumber())
     suite.addTest(TestAdminPriorityRenumberDup())
+    suite.addTest(TestAdminPriorityDragScroll())
     suite.addTest(TestAdminResolution())
     suite.addTest(TestAdminResolutionAuthorization())
     suite.addTest(TestAdminResolutionDuplicates())

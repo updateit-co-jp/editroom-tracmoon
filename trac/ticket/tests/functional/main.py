@@ -2235,6 +2235,80 @@ class TestTicketQueryOrClause(FunctionalTestCaseSetup):
             tc.find('TestTicketQueryOrClause%s' % i)
 
 
+class TestTicketQueryOrClauseScript(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Add, submit and remove or clauses with JavaScript."""
+        summary = 'QueryOrClauseScript'
+        for i in range(3):
+            self._tester.create_ticket(summary=summary + str(i),
+                                       info={'keywords': 'orclause%d' % i})
+        url = self._tester.url + '/query?summary=%s1&col=id&col=summary'
+        tc.go(url % summary)
+        self.assertEqual([['0_summary']], self.get_clauses())
+        self.select('add_clause', 'keywords')
+        self.assertEqual([['0_summary'], ['1_keywords']], self.get_clauses())
+        self.assertEqual('1_keywords',
+                         b.driver.switch_to.active_element.get_attribute(
+                             'name'))
+        b.driver.switch_to.active_element.send_keys('orclause2')
+        tc.submit('update', formname='query')
+        self.check_result(summary, [1, 2])
+        self.assertEqual([['0_summary'], ['1_keywords']], self.get_clauses())
+
+        # Clauses restored by the server can be extended and removed too.
+        self.select('add_clause', 'type')
+        self.select('add_filter_2', 'summary')
+        self.assertEqual([['0_summary'], ['1_keywords'],
+                          ['2_summary', '2_type']], self.get_clauses())
+        self.remove('2_type')
+        self.remove('2_summary')
+        self.assertEqual([['0_summary'], ['1_keywords']], self.get_clauses())
+        self.select('add_clause', 'keywords')
+        b.driver.switch_to.active_element.send_keys('orclause0')
+        self.remove('0_summary')
+        # The number of a removed clause isn't used again.
+        self.assertEqual([['1_keywords'], ['3_keywords']], self.get_clauses())
+        tc.submit('update', formname='query')
+        self.check_result(summary, [0, 2])
+        self.assertEqual([['0_keywords'], ['1_keywords']], self.get_clauses())
+
+        # Without any filter there is nothing to combine with.
+        self.remove('1_keywords')
+        self.remove('0_keywords')
+        self.assertFalse(b.driver.find_element('id', 'add_clause')
+                                 .is_enabled())
+        self.select('add_filter_0', 'summary')
+        self.assertTrue(b.driver.find_element('id', 'add_clause')
+                                .is_enabled())
+
+    def select(self, id_, field):
+        driver = b.driver
+        driver.find_element('css selector', '#%s option[value="%s"]'
+                                            % (id_, field)).click()
+
+    def remove(self, name):
+        b.driver.execute_script("""
+            document.querySelector(`#filters [name="${arguments[0]}"]`)
+                    .closest('tr').querySelector('input[type=button]').click();
+        """, name)
+
+    def get_clauses(self):
+        """Return the names of the filters of each visible clause."""
+        return b.driver.execute_script("""
+            return Array.from(
+                document.querySelectorAll('#filters table.trac-clause'),
+                table => Array.from(new Set(Array.from(
+                    table.querySelectorAll('td.filter [name]'),
+                    input => input.name))));
+        """)
+
+    def check_result(self, summary, expected):
+        rows = b.driver.find_elements('css selector',
+                                      'table.tickets td.summary')
+        self.assertEqual(['%s%d' % (summary, i) for i in expected],
+                         sorted(row.text for row in rows))
+
+
 class TestTicketLongPropertyLabels(FunctionalTestCaseSetup):
     def runTest(self):
         """Long field labels fit their cells in the editor and preview."""
@@ -3843,6 +3917,7 @@ def functionalSuite(suite=None):
     suite.addTest(TestTicketQueryNarrowFilters())
     suite.addTest(TestTicketQueryDatePicker())
     suite.addTest(TestTicketQueryOrClause())
+    suite.addTest(TestTicketQueryOrClauseScript())
     suite.addTest(TestTicketLongPropertyLabels())
     suite.addTest(TestTicketCustomFieldTextNoFormat())
     suite.addTest(TestTicketCustomFieldTextWikiFormat())
