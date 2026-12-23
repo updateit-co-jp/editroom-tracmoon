@@ -1,0 +1,19 @@
+<!--
+Copyright (c) 2026 update it, Inc. All rights reserved.
+
+This program and the accompanying materials are made available under the
+terms of the Modified BSD License which accompanies this distribution in
+COPYING and is available at https://trac.edgewall.org/wiki/TracLicense.
+-->
+<!-- Chat apps crop this to its centre square, so everything stays inside x 340-940. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640">
+  <rect width="1280" height="640" fill="#1f2d52"/>
+  <g transform="translate(640 215) scale(3.3)">
+    <path fill="#d9a12b" d="M-1.99-39.95A40 40 0 1 0 32.89 22.77A36 36 0 0 1-1.99-39.95Z"/>
+    <path d="M6-6 16 4 34-18" fill="none" stroke="#d9a12b" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g fill="#fff" text-anchor="middle" font-family="system-ui, 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', sans-serif">
+    <text x="640" y="475" font-size="104" font-weight="800" letter-spacing="-3">trac <tspan fill="#d9a12b">moon</tspan></text>
+    <text x="640" y="550" font-size="36" font-weight="700" fill="#dbe2f3">課題もWikiも、ひとつの場所で</text>
+  </g>
+</svg>

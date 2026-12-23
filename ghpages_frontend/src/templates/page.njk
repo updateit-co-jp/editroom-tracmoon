@@ -7,6 +7,13 @@
 {% extends "base.njk" %}
 
 {% block content %}
+<section class="hero">
+  <div class="wrap guide-head">
+    <p class="crumb"><a href="index.html">{{ site.name }}</a> / ガイド</p>
+    <h1>{{ page.title }}</h1>
+    <p class="lead">{{ page.description }}</p>
+  </div>
+</section>
 <div class="wrap doc-layout">
   <nav class="doc-nav" aria-label="ガイド一覧">
     <p class="doc-nav-title">ガイド</p>
@@ -20,14 +27,10 @@
   </nav>
 
   <article class="doc">
-    <header class="doc-head">
-      <p class="eyebrow">ガイド</p>
-      <h1>{{ page.title }}</h1>
-      <p class="source-note">この内容はリポジトリの <code>{{ page.source }}</code> から生成しています。</p>
-    </header>
     <div class="doc-body">
       {{ body | safe }}
     </div>
+    <p class="source-note">この内容はリポジトリの <code>{{ page.source }}</code> から生成しています。</p>
   </article>
 </div>
 {% endblock %}

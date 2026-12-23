@@ -10,6 +10,7 @@ GitHub Pages に公開する trac moon のダウンロード・インストー�
 - `src/docs/` — 日本語のインストール、HTTPS 公開、本家 Trac 1.6.x からの移行、フォーク版のアップグレード手順、任意機能（MCP・未ログイン検索・SVN コミットの自動追記）の運用ガイド
 - `src/templates/` — ページのテンプレート（`base.njk`、`page.njk`、`index.njk`）
 - `src/static/` — CSS などの静的ファイル（そのまま `dist/` にコピー）
+- `artwork/banner.svg` — リンク共有時のサムネイル `src/static/banner.png` の原稿。1280×640 で書き出す。チャットでは中央の正方形だけが表示されることがあるため、文字とマークは中央に置く
 - `../trac/htdocs/tracmoon_*.svg` — アプリと共用するロゴとファビコン
 - `requirements.txt` — Python 側の依存（docutils）
 - `package.json` / `pnpm-lock.yaml` — Node 側の依存（pnpm 管理、nunjucks）

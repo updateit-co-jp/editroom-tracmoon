@@ -27,68 +27,46 @@
 {% set tagUrl = site.releasesUrl + '/tag/' + rel.tag %}
 {% set assetUrl = site.releasesUrl + '/download/' + rel.tag + '/' %}
 
-<section class="masthead">
-  <div class="wrap masthead-grid">
+<section class="hero">
+  <div class="wrap intro">
     <div>
-      <p class="top-label">Trac フォーク版</p>
-      <h1 class="masthead-title">
-        <img class="masthead-logo" src="tracmoon_logo.svg" alt="{{ site.name }}" width="224" height="48">
-      </h1>
-      <p class="masthead-lead">
-        本家 Trac 1.7.1 を基にした、update it, Inc. のフォーク版です。
-        チケット管理、Wiki、Git / Subversion のリポジトリ連携を提供します。
-      </p>
-      <p class="dev-notice">現在配布しているのは開発版 {{ rel.tag }} です。</p>
-      <ul class="facts-inline">
-        <li>版 {{ rel.version }}</li>
-        <li>Python 3.13 以上</li>
-        <li>Modified BSD License</li>
-      </ul>
-    </div>
-
-    <aside class="download-panel" aria-labelledby="latest-title">
-      <h2 id="latest-title">公開中の開発版</h2>
-      <dl class="kv">
-        <dt>タグ</dt><dd><code>{{ rel.tag }}</code></dd>
-        <dt>公開日</dt><dd>{{ rel.date }}</dd>
-        <dt>種別</dt><dd>{{ rel.kind }}</dd>
-        <dt>正式版</dt><dd>まだ公開していません</dd>
-      </dl>
-      <div class="panel-actions">
-        <a class="btn btn-primary" href="#download">ダウンロード</a>
-        <a class="btn btn-ghost" href="install.html">インストール手順</a>
+      <h1><span>課題もWikiも、</span><span>ひとつの場所で</span></h1>
+      <p class="lead">{{ site.name }} は、課題管理と Wiki のツール「Trac」を update it, Inc. が独自にメンテナンスするフォークです。本家 Trac 1.7.1 を基にしています。</p>
+      <div class="actions">
+        <a class="button" href="install.html">導入ガイド</a>
+        <a class="source" href="#download">ダウンロードを見る ↓</a>
       </div>
-    </aside>
+      <p class="fine">正式版はまだ公開していません。現在配布しているのは開発版 <a href="{{ tagUrl }}" rel="noopener">{{ rel.tag }}</a> です。</p>
+    </div>
+    <svg class="moon" viewBox="-41 -41 82 82" aria-hidden="true" focusable="false">
+      <path fill="#d9a12b" d="M-1.99-39.95A40 40 0 1 0 32.89 22.77A36 36 0 0 1-1.99-39.95Z"/>
+      <path d="M6-6 16 4 34-18" fill="none" stroke="#d9a12b" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
   </div>
 </section>
 
-<section class="top-section" id="news">
-  <div class="wrap">
-    <h2>今回の開発版の主な内容</h2>
-    <ul class="news-list">
-      <li>
-        <time datetime="{{ rel.date }}">{{ rel.date }}</time>
-        <div>
-          <a href="{{ tagUrl }}" rel="noopener"><strong>{{ rel.tag }}</strong> のリリースページ</a>
-          <ul class="plain-list">
-            <li>依存 wheel を同梱したオフラインバンドルで、ネットワークに接続できない Linux 環境への導入に対応</li>
-            <li>ダークモード、Markdown でのチケットコメント編集、コメントへの画像貼り付けに対応</li>
-            <li>Trac の権限に従う MCP サーバーと、SVN コミットをチケットへ自動追記する機能を追加</li>
-            <li>書式ボタンの Tab 順、添付・ソースの行番号やリビジョン列、ソース一覧の Enter 操作など、キーボード操作を改善</li>
-            <li>SQLite のバックアップ・hotcopy に WAL の確定済み更新を含め、<code>convert_db</code> は既存ファイルを上書きしないように変更</li>
-            <li>添付の差し替え・保存失敗時に、成功扱いや DB だけが残る状態を防止</li>
-            <li>チケットのコメント追加で期限・日時が変わる問題、一括編集の不要な通知、検索・タイムライン・SQL レポートのページ移動や出力の不具合を修正</li>
-            <li>SVN の一覧・履歴、MCP のコメント一覧、Wiki 履歴・ページ一覧の性能改善</li>
-          </ul>
-        </div>
-      </li>
-    </ul>
-  </div>
+<section class="wrap section" id="features">
+  <span id="about"></span>
+  <h2 id="features-heading">{{ site.name }} でできること</h2>
+  <table class="feature-table" aria-labelledby="features-heading">
+    <thead>
+      <tr><th scope="col">項目</th><th scope="col">{{ site.name }}</th></tr>
+    </thead>
+    <tbody>
+      <tr><th scope="row">基本機能</th><td>チケット管理、Wiki、Git / Subversion のリポジトリ連携を Web で使えます。詳しい使い方は本家 Trac の <a href="https://trac.edgewall.org/wiki/TracGuide" rel="noopener">TracGuide</a> を参照してください。</td></tr>
+      <tr><th scope="row">導入方法</th><td>uv と wheel で導入します。ネットワークに接続できない Linux 環境には、依存 wheel を同梱したオフラインバンドルを使えます。</td></tr>
+      <tr><th scope="row">本家からの移行</th><td>本家 Trac 1.6.x のデータを、<a href="migration-1.6.html">リハーサルと切り戻しの手順つき</a>で移せます。</td></tr>
+      <tr><th scope="row">表示と編集</th><td>ダークモード、Markdown でのチケットコメント編集、コメントへの画像の貼り付けに対応しています。</td></tr>
+      <tr><th scope="row">MCP</th><td>Trac の権限に従う読み取り専用の MCP サーバーを使えます。既定では無効で、<a href="mcp.html">必要な環境だけで有効</a>にします。</td></tr>
+      <tr><th scope="row">SVN 自動追記</th><td>コミットの先頭に書いたチケット番号を使い、<a href="svn-ticket-comments.html">リビジョンをチケットのコメントに追記</a>できます。</td></tr>
+      <tr><th scope="row">動作環境</th><td>Python 3.13 以上が必要です。</td></tr>
+    </tbody>
+  </table>
 </section>
 
-<section class="top-section section-muted" id="download">
-  <div class="wrap">
-    <h2>ダウンロード</h2>
+<section class="wrap row" id="download">
+  <div><p class="kicker">{{ rel.kind }}</p><h2>ダウンロード</h2></div>
+  <div>
     <table class="dl-table">
       <thead>
         <tr><th scope="col">種類</th><th scope="col">版</th><th scope="col">入手先</th></tr>
@@ -111,57 +89,47 @@
         </tr>
       </tbody>
     </table>
-    <p class="note-text">動作には Python 3.13 以上が必要です。導入には uv を使う手順を案内しています。</p>
+    <p class="fine">公開日は {{ rel.date }}、wheel の版は {{ rel.version }} です。</p>
   </div>
 </section>
 
-<section class="top-section" id="docs">
-  <div class="wrap">
-    <h2>ドキュメント</h2>
-    <h3>導入・移行・更新</h3>
-    {{ guideList(site.setupGuides) }}
-    <h3 id="optional-guides">必要な場合だけ有効にする機能</h3>
+<section class="wrap row" id="news">
+  <div><p class="kicker">{{ rel.tag }}</p><h2>今回の開発版の主な内容</h2></div>
+  <div>
+    <ul class="plain-list">
+      <li>依存 wheel を同梱したオフラインバンドルで、ネットワークに接続できない Linux 環境への導入に対応</li>
+      <li>ダークモード、Markdown でのチケットコメント編集、コメントへの画像貼り付けに対応</li>
+      <li>Trac の権限に従う MCP サーバーと、SVN コミットをチケットへ自動追記する機能を追加</li>
+      <li>書式ボタンの Tab 順、添付・ソースの行番号やリビジョン列、ソース一覧の Enter 操作など、キーボード操作を改善</li>
+      <li>SQLite のバックアップ・hotcopy に WAL の確定済み更新を含め、<code>convert_db</code> は既存ファイルを上書きしないように変更</li>
+      <li>添付の差し替え・保存失敗時に、成功扱いや DB だけが残る状態を防止</li>
+      <li>チケットのコメント追加で期限・日時が変わる問題、一括編集の不要な通知、検索・タイムライン・SQL レポートのページ移動や出力の不具合を修正</li>
+      <li>SVN の一覧・履歴、MCP のコメント一覧、Wiki 履歴・ページ一覧の性能改善</li>
+    </ul>
+    <p class="fine"><a href="{{ tagUrl }}" rel="noopener">開発版のリリースページ ↗</a></p>
+  </div>
+</section>
+
+<section class="wrap row" id="docs">
+  <div><p class="kicker">ドキュメント</p><h2>導入・移行・更新</h2></div>
+  <div>{{ guideList(site.setupGuides) }}</div>
+</section>
+
+<section class="wrap row" id="optional-guides">
+  <div><p class="kicker">ドキュメント</p><h2>必要な場合だけ有効にする機能</h2></div>
+  <div>
     <p>標準のインストールや移行では有効にしません。導入・移行後に、必要な環境だけで設定します。</p>
     {{ guideList(site.optionalGuides) }}
   </div>
 </section>
 
-<section class="top-section section-muted" id="about">
-  <div class="wrap">
-    <h2>{{ site.name }} でできること</h2>
-    <p class="section-intro">{{ site.name }} は、Web で動く課題管理とプロジェクト管理のツールです。</p>
-    <p>
-      機能の詳細や使い方は、本家 Trac の
-      <a href="https://trac.edgewall.org/wiki/TracGuide" rel="noopener">TracGuide</a>
-      や各種解説ページを参照してください。
-    </p>
-  </div>
-</section>
-
-<section class="top-section" id="license">
-  <div class="wrap">
-    <h2>ライセンス</h2>
-    <p>
-      {{ site.name }} は Modified BSD License で配布されています。全文は
-      <a href="{{ site.repoUrl }}/blob/main/COPYING" rel="noopener">COPYING</a>
-      を参照してください。
-    </p>
-    <div class="copyright-block">
-      <p>Copyright © 2003-2026 Edgewall Software.</p>
-      <p>Copyright © 2026 update it, Inc.</p>
-      <p>All rights reserved.</p>
-    </div>
-  </div>
-</section>
-
-<section class="top-section section-muted" id="links">
-  <div class="wrap">
-    <h2>関連リンク</h2>
+<section class="wrap row" id="links">
+  <div><p class="kicker">関連情報</p><h2>ライセンスと本家 Trac</h2></div>
+  <div>
+    <p id="license">{{ site.name }} は Modified BSD License で配布されています。全文は <a href="{{ site.repoUrl }}/blob/main/COPYING" rel="noopener">COPYING</a> を参照してください。</p>
     <ul class="link-list">
       <li><a href="https://trac.edgewall.org/" rel="noopener">本家 Trac（trac.edgewall.org）</a></li>
       <li><a href="https://trac.edgewall.org/wiki/MailingList" rel="noopener">本家 Trac のメーリングリスト</a></li>
-      <li><a href="{{ site.repoUrl }}" rel="noopener">GitHub リポジトリ</a></li>
-      <li><a href="{{ tagUrl }}" rel="noopener">開発版のリリースページ</a></li>
     </ul>
   </div>
 </section>

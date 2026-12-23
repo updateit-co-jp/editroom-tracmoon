@@ -100,6 +100,9 @@ const templatePages = [
 
 const site = {
   name: 'trac moon',
+  tagline: '課題もWikiも、ひとつの場所で',
+  // Absolute, because link previews do not resolve relative image URLs.
+  url: 'https://updateit-co-jp.github.io/editroom-tracmoon/',
   description: 'update it, Inc. の Trac フォーク版。チケット管理・Wiki・Git / Subversion 連携を、uv と wheel で導入できる形で配布します。',
   repoUrl: 'https://github.com/updateit-co-jp/tracmoon',
   releasesUrl: 'https://github.com/updateit-co-jp/tracmoon/releases',
@@ -147,7 +150,7 @@ function main() {
     const key = join(repoRoot, page.source);
     const html = env.render('page.njk', {
       site,
-      page: { title: page.title, output: page.output, source: page.source },
+      page: { title: page.title, output: page.output, source: page.source, description: page.summary },
       body: rendered[key].body,
     });
     writeFileSync(join(distDir, page.output), html, 'utf-8');
