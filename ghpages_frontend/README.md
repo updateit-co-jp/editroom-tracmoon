@@ -40,4 +40,4 @@ PYTHON=.venv/bin/python pnpm build
 - `ghpages_frontend/**` と `.github/workflows/pages.yml` だけの変更では、push・プルリクエストともに本体の `build` は起動しません。
 - 手動実行は GitHub の Actions 画面から `GitHub Pages` ワークフローの `Run workflow` を使います。
 - 反映の確認は Actions の実行結果と公開 URL の両方で行います。
-- 公開先: https://updateit-co-jp.github.io/tracmoon/
+- 公開先: https://updateit-co-jp.github.io/editroom-tracmoon/
