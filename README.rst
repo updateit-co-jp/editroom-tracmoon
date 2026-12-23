@@ -122,7 +122,7 @@ EDITROOM シリーズ
 アップデイティット株式会社（update it, Inc.）がメンテナンスする OSS です。
 
 * **trac moon** （このリポジトリ）: `公式ページ <https://updateit-co-jp.github.io/editroom-tracmoon/>`__
-* `udi-subclipse <https://github.com/updateit-co-jp/editroom-subclipse>`__: Eclipse 用の Subversion プラグイン（ `公式ページ <https://updateit-co-jp.github.io/editroom-subclipse/>`__ ）
+* `editroom-subclipse <https://github.com/updateit-co-jp/editroom-subclipse>`__: Eclipse 用の Subversion プラグイン（ `公式ページ <https://updateit-co-jp.github.io/editroom-subclipse/>`__ ）
 * `MC-Chappy <https://github.com/updateit-co-jp/editroom-mc-chappy>`__: Eclipse から OpenAI Codex を使うプラグイン（ `公式ページ <https://updateit-co-jp.github.io/editroom-mc-chappy/>`__ ）
 
 本家 Trac

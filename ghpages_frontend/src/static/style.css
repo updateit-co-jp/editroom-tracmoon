@@ -1200,20 +1200,26 @@ main:has(.doc-layout) {
   font-size: 0.88rem;
 }
 
-.footer-inner {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px 40px;
-}
-
+.footer-product,
 .footer-links,
 .footer-copy {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 24px;
+  gap: 4px 24px;
+}
+
+.footer-product {
+  justify-content: space-between;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--color-line);
+  font-size: 0.8rem;
+}
+
+.footer-copy {
+  gap: 0 1em;
+  margin: 0;
 }
 
 .footer-links a {
@@ -1225,31 +1231,44 @@ main:has(.doc-layout) {
   color: var(--color-accent);
 }
 
-.footer-links .footer-name {
-  color: var(--color-text);
-  font-weight: 750;
+/* Shared EDITROOM footer: keep the markup and these rules the same on every EDITROOM site.
+   The supplied SVG follows the page color scheme. */
+.editroom {
+  display: block;
+  font-size: .875rem;
+  font-weight: 400;
+  line-height: 1.5;
 }
-
-.footer-copy {
-  flex-basis: 100%;
-  gap: 0 1em;
-  margin: 0;
-  padding-top: 16px;
-  border-top: 1px solid var(--color-line);
-  font-size: 0.8rem;
-}
-
-/* The supplied SVG follows the page color scheme. */
-.editroom-signature {
-  display: inline-flex;
+.editroom__about,
+.editroom__products {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: .25rem .6rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
-
-.editroom-signature img {
+.editroom__about img {
   display: block;
   width: 6rem;
   height: auto;
+}
+.editroom__products {
+  gap: 0 1rem;
+  margin-top: .35rem;
+}
+.editroom .editroom__products a {
+  display: inline-block;
+  min-height: 0;
+  padding-block: .35rem;
+  color: inherit;
+  font-weight: inherit;
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+.editroom__products a:hover {
+  text-decoration-thickness: 2px;
 }
 
 /* ---------- responsive ---------- */
