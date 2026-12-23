@@ -6,7 +6,7 @@ trac moon
 チケット管理、Wiki、Git / Subversion のリポジトリ連携という Trac の機能はそのままに、
 弊社で使いたい機能を追加したり、セキュリティ対策を追加したりしています。
 
-公式サイト: https://updateit-co-jp.github.io/udi-custom-trac/
+公式サイト: https://updateit-co-jp.github.io/editroom-tracmoon/
 
 本家 Trac とは別の配布物です。本家の情報は https://trac.edgewall.org/ を参照してください。
 
