@@ -1195,68 +1195,61 @@ main:has(.doc-layout) {
   margin-top: auto;
   background: var(--color-surface);
   border-top: 1px solid var(--color-line);
-  padding: 48px 0 40px;
+  padding: 28px 0;
   color: var(--color-muted);
   font-size: 0.88rem;
 }
 
 .footer-inner {
-  display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.4fr);
-  gap: 32px 56px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 40px;
 }
 
-.footer-name {
-  margin: 0 0 0.4em;
-  color: var(--color-text);
-  font-weight: 750;
-}
-
-.footer-desc {
-  margin: 0;
-  max-width: 28em;
-}
-
-.footer-nav {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+.footer-links,
+.footer-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px 24px;
-  align-content: start;
 }
 
-.footer-nav a,
-.footer-oss a {
+.footer-links a {
   color: var(--color-muted);
   text-decoration: none;
 }
 
-.footer-nav a:hover,
-.footer-oss a:hover {
+.footer-links a:hover {
   color: var(--color-accent);
 }
 
-.footer-oss {
-  margin-top: 24px;
-}
-
-.footer-oss ul {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 24px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
+.footer-links .footer-name {
+  color: var(--color-text);
+  font-weight: 750;
 }
 
 .footer-copy {
-  grid-column: 1 / -1;
-  padding-top: 24px;
+  flex-basis: 100%;
+  gap: 0 1em;
+  margin: 0;
+  padding-top: 16px;
   border-top: 1px solid var(--color-line);
   font-size: 0.8rem;
 }
 
-.footer-copy p {
-  margin: 0.2em 0;
+/* The supplied SVG follows the page color scheme. */
+.editroom-signature {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.editroom-signature img {
+  display: block;
+  width: 6rem;
+  height: auto;
 }
 
 /* ---------- responsive ---------- */
@@ -1269,8 +1262,7 @@ main:has(.doc-layout) {
 
 @media (max-width: 1023px) {
   .hero-grid,
-  .split,
-  .footer-inner {
+  .split {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -1339,14 +1331,6 @@ main:has(.doc-layout) {
     width: 34px;
     height: 34px;
     font-size: 0.85rem;
-  }
-
-  .footer-inner {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .footer-nav {
-    grid-template-columns: minmax(0, 1fr);
   }
 
   .doc-body pre,
@@ -1684,23 +1668,4 @@ main:has(.doc-layout) {
     grid-template-columns: minmax(0, 1fr);
     gap: 4px;
   }
-}
-
-/* The supplied SVG follows the page color scheme. */
-.editroom-signature {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: .35rem .55rem;
-  margin: 0 0 .5rem;
-  font-size: .83rem;
-  line-height: 1.35;
-}
-.editroom-signature__mark {
-  display: inline-flex;
-}
-.editroom-signature__mark img {
-  display: block;
-  width: 7rem;
-  height: auto;
 }

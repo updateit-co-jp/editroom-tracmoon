@@ -70,36 +70,24 @@
 
   <footer class="site-footer">
     <div class="wrap footer-inner">
-      <div class="footer-brand">
-        <p class="footer-name">{{ site.name }}</p>
-        <p class="footer-desc">{{ site.description }}</p>
-      </div>
-      <div>
-        <nav class="footer-nav" aria-label="フッターメニュー">
-          <a href="index.html">概要・ダウンロード</a>
-          {% for guide in site.guides %}
-          <a href="{{ guide.output }}">{{ guide.title }}</a>
-          {% endfor %}
-          <a href="{{ site.releasesUrl }}" rel="noopener">GitHub Releases</a>
-          <a href="{{ site.repoUrl }}" rel="noopener">リポジトリ</a>
-        </nav>
-        <nav class="footer-oss" aria-labelledby="footer-oss-label">
-          <p class="editroom-signature">
-            <span class="editroom-signature__mark"><img src="editroom.svg" alt="EDITROOM" width="112" height="29"></span>
-            <span>by update it, Inc.</span>
-          </p>
-          <p class="footer-name" id="footer-oss-label">update it, Inc. がメンテナンスするOSS</p>
-          <ul role="list">
-            <li><a href="https://updateit-co-jp.github.io/editroom-subclipse/" rel="noopener">udi-subclipse</a></li>
-            <li><a href="https://updateit-co-jp.github.io/editroom-mc-chappy/" rel="noopener">MC-Chappy</a></li>
-          </ul>
-        </nav>
-      </div>
-      <div class="footer-copy">
-        <p>Copyright © 2003-2026 Edgewall Software.</p>
-        <p>Copyright © 2026 update it, Inc.</p>
-        <p>All rights reserved.</p>
-      </div>
+      <nav class="footer-links" aria-label="{{ site.name }}">
+        <a class="footer-name" href="index.html">{{ site.name }}</a>
+        <a href="{{ site.releasesUrl }}" rel="noopener">GitHub Releases</a>
+        <a href="{{ site.repoUrl }}" rel="noopener">リポジトリ</a>
+      </nav>
+      <nav class="footer-links" aria-label="update it, Inc. がメンテナンスするOSS">
+        <span class="editroom-signature">
+          <img src="editroom.svg" alt="EDITROOM" width="112" height="29">
+          <span>by update it, Inc.</span>
+        </span>
+        <a href="https://updateit-co-jp.github.io/editroom-subclipse/" rel="noopener">udi-subclipse</a>
+        <a href="https://updateit-co-jp.github.io/editroom-mc-chappy/" rel="noopener">MC-Chappy</a>
+      </nav>
+      <p class="footer-copy">
+        <span>Copyright © 2003-2026 Edgewall Software.</span>
+        <span>Copyright © 2026 update it, Inc.</span>
+        <span>All rights reserved.</span>
+      </p>
     </div>
   </footer>
 
