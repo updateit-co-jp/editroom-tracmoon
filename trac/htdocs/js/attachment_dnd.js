@@ -17,7 +17,7 @@
  *   { href: upload URL, refresh_href: attachment-list URL, max_size: bytes or -1,
  *     token: form token }
  */
-jQuery(function($) {
+Trac.ready(function() {
   var cfg = window.attachment_dnd;
   var target = document.getElementById('attachments');
   if (!cfg || !target || !window.FormData)
@@ -30,6 +30,7 @@ jQuery(function($) {
   var pendingInsertions = 0;
   var pasteAnchors = new Set();
   var pasteValue = "";
+  var inserting = false;
   var inputStart;
   var backwardDelete;
   var composition;
@@ -46,13 +47,22 @@ jQuery(function($) {
   var dragDepth = 0;
   var noticeTimer;
   var refreshRequest;
-  var statusBox = $('<p class="attachment-dnd-status" role="status"></p>')
-    .hide().prependTo(target);
-  var refreshWarning = $('<p class="attachment-dnd-status error" role="status"></p>')
-    .hide().insertAfter(statusBox);
-  var dropHint = $('<p class="attachment-dnd-hint"></p>')
-    .text(_("Drop files here to attach them"))
-    .hide().appendTo(target);
+  var statusBox = createMessage('attachment-dnd-status');
+  target.prepend(statusBox);
+  var refreshWarning = createMessage('attachment-dnd-status error');
+  statusBox.after(refreshWarning);
+  var dropHint = createMessage('attachment-dnd-hint');
+  dropHint.removeAttribute('role');
+  dropHint.textContent = _("Drop files here to attach them");
+  target.append(dropHint);
+
+  function createMessage(className) {
+    var element = document.createElement('p');
+    element.className = className;
+    element.setAttribute('role', 'status');
+    Trac.toggle(element, false);
+    return element;
+  }
 
   function hasFiles(event) {
     var types = event.dataTransfer && event.dataTransfer.types;
@@ -60,12 +70,14 @@ jQuery(function($) {
   }
 
   function setActive(active) {
-    $(zone).toggleClass('attachment-dnd-active', active);
-    dropHint.toggle(active);
+    zone.classList.toggle('attachment-dnd-active', active);
+    Trac.toggle(dropHint, active);
   }
 
   function showNotice(text, isError) {
-    statusBox.toggleClass('error', isError).text(text).show();
+    statusBox.classList.toggle('error', isError);
+    statusBox.textContent = text;
+    Trac.toggle(statusBox, true);
   }
 
   // `fields` are additional form fields (description, author, replace)
@@ -74,7 +86,7 @@ jQuery(function($) {
     clearTimeout(noticeTimer);
     if (fromPanel)
       panelUsed = true;
-    $.each(files, function(i, file) {
+    Array.from(files).forEach(function(file) {
       if (file.size === 0) {
         failures.push(_("Can't upload empty file") + ': ' + file.name);
         if (fromPanel)
@@ -94,10 +106,9 @@ jQuery(function($) {
     uploadNext();
   }
 
-  var insertWarning = $("<p class='attachment-dnd-status error' role='status'></p>")
-    .hide();
+  var insertWarning = createMessage('attachment-dnd-status error');
   if (comment)
-    insertWarning.insertAfter(comment);
+    comment.after(insertWarning);
 
   // Track the original insertion point without putting placeholders in the
   // draft. An edit before it shifts it; typing at it stays after the image.
@@ -167,9 +178,21 @@ jQuery(function($) {
           if (anchor.ambiguous)
             throw new Error();
         }
-        var insertion = $(editor).triggerHandler('trac:attachment-uploaded',
-                       [result, anchor && anchor.offset, anchor && anchor.edited]);
-        if (anchor && insertion) {
+        // The listener in the ticket view reports what it has inserted. An
+        // exception in the listener doesn't propagate to this function.
+        var detail = {result: result, offset: anchor && anchor.offset,
+                      edited: anchor && anchor.edited};
+        inserting = true;
+        try {
+          editor.dispatchEvent(
+            new CustomEvent('trac:attachment-uploaded', {detail: detail}));
+        } finally {
+          inserting = false;
+        }
+        var insertion = detail.insertion;
+        if (!insertion)
+          throw new Error();
+        if (anchor) {
           // Include other images pasted at the same point, in upload order.
           pasteAnchors.forEach(function(other) {
             if (other.offset >= insertion.start)
@@ -178,8 +201,10 @@ jQuery(function($) {
           pasteValue = editor.value;
         }
       } catch (e) {
-        insertWarning.text(_("Attached %(file)s, but could not insert it. Use the attachment menu to insert it without uploading again.",
-                            {file: result.filename})).show();
+        insertWarning.textContent =
+          _("Attached %(file)s, but could not insert it. Use the attachment menu to insert it without uploading again.",
+            {file: result.filename});
+        Trac.toggle(insertWarning, true);
       } finally {
         releasePasteAnchor(anchor);
         pendingInsertions--;
@@ -238,6 +263,9 @@ jQuery(function($) {
                    comment.selectionStart : undefined;
     });
     comment.addEventListener('input', function(event) {
+      // insertUploadedFile() moves the anchors for its own insertion.
+      if (inserting)
+        return;
       if (pasteAnchors.size && !composition && !event.isComposing)
         syncPasteAnchors(backwardDelete ? comment.selectionStart : inputStart);
       inputStart = undefined;
@@ -262,7 +290,7 @@ jQuery(function($) {
       if (pendingInsertions) {
         event.preventDefault();
         event.stopImmediatePropagation();
-        $(this).removeClass('trac-submit-is-disabled').off('submit.prevent-submit');
+        Trac.enableSubmit(comment.form);
         showNotice(_("Wait until the files have been attached."), false);
       }
     }, true);
@@ -313,8 +341,10 @@ jQuery(function($) {
         return;
       }
       showNotice(label, false);
-      var progress = $('<progress max="100" value="0"></progress>')
-        .appendTo(statusBox);
+      var progress = document.createElement('progress');
+      progress.max = 100;
+      progress.value = 0;
+      statusBox.append(progress);
       sendUpload(entry, prepared, progress);
     }).catch(function() {
       // FormData construction or XHR setup can fail before onloadend.
@@ -344,8 +374,8 @@ jQuery(function($) {
     form.append('__FORM_TOKEN', cfg.token);
     form.append('action', 'new');
     form.append('attachment_dnd', '1');
-    $.each(entry.fields, function(name, value) {
-      form.append(name, value);
+    Object.keys(entry.fields).forEach(function(name) {
+      form.append(name, entry.fields[name]);
     });
     form.append('attachment', file, file.name);
 
@@ -356,7 +386,7 @@ jQuery(function($) {
       xhr.timeout = 120000;
     xhr.upload.onprogress = function(event) {
       if (event.lengthComputable)
-        progress.val(Math.round(event.loaded * 100 / event.total));
+        progress.value = Math.round(event.loaded * 100 / event.total);
     };
     var attached = false;
     xhr.onload = function() {
@@ -413,7 +443,7 @@ jQuery(function($) {
       showNotice(failures.join('\n'), true);
     } else {
       showNotice(_("Attached %(count)s file(s)", {count: succeeded}), false);
-      noticeTimer = setTimeout(function() { statusBox.hide(); }, 3000);
+      noticeTimer = setTimeout(function() { Trac.toggle(statusBox, false); }, 3000);
     }
     if (optimized.length)
       statusBox.append(document.createTextNode('\n' + optimized.join('\n')));
@@ -440,7 +470,7 @@ jQuery(function($) {
   function isUploadForm(node) {
     return node.nodeType === 1 &&
            (node.id === 'attachfile' ||
-            $(node).is('form.attachfile-inline'));
+            node.matches('form.attachfile-inline'));
   }
 
   function applyFreshList(html) {
@@ -448,15 +478,15 @@ jQuery(function($) {
     var fresh = doc.getElementById('attachments');
     var freshList = fresh && fresh.querySelector('div.attachments');
     var freshCount = fresh && fresh.querySelector('h3 .trac-count');
-    var currentList = $(target).children('div.attachments').get(0);
+    var currentList = target.querySelector(':scope > div.attachments');
     var anchor = currentList && document.getElementById('attachfile');
     if (!freshList || !freshCount || !anchor || anchor.parentNode !== currentList)
       return false;
-    $.each(Array.prototype.slice.call(currentList.childNodes), function(i, node) {
+    Array.from(currentList.childNodes).forEach(function(node) {
       if (!isUploadForm(node))
         currentList.removeChild(node);
     });
-    $.each(Array.prototype.slice.call(freshList.childNodes), function(i, node) {
+    Array.from(freshList.childNodes).forEach(function(node) {
       if (!isUploadForm(node))
         currentList.insertBefore(document.importNode(node, true), anchor);
     });
@@ -464,12 +494,14 @@ jQuery(function($) {
     var button = document.getElementById('attachfilebutton');
     if (freshButton && button)
       button.value = freshButton.value;
-    $(target).children('h3').find('.trac-count').text(freshCount.textContent);
+    target.querySelectorAll(':scope > h3 .trac-count').forEach(function(count) {
+      count.textContent = freshCount.textContent;
+    });
     return true;
   }
 
-  // Plain fetch(): $.ajax would send X-Requested-With, for which the
-  // ordinary ticket navigation returns a preview fragment for that header.
+  // Don't send X-Requested-With: the ordinary ticket navigation returns a
+  // preview fragment for that header.
   function refreshList() {
     if (refreshRequest)
       refreshRequest.abort();
@@ -485,7 +517,7 @@ jQuery(function($) {
       return response.text();
     }).then(function(html) {
       if (applyFreshList(html))
-        refreshWarning.hide();
+        Trac.toggle(refreshWarning, false);
       else
         showRefreshWarning();
     }).catch(function(error) {
@@ -498,9 +530,9 @@ jQuery(function($) {
   }
 
   function showRefreshWarning() {
-    refreshWarning
-      .text(_("Could not refresh the attachment list. Reload the page to update it."))
-      .show();
+    refreshWarning.textContent =
+      _("Could not refresh the attachment list. Reload the page to update it.");
+    Trac.toggle(refreshWarning, true);
   }
 
   // Never let the browser open a file that is dropped outside the zone
@@ -508,19 +540,20 @@ jQuery(function($) {
   // in the attachment list, which is replaced after an upload, so the
   // handlers are delegated from the stable #attachments element.
   function panel() {
-    return $(target).find('form.attachfile-inline');
+    return target.querySelector('form.attachfile-inline');
   }
 
   // After a partial failure, leave only the files that were not uploaded
   // selected, so that sending the panel again does not duplicate them.
   function keepUnsentFiles() {
-    var input = panel().find('input[type=file]').get(0);
+    var form = panel();
+    var input = form && form.querySelector('input[type=file]');
     if (!input || !panelDone.length)
       return;
     try {
       var transfer = new DataTransfer();
-      $.each(input.files, function(i, file) {
-        if ($.inArray(file, panelDone) === -1)
+      Array.from(input.files).forEach(function(file) {
+        if (panelDone.indexOf(file) === -1)
           transfer.items.add(file);
       });
       input.files = transfer.files;
@@ -532,31 +565,45 @@ jQuery(function($) {
   // While files from the panel are being uploaded the panel is locked, so
   // that it cannot be submitted twice, edited or reset; the completion
   // handling then always applies to the form as it was submitted.
+  var panelBusy = false;
+
   function setPanelBusy(busy) {
-    panel().data('busy', busy).find(':input').prop('disabled', busy);
+    panelBusy = busy;
+    var form = panel();
+    if (form)
+      form.querySelectorAll('input, select, textarea, button')
+        .forEach(function(control) { control.disabled = busy; });
   }
 
   function closePanel(reset) {
     var form = panel();
-    if (reset && form.length)
-      form[0].reset();
-    form.prop('hidden', true);
+    if (!form)
+      return;
+    if (reset)
+      form.reset();
+    form.hidden = true;
   }
 
-  $(target).on('submit', '#attachfile', function(event) {
+  target.addEventListener('click', function(event) {
+    if (event.target.closest('.attachfile-cancel'))
+      closePanel(true);
+  });
+
+  target.addEventListener('submit', function(event) {
     var form = panel();
-    if (!form.length)
+    if (!form)
       return;  // fall back to the separate attachment page
+    if (event.target.id === 'attachfile') {
+      event.preventDefault();
+      form.hidden = !form.hidden;
+      if (!form.hidden)
+        form.querySelector('input[type=file]').focus();
+      return;
+    }
+    if (event.target !== form)
+      return;
     event.preventDefault();
-    form.prop('hidden', !form.prop('hidden'));
-    if (!form.prop('hidden'))
-      form.find('input[type=file]').focus();
-  }).on('click', '.attachfile-cancel', function() {
-    closePanel(true);
-  }).on('submit', 'form.attachfile-inline', function(event) {
-    event.preventDefault();
-    var form = this;
-    if ($(form).data('busy'))
+    if (panelBusy)
       return;
     var files = form.elements['attachment'].files;
     if (!files || !files.length) {
@@ -564,7 +611,7 @@ jQuery(function($) {
       return;
     }
     var fields = {};
-    $.each(['description', 'author'], function(i, name) {
+    ['description', 'author'].forEach(function(name) {
       if (form.elements[name])
         fields[name] = form.elements[name].value;
     });
@@ -576,43 +623,50 @@ jQuery(function($) {
 
   // The file input of the inline panel, if `node` is it or its label
   function fileFieldAt(node) {
-    var label = $(node).closest('form.attachfile-inline label');
-    var input = $(node).is('input[type=file]') ? $(node) :
-                label.find('input[type=file]');
-    return input.length ? input.get(0) : null;
+    if (node.nodeType !== Node.ELEMENT_NODE)
+      node = node.parentElement;  // Firefox can report a text node
+    if (node.matches('input[type=file]'))
+      return node;
+    var label = node.closest('form.attachfile-inline label');
+    return label && label.querySelector('input[type=file]');
   }
 
-  $(window).on('dragover drop', function(event) {
-    if (hasFiles(event.originalEvent))
-      event.preventDefault();
+  ['dragover', 'drop'].forEach(function(type) {
+    window.addEventListener(type, function(event) {
+      if (hasFiles(event))
+        event.preventDefault();
+    });
   });
 
-  $(zone).on('dragenter', function(event) {
-    if (!hasFiles(event.originalEvent))
+  zone.addEventListener('dragenter', function(event) {
+    if (!hasFiles(event))
       return;
     event.preventDefault();
     dragDepth++;
     setActive(true);
-  }).on('dragover', function(event) {
-    if (!hasFiles(event.originalEvent))
+  });
+  zone.addEventListener('dragover', function(event) {
+    if (!hasFiles(event))
       return;
     event.preventDefault();
-    event.originalEvent.dataTransfer.dropEffect = 'copy';
-  }).on('dragleave', function(event) {
-    if (!hasFiles(event.originalEvent))
+    event.dataTransfer.dropEffect = 'copy';
+  });
+  zone.addEventListener('dragleave', function(event) {
+    if (!hasFiles(event))
       return;
     dragDepth--;
     if (dragDepth <= 0) {
       dragDepth = 0;
       setActive(false);
     }
-  }).on('drop', function(event) {
-    if (!hasFiles(event.originalEvent))
+  });
+  zone.addEventListener('drop', function(event) {
+    if (!hasFiles(event))
       return;
     event.preventDefault();
     dragDepth = 0;
     setActive(false);
-    var files = event.originalEvent.dataTransfer.files;
+    var files = event.dataTransfer.files;
     if (!files || !files.length)
       return;
     // Dropped on the file field of the inline panel: only select the
@@ -622,7 +676,7 @@ jQuery(function($) {
       if (input.disabled)
         return;
       input.files = files;
-      $(input).trigger('change');
+      input.dispatchEvent(new Event('change', {bubbles: true}));
       return;
     }
     if (event.target === comment && !comment.disabled && !comment.readOnly)

@@ -12,7 +12,7 @@
  * is not submitted automatically. Dropping a file outside the page content
  * never makes the browser open it.
  */
-jQuery(function($) {
+Trac.ready(function() {
   var form = document.getElementById('attachment');
   var input = form && form.querySelector('input[type=file][name=attachment]');
   if (!input)
@@ -20,15 +20,20 @@ jQuery(function($) {
 
   var zone = document.getElementById('content') || document.body;
   var dragDepth = 0;
-  var hint = $('<p class="attachment-dnd-hint"></p>')
-    .text(_("Drop a file here to select it"))
-    .hide().prependTo(form);
+  var hint = document.createElement('p');
+  hint.className = 'attachment-dnd-hint';
+  hint.textContent = _("Drop a file here to select it");
+  Trac.toggle(hint, false);
+  form.prepend(hint);
 
   var limit = parseInt(input.getAttribute('data-max-size'), 10);
   if (limit > 0 && window.tracOptimizeAttachmentImage && window.DataTransfer) {
     var submit = form.querySelector('input.trac-disable-on-submit');
-    var status = $('<p class="attachment-dnd-status" role="status"></p>')
-      .hide().insertAfter($(input).closest('label'));
+    var status = document.createElement('p');
+    status.className = 'attachment-dnd-status';
+    status.setAttribute('role', 'status');
+    Trac.toggle(status, false);
+    input.closest('label').after(status);
     var selected, working = false;
 
     function prepare() {
@@ -49,11 +54,12 @@ jQuery(function($) {
             throw new Error();
           selected = null;
           submit.disabled = false;
-          status.text(_("An optimized copy of %(file)s will be uploaded (%(before)s → %(after)s bytes).",
-                        {file: file.name, before: file.size, after: copy.size}));
+          status.textContent =
+            _("An optimized copy of %(file)s will be uploaded (%(before)s → %(after)s bytes).",
+              {file: file.name, before: file.size, after: copy.size});
         }).catch(function() {
           if (selected === file)
-            status.text(_("File exceeds the maximum attachment size"));
+            status.textContent = _("File exceeds the maximum attachment size");
         }).finally(function() {
           working = false;
           if (selected !== file)
@@ -61,15 +67,17 @@ jQuery(function($) {
         });
     }
 
-    $(input).on('change', function() {
+    input.addEventListener('change', function() {
       selected = null;
-      status.hide().empty();
+      Trac.toggle(status, false);
+      status.textContent = '';
       var file = input.files && input.files[0];
       if (!file || file.size <= limit || !/\.(?:jpe?g|png)$/i.test(file.name))
         return;
       selected = file;
-      status.text(_("Optimizing image…")).show();
-      // The layout also toggles this button in a change handler.
+      status.textContent = _("Optimizing image…");
+      Trac.toggle(status, true);
+      // trac.js also toggles this button in a change handler.
       Promise.resolve().then(function() {
         if (selected) {
           submit.disabled = true;
@@ -88,7 +96,7 @@ jQuery(function($) {
       }
       event.preventDefault();
       event.stopImmediatePropagation();
-      $(form).removeClass('trac-submit-is-disabled').off('submit.prevent-submit');
+      Trac.enableSubmit(form);
     }, true);
   }
 
@@ -98,42 +106,47 @@ jQuery(function($) {
   }
 
   function setActive(active) {
-    $(zone).toggleClass('attachment-dnd-active', active);
-    hint.toggle(active);
+    zone.classList.toggle('attachment-dnd-active', active);
+    Trac.toggle(hint, active);
   }
 
   // Never let the browser open a file that is dropped outside the zone
-  $(window).on('dragover drop', function(event) {
-    if (hasFiles(event.originalEvent))
-      event.preventDefault();
+  ['dragover', 'drop'].forEach(function(type) {
+    window.addEventListener(type, function(event) {
+      if (hasFiles(event))
+        event.preventDefault();
+    });
   });
 
-  $(zone).on('dragenter', function(event) {
-    if (!hasFiles(event.originalEvent))
+  zone.addEventListener('dragenter', function(event) {
+    if (!hasFiles(event))
       return;
     event.preventDefault();
     dragDepth++;
     setActive(true);
-  }).on('dragover', function(event) {
-    if (!hasFiles(event.originalEvent))
+  });
+  zone.addEventListener('dragover', function(event) {
+    if (!hasFiles(event))
       return;
     event.preventDefault();
-    event.originalEvent.dataTransfer.dropEffect = 'copy';
-  }).on('dragleave', function(event) {
-    if (!hasFiles(event.originalEvent))
+    event.dataTransfer.dropEffect = 'copy';
+  });
+  zone.addEventListener('dragleave', function(event) {
+    if (!hasFiles(event))
       return;
     dragDepth--;
     if (dragDepth <= 0) {
       dragDepth = 0;
       setActive(false);
     }
-  }).on('drop', function(event) {
-    if (!hasFiles(event.originalEvent))
+  });
+  zone.addEventListener('drop', function(event) {
+    if (!hasFiles(event))
       return;
     event.preventDefault();
     dragDepth = 0;
     setActive(false);
-    var files = event.originalEvent.dataTransfer.files;
+    var files = event.dataTransfer.files;
     if (!files || !files.length)
       return;
     // The input accepts a single file: use the first one
@@ -144,6 +157,6 @@ jQuery(function($) {
     } catch (e) {
       input.files = files;
     }
-    $(input).trigger('change');
+    input.dispatchEvent(new Event('change', {bubbles: true}));
   });
 });

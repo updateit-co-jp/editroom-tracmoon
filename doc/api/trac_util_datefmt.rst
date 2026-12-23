@@ -62,15 +62,15 @@ Formatting and parsing according to user preferences:
 .. autofunction	:: user_time
 
 
-jQuery UI datepicker helpers
-----------------------------
+Date picker helpers
+--------------------
 
-.. autofunction	:: get_date_format_jquery_ui
-.. autofunction	:: get_time_format_jquery_ui
-.. autofunction	:: get_day_names_jquery_ui
-.. autofunction	:: get_first_week_day_jquery_ui
-.. autofunction	:: get_month_names_jquery_ui
-.. autofunction	:: get_timezone_list_jquery_ui
+.. autofunction	:: get_date_format_date_picker
+.. autofunction	:: get_time_format_date_picker
+.. autofunction	:: get_day_names_date_picker
+.. autofunction	:: get_first_week_day_date_picker
+.. autofunction	:: get_month_names_date_picker
+.. autofunction	:: get_timezone_list_date_picker
 
 
 Timezone utilities

@@ -22,14 +22,16 @@
     # block head
     ${ super() }
     <script>
-      jQuery(function($){
-        $("span.foldable").enableFolding(true);
-        $("#trac-toggle-description").click(function() {
-          if ($(this).checked())
-            $("div.description").parent().removeClass("collapsed");
-          else
-            $("div.description").parent().addClass("collapsed");
-        });
+      Trac.ready(function() {
+        Trac.enableFolding("span.foldable", true);
+        const toggle = document.getElementById("trac-toggle-description");
+        if (toggle)
+          toggle.addEventListener("click", () => {
+            document.querySelectorAll("div.description").forEach(description => {
+              description.parentElement.classList.toggle("collapsed",
+                                                         !toggle.checked);
+            });
+          });
       });
     </script>
     # endblock head

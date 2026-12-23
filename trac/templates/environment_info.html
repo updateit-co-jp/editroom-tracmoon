@@ -23,13 +23,15 @@
   # if system_info:
   <div id="systeminfo">
     <script>
-      jQuery(function ($) {
-        $("#systeminfo table")
-          .before("<p>User Agent: <code>" + navigator.userAgent + "</code></p>")
-          .append("<tr><th>jQuery</th><td>" + $().jquery + "</td></tr>" +
-                  "<tr><th>jQuery UI</th><td>" + $.ui.version + "</td></tr>" +
-                  "<tr><th>jQuery Timepicker</th><td>" + $.timepicker.version +
-                  "</td></tr>");
+      Trac.ready(function() {
+        const table = document.querySelector("#systeminfo table");
+        if (!table)
+          return;
+        const agent = document.createElement("p");
+        const code = document.createElement("code");
+        code.textContent = navigator.userAgent;
+        agent.append("User Agent: ", code);
+        table.before(agent);
       });
     </script>
 

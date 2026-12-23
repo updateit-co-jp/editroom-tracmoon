@@ -793,9 +793,6 @@ def send_internal_error(env, req, exc_info):
                                % (k, (v.replace('\n', '` [[br]] `') if v
                                       else _('N/A')))
                                for k, v in env.system_info)
-            sys_info += "|| '''`jQuery`''' || `#JQUERY#` ||\n" \
-                        "|| '''`jQuery UI`''' || `#JQUERYUI#` ||\n" \
-                        "|| '''`jQuery Timepicker`''' || `#JQUERYTP#` ||\n"
             enabled_plugins = "".join("|| '''`%s`''' || `%s` ||\n"
                                       % (p['name'], p['version'] or _('N/A'))
                                       for p in plugins)
@@ -854,8 +851,6 @@ User agent: `#USER_AGENT#`
             'tracker': tracker, 'tracker_args': tracker_args,
             'description': description, 'description_en': description_en}
 
-    if env:
-        Chrome(env).add_jquery_ui(req)
     _send_error(req, sys.exc_info(), status=500, env=env, data=data)
 
 

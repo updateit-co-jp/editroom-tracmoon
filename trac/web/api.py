@@ -67,10 +67,6 @@ class IRequestHandler(Interface):
     return an HTML document and `data` dictionary for rendering the document,
     and must not require that `match_request` be called prior to
     `process_request`.
-
-    The boolean property `jquery_noconflict` determines whether jQuery's
-    `noConflict` mode will be activated by the handler, and defaults to
-    `False`.
     """
 
     def match_request(req):

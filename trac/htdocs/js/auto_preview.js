@@ -21,13 +21,6 @@
     for (const input of inputs)
       for (const event of events.split(" "))
         input.addEventListener(event, trigger);
-    // The Markdown editor and plug-ins still emit jQuery-only input/change
-    // events. A browser event has already reached the native listener.
-    if (window.jQuery)
-      window.jQuery(inputs).on(events, function(event) {
-        if (!event.originalEvent)
-          trigger();
-      });
   }
 
   function request(href, method, fields, success, failure) {
@@ -181,30 +174,13 @@
   function showOnPreview(target) {
     const containers = elements(target);
     return function(textarea, text, rendered) {
-      // The existing server appends jQuery.loadScript/loadStyleSheet
-      // instructions for Wiki processors. Keep their loader when installed.
-      if (window.jQuery && /<script\b/i.test(rendered))
-        window.jQuery(containers).html(rendered);
-      else
-        for (const container of containers)
-          container.innerHTML = rendered;
+      // The server appends Trac.loadScript/loadStyleSheet instructions
+      // for Wiki processors, which have to be executed.
+      for (const container of containers)
+        Trac.setHTML(container, rendered);
       show(containers, !!text);
     };
   }
 
   window.TracPreview = {autoSubmit, autoPreview, showOnPreview};
-  // Keep the existing plug-in entry points and chaining behavior optional.
-  if (window.jQuery) {
-    const $ = window.jQuery;
-    $.fn.autoSubmit = function(args, update, busy) {
-      return $(autoSubmit(this, args, update, busy));
-    };
-    $.fn.autoPreview = function(href, args, update) {
-      autoPreview(this, href, args, update);
-      return this;
-    };
-    $.fn.showOnPreview = function() {
-      return showOnPreview(this);
-    };
-  }
 })();

@@ -26,7 +26,7 @@ from trac.prefs.api import IPreferencePanelProvider
 from trac.util import as_int, resource_filename
 from trac.util.html import tag
 from trac.util.translation import _, cleandoc_
-from trac.web.chrome import Chrome, ITemplateProvider, add_notice
+from trac.web.chrome import ITemplateProvider, add_notice, add_script
 from trac.web.session import get_session_attribute
 from trac.wiki.macros import WikiMacroBase
 
@@ -121,7 +121,7 @@ class NotificationPreferences(Component):
             'adverb_labels': {'always': _("Notify"),
                               'never': _("Never notify")}
         }
-        Chrome(self.env).add_jquery_ui(req)
+        add_script(req, 'common/js/sortable.js')
         return 'prefs_notification.html', dict(data=data)
 
     # ITemplateProvider methods

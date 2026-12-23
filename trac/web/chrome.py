@@ -59,11 +59,11 @@ from trac.util.text import (exception_to_unicode, is_obfuscated,
                             unicode_quote_plus)
 from trac.util.datefmt import (
     pretty_timedelta, datetime_now, format_datetime, format_date, format_time,
-    from_utimestamp, http_date, utc, get_date_format_jquery_ui, is_24_hours,
-    get_time_format_jquery_ui, user_time, get_month_names_jquery_ui,
-    get_day_names_jquery_ui, get_timezone_list_jquery_ui,
-    get_first_week_day_jquery_ui, get_timepicker_separator_jquery_ui,
-    get_period_names_jquery_ui, localtz)
+    from_utimestamp, http_date, utc, get_date_format_date_picker, is_24_hours,
+    get_time_format_date_picker, user_time, get_month_names_date_picker,
+    get_day_names_date_picker, get_timezone_list_date_picker,
+    get_first_week_day_date_picker, get_timepicker_separator_date_picker,
+    get_period_names_date_picker, localtz)
 from trac.util.translation import _, get_available_locales
 from trac.web.api import IRequestHandler, HTTPNotFound
 from trac.web.href import Href
@@ -160,7 +160,7 @@ def add_link(req, rel, href, title=None, mimetype=None, classname=None,
 _DARK_STYLESHEETS = {
     'common/css/%s.css' % name for name in (
         'admin', 'browser', 'changeset', 'code', 'diff', 'flatpickr',
-        'jquery-ui-addons', 'prefs', 'report', 'roadmap', 'search', 'ticket',
+        'prefs', 'report', 'roadmap', 'search', 'ticket',
         'timeline', 'trac', 'wiki')
 }
 _DARK_MEDIA = 'screen and (prefers-color-scheme: dark)'
@@ -369,7 +369,7 @@ def chrome_info_script(req, use_late=None):
         script_data.update(chrome.get('script_data', {}))
 
     content = []
-    content.extend('jQuery.loadStyleSheet(%s, %s, %s, %s);' %
+    content.extend('Trac.loadStyleSheet(%s, %s, %s, %s);' %
                    (to_js_string(link['href']), to_js_string(link['type']),
                     to_js_string(link.get('media') or ''),
                     presentation.to_json('data-trac-dark-stylesheet' in link))
@@ -383,8 +383,8 @@ def chrome_info_script(req, use_late=None):
     for script in scripts:
         attrs = script['attrs']
         fragment.append(tag.script(
-            'jQuery.loadScript(%s, %s)' % (to_js_string(attrs['src']),
-                                           to_js_string(attrs.get('type')))))
+            'Trac.loadScript(%s, %s)' % (to_js_string(attrs['src']),
+                                         to_js_string(attrs.get('type')))))
 
     return fragment
 
@@ -524,45 +524,6 @@ class Chrome(Component):
         """Optional external stylesheet URL starting with `https://`,
         `http://` or `//`. Set the corresponding font family options to
         select fonts defined by the stylesheet.""")
-
-    jquery_location = Option('trac', 'jquery_location', '',
-        """Location of the jQuery !JavaScript library (version %(version)s).
-
-        An empty value loads jQuery from the copy bundled with Trac.
-
-        Alternatively, jQuery could be loaded from a CDN, for example:
-        http://code.jquery.com/jquery-%(version)s.min.js,
-        http://ajax.aspnetcdn.com/ajax/jQuery/jquery-%(version)s.min.js or
-        https://ajax.googleapis.com/ajax/libs/jquery/%(version)s/jquery.min.js.
-
-        (''since 1.0'')""", doc_args={'version': '3.6.4'})
-
-    jquery_ui_location = Option('trac', 'jquery_ui_location', '',
-        """Location of the jQuery UI !JavaScript library (version %(version)s).
-
-        An empty value loads jQuery UI from the copy bundled with Trac.
-
-        Alternatively, jQuery UI could be loaded from a CDN, for example:
-        https://ajax.googleapis.com/ajax/libs/jqueryui/%(version)s/jquery-ui.min.js
-        or
-        http://ajax.aspnetcdn.com/ajax/jquery.ui/%(version)s/jquery-ui.min.js.
-
-        (''since 1.0'')""", doc_args={'version': '1.13.3'})
-
-    jquery_ui_theme_location = Option('trac', 'jquery_ui_theme_location', '',
-        """Location of the theme to be used with the jQuery UI !JavaScript
-        library (version %(version)s).
-
-        An empty value loads the custom Trac jQuery UI theme from the copy
-        bundled with Trac.
-
-        Alternatively, a jQuery UI theme could be loaded from a CDN, for
-        example:
-        https://ajax.googleapis.com/ajax/libs/jqueryui/%(version)s/themes/start/jquery-ui.css
-        or
-        http://ajax.aspnetcdn.com/ajax/jquery.ui/%(version)s/themes/start/jquery-ui.css.
-
-        (''since 1.0'')""", doc_args={'version': '1.13.3'})
 
     mainnav = ConfigSection('mainnav', """Configures the main navigation bar,
         which by default contains //Wiki//, //Timeline//, //Roadmap//,
@@ -859,11 +820,6 @@ class Chrome(Component):
         add_link(req, 'help', req.href.wiki('TracGuide'))
         add_stylesheet(req, 'common/css/trac.css')
         self._prepare_fonts(req)
-        add_script(req, self.jquery_location or 'common/js/jquery.js')
-        # Only activate noConflict mode if requested to by the handler
-        if handler is not None and \
-                getattr(handler.__class__, 'jquery_noconflict', False):
-            add_script(req, 'common/js/noconflict.js')
         add_script(req, 'common/js/babel.js')
         if req.locale is not None and str(req.locale) != 'en_US':
             add_script(req, 'common/js/messages/%s.js' % req.locale)
@@ -1278,17 +1234,6 @@ class Chrome(Component):
         add_script_data(req, auto_preview_timeout=auto_preview_timeout,
                         form_token=req.form_token)
 
-    def add_jquery_ui(self, req):
-        """Add a reference to the jQuery UI script and link the stylesheet."""
-        add_script(req, self.jquery_ui_location
-                        or 'common/js/jquery-ui.js')
-        add_stylesheet(req, self.jquery_ui_theme_location
-                            or 'common/css/jquery-ui/jquery-ui.css')
-        add_script(req, 'common/js/jquery-ui-addons.js')
-        add_stylesheet(req, 'common/css/jquery-ui-addons.css')
-        add_script_data(req, jquery_ui=self._date_picker_data(req))
-        add_script(req, 'common/js/jquery-ui-i18n.js')
-
     def add_date_picker(self, req):
         """Load the picker for Trac's date and datetime text fields."""
         add_stylesheet(req, 'common/css/flatpickr.css')
@@ -1303,21 +1248,20 @@ class Chrome(Component):
         tzoffset = now.strftime('%z')
         default_timezone = (-1 if tzoffset.startswith('-') else 1) * \
                            (int(tzoffset[1:3]) * 60 + int(tzoffset[3:5]))
-        timezone_list = get_timezone_list_jquery_ui(now) \
+        timezone_list = get_timezone_list_date_picker(now) \
                         if is_iso8601 else None
         return {
-            'month_names': get_month_names_jquery_ui(req),
-            'day_names': get_day_names_jquery_ui(req),
-            'date_format': get_date_format_jquery_ui(req.lc_time),
-            'time_format': get_time_format_jquery_ui(req.lc_time),
+            'month_names': get_month_names_date_picker(req),
+            'day_names': get_day_names_date_picker(req),
+            'date_format': get_date_format_date_picker(req.lc_time),
+            'time_format': get_time_format_date_picker(req.lc_time),
             'ampm': not is_24_hours(req.lc_time),
-            'period_names': get_period_names_jquery_ui(req),
-            'first_week_day': get_first_week_day_jquery_ui(req),
-            'timepicker_separator': get_timepicker_separator_jquery_ui(req),
+            'period_names': get_period_names_date_picker(req),
+            'first_week_day': get_first_week_day_date_picker(req),
+            'timepicker_separator': get_timepicker_separator_date_picker(req),
             'show_timezone': is_iso8601,
             'default_timezone': default_timezone,
             'timezone_list': timezone_list,
-            'timezone_iso8601': is_iso8601,
         }
 
     # Template data (Jinja2)

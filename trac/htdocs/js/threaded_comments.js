@@ -22,114 +22,139 @@
    children. Likewise, when switching away from 'threaded' to a linear
    order, the changes without comments need to be hidden again.
  */
-jQuery(function($){
-  var comments = null;
-  var order = null;
-  var form = $("#prefs");
-  var $trac_comments_order = form.find("input[name='trac-comments-order']");
+Trac.ready(() => {
+  const form = document.getElementById("prefs");
+  const changelog = document.getElementById("changelog");
+  const orders = Array.from(
+    form.querySelectorAll("input[name='trac-comments-order']"));
+  const showPropChanges =
+    document.getElementById("trac-show-property-changes-toggle");
+  const showComments = document.getElementById("trac-show-comments-toggle");
+  let comments = [];
+  let order = null;
+
+  function getChanges() {
+    return Array.from(document.querySelectorAll("div.change"));
+  }
 
   // "Show property changes" control
-  var $show_prop_changes = $("#trac-show-property-changes-toggle");
-  var applyShowPropertyChanges = function() {
-    if ($show_prop_changes.is(':checked')) {
-      // Simply show all
-      $("div.change .changes").show();
-      $("div.change").show();
-    } else {
-      // Hide the property changes, except for new changes, and attachments
-      $("div.change:not(.trac-new):not(:has(.trac-field-attachment)) .changes").hide();
-      // And only hide completely the changes which are not new, have no attachments and no comments
-      $("div.change:not(.trac-new):not(:has(.trac-field-attachment)):not(:has(.comment))").hide();
-    }
-  };
-
-  // "Show comments" control
-  var $show_comments = $("#trac-show-comments-toggle");
-  var applyShowComments = function () {
-    if ($show_comments.is(':checked'))
-      $("#changelog .comment, #changelog .trac-lastedit").show();
-    else
-      $("#changelog .comment, #changelog .trac-lastedit").hide();
-  };
-
-  // "Oldest first", "Newest first", and "Threaded", the comments order controls
-  window.applyCommentsOrder = function(new_order) {
-    $trac_comments_order.val([new_order]);
-    applyOrder(new_order);
-  }
-  var applyOrder = function(new_order) {
-    applyShowPropertyChanges();
-    applyShowComments();
-    order = new_order;
-    if (order == 'newest') {
-      var $changelog = $("#changelog");
-      $changelog.addClass("trac-most-recent-first");
-      $changelog.append($("div.change").get().reverse());
-    } else if (order == 'threaded') {
-      comments = $("div.change");
-      $(".trac-in-reply-to, .trac-follow-ups", comments).hide();
-      comments.each(function() {
-        var children = $("a.follow-up", this).map(function() {
-          var cnum = $(this).attr("href").replace('#comment:', '');
-          return $('[id^="trac-change-' + cnum + '-"]').get(0);
-        });
-        if (children.length) {
-          var ul = $('<ul class="children"></ul>').appendTo(this);
-          children.appendTo(ul).wrap('<li class="child"></li>');
+  function applyShowPropertyChanges() {
+    for (const change of getChanges()) {
+      // Never hide the new changes and attachments. Only hide completely
+      // the other changes if they have no comments.
+      const keep = showPropChanges.checked ||
+                   change.classList.contains("trac-new") ||
+                   change.querySelector(".trac-field-attachment");
+      if (keep) {
+        if (showPropChanges.checked) {
+          Trac.toggle(change.querySelectorAll(".changes"), true);
+          Trac.toggle(change, true);
         }
-      });
-    }
-    if (order !== 'newest')
-      $("#changelog").removeClass("trac-most-recent-first");
-  };
-  var unapplyOrder = function() {
-    if (order == 'newest') {
-      $("#changelog").append($("div.change").get().reverse());
-    } else if (order == 'threaded') {
-      if (comments.length) {
-        $(".trac-in-reply-to, .trac-follow-ups", comments).show();
-        var $changelog = $("#changelog");
-        $changelog.append(comments);
-        $("ul.children", $changelog).remove();
+      } else {
+        Trac.toggle(change.querySelectorAll(".changes"), false);
+        if (!change.querySelector(".comment"))
+          Trac.toggle(change, false);
       }
     }
+  }
+
+  // "Show comments" control
+  function applyShowComments() {
+    Trac.toggle("#changelog .comment, #changelog .trac-lastedit",
+                showComments.checked);
+  }
+
+  // "Oldest first", "Newest first", and "Threaded", the comments order controls
+  window.applyCommentsOrder = function(newOrder) {
+    orders.forEach(input => { input.checked = input.value === newOrder; });
+    applyOrder(newOrder);
   };
 
+  function toggleReplyLinks(visible) {
+    for (const comment of comments)
+      Trac.toggle(comment.querySelectorAll(".trac-in-reply-to, .trac-follow-ups"),
+                  visible);
+  }
+
+  function applyOrder(newOrder) {
+    applyShowPropertyChanges();
+    applyShowComments();
+    order = newOrder;
+    changelog.classList.toggle("trac-most-recent-first", order === "newest");
+    if (order === "newest") {
+      changelog.append(...getChanges().reverse());
+    } else if (order === "threaded") {
+      comments = getChanges();
+      toggleReplyLinks(false);
+      for (const comment of comments) {
+        const children = Array.from(comment.querySelectorAll("a.follow-up"))
+          .map(link => {
+            const cnum = link.getAttribute("href").replace("#comment:", "");
+            return document.querySelector(
+              '[id^="trac-change-' + CSS.escape(cnum) + '-"]');
+          }).filter(Boolean);
+        if (!children.length)
+          continue;
+        const list = document.createElement("ul");
+        list.className = "children";
+        for (const child of children) {
+          const item = document.createElement("li");
+          item.className = "child";
+          item.append(child);
+          list.append(item);
+        }
+        comment.append(list);
+      }
+    }
+  }
+
+  function unapplyOrder() {
+    if (order === "newest") {
+      changelog.append(...getChanges().reverse());
+    } else if (order === "threaded") {
+      toggleReplyLinks(true);
+      changelog.append(...comments);
+      changelog.querySelectorAll("ul.children").forEach(list => list.remove());
+    }
+  }
+
   // Only propose "Threaded" if there are replies
-  if ($("a.follow-up").length)
-    $('#trac-threaded-toggle').show();
+  if (document.querySelector("a.follow-up"))
+    Trac.toggle("#trac-threaded-toggle", true);
   else if (comments_prefs.comments_order == 'threaded')
     comments_prefs.comments_order = 'oldest';
 
   // Helper for saving preferences in user's session
-  var savePrefs = function(key, value) {
-    var data = {
-      save_prefs: true,
-      __FORM_TOKEN: form_token
-    };
-    data[key] = value;
-    $.ajax({ url: form.attr('action'), type: 'POST', data: data, dataType: 'text' });
-  };
+  function savePrefs(key, value) {
+    const data = {save_prefs: true, __FORM_TOKEN: form_token, [key]: value};
+    fetch(form.getAttribute("action"), {
+      method: "POST", body: new URLSearchParams(data),
+      credentials: "same-origin",
+      headers: {"X-Requested-With": "XMLHttpRequest"}
+    }).catch(error => console.warn("Could not save the preference", error));
+  }
 
   // Set "Show property changes" preference to the radio button
-  $show_prop_changes.prop('checked', comments_prefs.show_prop_changes == 'true');
-  $show_prop_changes.click(function() {
+  showPropChanges.checked = comments_prefs.show_prop_changes == 'true';
+  showPropChanges.addEventListener("click", () => {
     applyShowPropertyChanges();
-    savePrefs('ticket_show_prop_changes', $show_prop_changes.is(':checked'));
+    savePrefs('ticket_show_prop_changes', showPropChanges.checked);
   });
 
   // Set "Show comments" preference to the radio button
-  $show_comments.prop('checked', comments_prefs.show_comments == 'true');
-  $show_comments.click(function () {
+  showComments.checked = comments_prefs.show_comments == 'true';
+  showComments.addEventListener("click", () => {
     applyShowComments();
-    savePrefs('ticket_show_comments', $show_comments.is(':checked'));
+    savePrefs('ticket_show_comments', showComments.checked);
   });
 
   // Apply comments order and "Show" preferences
   applyCommentsOrder(comments_prefs.comments_order);
-  $trac_comments_order.change(function() {
-    unapplyOrder();
-    applyOrder($trac_comments_order.filter(":checked").val());
-    savePrefs('ticket_comments_order', order);
+  orders.forEach(input => {
+    input.addEventListener("change", () => {
+      unapplyOrder();
+      applyOrder(input.value);
+      savePrefs('ticket_comments_order', order);
+    });
   });
 });

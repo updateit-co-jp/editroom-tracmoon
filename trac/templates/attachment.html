@@ -35,9 +35,9 @@
     ${ super() }
     #   if preview:
     <script>
-      jQuery(function($) {
-        $('#preview table.code').enableCollapsibleColumns(
-          $('#preview table.code thead th.content'));
+      Trac.ready(function() {
+        Trac.enableCollapsibleColumns('#preview table.code',
+                                      '#preview table.code thead th.content');
       });
     </script>
     #   endif

@@ -6,7 +6,7 @@
  */
 
 /* Apply before the stylesheets load so stored choices don't flash the
- * system theme. This script doesn't depend on jQuery or on the footer. */
+ * system theme. This script doesn't depend on the footer. */
 (function () {
   "use strict";
 

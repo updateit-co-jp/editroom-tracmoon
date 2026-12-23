@@ -1095,6 +1095,9 @@ class TicketModule(Component):
         # users who may attach
         new_att = ticket.resource.child(AttachmentModule(self.env).realm)
         if ticket.id is not None and 'ATTACHMENT_CREATE' in req.perm(new_att):
+            # The scripts run in this order: wrap the comment field before
+            # the warning is placed next to it.
+            Chrome(self.env).add_textarea_grips(req)
             add_script(req, 'common/js/attachment_image.js')
             add_script(req, 'common/js/attachment_dnd.js')
             add_script_data(req, {'attachment_dnd': {

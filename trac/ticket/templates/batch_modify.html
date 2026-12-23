@@ -16,7 +16,7 @@
   ${jmacros.form_token_input()}
 
   <script>
-    jQuery(function($) {
+    Trac.ready(function() {
       initializeBatch();
       TracPreview.autoPreview("#batchmod_value_comment", "${href.wiki_render()}", {
           realm: "ticket"

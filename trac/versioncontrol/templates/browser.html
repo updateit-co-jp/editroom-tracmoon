@@ -43,31 +43,25 @@
     #   endif
 
     <script>
-      jQuery(function($) {
-        $(".trac-toggledeleted").show().click(function() {
-                  $(this).siblings().find(".trac-deleted").toggle();
-                  return false;
-        }).click();
-        $("#jumploc input").hide();
-        $("#jumploc select").change(function () {
-          this.parentNode.parentNode.submit();
+      Trac.ready(function() {
+        Trac.enableToggleDeleted();
+        Trac.toggle("#jumploc input", false);
+        document.querySelectorAll("#jumploc select").forEach(select => {
+          select.addEventListener("change", () => select.form.submit());
         });
 
       # if dir or repo:
-          /* browsers using old WebKits have issues with expandDir... */
-          var webkit_rev = /AppleWebKit\/(\d+)/.exec(navigator.userAgent);
-          if ( !webkit_rev || (521 - webkit_rev[1]).toString()[0] == "-" )
-            enableExpandDir(null, $("table.dirlist tr"), {
-                action: 'inplace',
-                range_min_secs: '${dir.range_min_secs}',
-                range_max_secs: '${dir.range_max_secs}'
-            });
+          enableExpandDir(null, document.querySelectorAll("table.dirlist tr"), {
+              action: 'inplace',
+              range_min_secs: '${dir.range_min_secs}',
+              range_max_secs: '${dir.range_max_secs}'
+          });
       # elif file:
       #   if file.annotate == 'blame':
             enableBlame(${to_json(href.changeset() + '/')|safe}, ${to_json(reponame)|safe}, ${to_json(path)|safe});
       #   endif
-          $('#preview table.code').enableCollapsibleColumns(
-             $('#preview table.code thead th.content'));
+          Trac.enableCollapsibleColumns('#preview table.code',
+                                        '#preview table.code thead th.content');
       # endif
       });
     </script>

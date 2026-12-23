@@ -38,9 +38,9 @@ from trac.util.text import (escape_spreadsheet_cell, exception_to_unicode,
 from trac.util.translation import _, tag_
 from trac.web.api import HTTPBadRequest, IRequestHandler, RequestDone
 from trac.web.chrome import (Chrome, INavigationContributor, add_ctxtnav,
-                             add_link, add_notice, add_script_data,
-                             add_stylesheet, add_warning, auth_link,
-                             web_context)
+                             add_link, add_notice, add_script,
+                             add_script_data, add_stylesheet, add_warning,
+                             auth_link, web_context)
 from trac.wiki import IWikiSyntaxProvider, WikiParser
 
 
@@ -693,7 +693,7 @@ class ReportModule(Component):
                         arg_values[attrs['name']] = attrs['options']
                 if arg_values:
                     add_script_data(req, arg_values=arg_values)
-                    Chrome(self.env).add_jquery_ui(req)
+                    add_script(req, 'common/js/autocomplete.js')
             if missing_args:
                 add_warning(req, _(
                     'The following arguments are missing: %(args)s',

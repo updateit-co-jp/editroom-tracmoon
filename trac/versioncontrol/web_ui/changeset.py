@@ -1253,7 +1253,7 @@ class AnyDiffModule(Component):
         else:
             data.update(old_path=req.args.get('old_path'), old_rev=old_rev)
 
-        Chrome(self.env).add_jquery_ui(req)
+        add_script(req, 'common/js/autocomplete.js')
         add_stylesheet(req, 'common/css/diff.css')
         return 'diff_form.html', data
 

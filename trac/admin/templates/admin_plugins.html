@@ -47,21 +47,20 @@
         });
       }, {once: true});
 
-      jQuery(function($) {
-        $("h3.foldable").enableFolding(true, true);
-        $("p.foldable").enableFolding(true, false);
-        $("thead .trac-toggler a").each(function() {
-          $(this).attr("href", "").click(function() {
-            var td = $(this).closest("table").find("tbody td");
-            var a = td.find(".trac-toggler a");
-            if ($(this).text() == "+") {
-              td.removeClass("collapsed");
-              a.text("&ndash;");
-            } else {
-              td.addClass("collapsed");
-              a.text("+");
-            }
-            return false;
+      Trac.ready(function() {
+        Trac.enableFolding("h3.foldable", true, true);
+        Trac.enableFolding("p.foldable", true, false);
+        document.querySelectorAll("thead .trac-toggler a").forEach(toggle => {
+          toggle.addEventListener("click", event => {
+            event.preventDefault();
+            const cells = toggle.closest("table").querySelectorAll("tbody td");
+            const expand = toggle.textContent === "+";
+            cells.forEach(cell => {
+              cell.classList.toggle("collapsed", !expand);
+              cell.querySelectorAll(".trac-toggler a").forEach(link => {
+                link.textContent = expand ? "\u2013" : "+";
+              });
+            });
           });
         });
       });

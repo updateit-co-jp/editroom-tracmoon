@@ -27,17 +27,13 @@ history and logs, available at https://trac.edgewall.org/.
 
     #   if show_args_form:
     <script>
-      jQuery(function($) {
-        var reportfilters = $("#reportfilters");
-        reportfilters.find("legend").enableFolding(false);
-        reportfilters.find("input").each(function() {
-          var arg = this.name.toLowerCase();
-          if (arg in arg_values) {
-            $(this).autocomplete({
-              source: arg_values[arg],
-              minLength: 0
-            })
-          }
+      Trac.ready(function() {
+        Trac.enableFolding("#reportfilters legend", false);
+        document.querySelectorAll("#reportfilters input").forEach(input => {
+          const arg = input.name.toLowerCase();
+          if (arg in arg_values)
+            TracAutocomplete.attach(input,
+                                    {source: arg_values[arg], minLength: 0});
         });
       });
     </script>

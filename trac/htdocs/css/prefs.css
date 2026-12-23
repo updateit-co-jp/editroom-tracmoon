@@ -57,5 +57,7 @@
 }
 
 table.subscription-rules { border-collapse: collapse }
-table.subscription-rules .ui-sortable .rule-label { cursor: move }
-table.subscription-rules .ui-sortable-helper { opacity: 0.2; alpha(opacity=20) }
+table.subscription-rules .trac-sortable .rule-label {
+ cursor: move;
+ touch-action: none;
+}

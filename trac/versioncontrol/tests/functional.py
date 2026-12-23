@@ -548,65 +548,78 @@ class TestBlameWhileLoading(FunctionalTestCaseSetup):
     def runTest(self):
         """Only the selected revision can update the annotation panel."""
         _load_browser_script(self, 'blame.js')
-        result = b.driver.execute_script("""
-            const $ = window.jQuery;
+        result = b.driver.execute_async_script("""
+            const done = arguments[0];
             const requests = [];
-            const get = $.get;
-            const table = $('<table class="code"><tbody></tbody></table>')
-                .appendTo('body');
-            for (const rev of [1, 2, 1]) {
-                table.find('tbody').append('<tr><th class="blame r' + rev +
-                    '"><a href="/changeset/' + rev + '/file">' + rev +
-                    '</a></th></tr>');
-            }
-            const select = n => table.find('th').eq(n).click();
+            const original = window.fetch;
+            const table = document.createElement('table');
+            table.className = 'code';
+            table.innerHTML = '<tbody>' + [1, 2, 1].map(rev =>
+                `<tr><th class="blame r${rev}"><a href="/changeset/${rev}/file">`
+                + `${rev}</a></th></tr>`).join('') + '</tbody>';
+            document.body.append(table);
+            const select = n => table.querySelectorAll('th')[n].click();
+            const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+            const resolve = (n, text) => {
+                // Unlike a real Response, this settles within microtasks.
+                requests[n].resolve({ok: true,
+                                     text: () => Promise.resolve(text)});
+                return settle();
+            };
+            const reject = n => {
+                requests[n].reject(new Error());
+                return settle();
+            };
             const state = () => [
-                $('body > .message:visible > .embedded').text(),
-                table.find('tr').map((i, row) => $(row).hasClass('hilite'))
-                    .get()
+                Array.from(document.querySelectorAll(
+                    'body > .message > .embedded'))
+                    .filter(Trac.isVisible).map(el => el.textContent).join(''),
+                Array.from(table.rows,
+                           row => row.classList.contains('hilite'))
             ];
-            try {
-                $.get = (url, params, success) => {
-                    const request = $.Deferred().done(success);
-                    // Deliver late replies even if cancellation was requested.
-                    request.abort = () => {};
-                    requests.push(request);
-                    return request;
-                };
+            async function run() {
+                // Deliver late replies even if cancellation was requested.
+                window.fetch = () => new Promise((resolve, reject) => {
+                    requests.push({resolve, reject});
+                });
                 enableBlame('/changeset/', '', '/file');
                 select(0);
                 select(1);
-                requests[1].resolve('second');
-                requests[0].resolve('first');
+                await resolve(1, 'second');
+                await resolve(0, 'first');
                 const latest = state();
                 select(0);
                 select(0);
-                requests[2].resolve('cancelled');
+                await resolve(2, 'cancelled');
                 const cancelled = state();
                 select(0);
-                requests[3].reject();
+                await reject(3);
                 const failed = state();
                 select(0);
-                requests[4].resolve('retry');
+                await resolve(4, 'retry');
                 const retry = state();
-                $('body > .message .inlinebuttons input').click();
+                document.querySelector(
+                    'body > .message .inlinebuttons input').click();
                 const closed = state();
                 select(2);
                 const reopened = state();
                 select(1);
                 select(0);
                 select(1);
-                requests[5].resolve('stale second');
-                requests[6].reject();
+                await resolve(5, 'stale second');
+                await reject(6);
                 const waiting = state();
-                requests[7].resolve('new second');
+                await resolve(7, 'new second');
                 return {latest, cancelled, failed, retry, closed, reopened,
                         waiting, current: state(), count: requests.length};
-            } finally {
-                $.get = get;
-                table.remove();
-                $('body > .message').remove();
             }
+            run().catch(String).then(result => {
+                window.fetch = original;
+                table.remove();
+                document.querySelectorAll('body > .message')
+                        .forEach(message => message.remove());
+                done(result);
+            });
         """)
         empty = ['', [False, False, False]]
         first = ['retry', [True, False, True]]
@@ -638,23 +651,27 @@ class TestBlamePaths(FunctionalTestCaseSetup):
             with self.subTest(repo=repo, href=href):
                 request = b.driver.execute_script("""
                     const [repo, href] = arguments;
-                    const $ = window.jQuery, get = $.get;
-                    const table = $('<table class="code"><tbody><tr>'
-                        + '<th class="blame r1"><a>1</a></th>'
-                        + '</tr></tbody></table>').appendTo('body');
+                    const original = window.fetch;
+                    const table = document.createElement('table');
+                    table.className = 'code';
+                    table.innerHTML = '<tbody><tr><th class="blame r1">'
+                        + '<a>1</a></th></tr></tbody>';
+                    document.body.append(table);
                     try {
-                        table.find('a').attr('href', '/changeset/1'
-                            + (href ? '/' + href : ''));
+                        table.querySelector('a').setAttribute('href',
+                            '/changeset/1' + (href ? '/' + href : ''));
                         let request;
-                        $.get = (url, params) => {
-                            request = [url, params.annotate];
-                            return $.Deferred().reject();
+                        window.fetch = url => {
+                            const [path, query] = url.split('?');
+                            request = [path, new URLSearchParams(query)
+                                             .get('annotate')];
+                            return Promise.reject(new Error());
                         };
                         enableBlame('/changeset/', repo, '100%.txt');
-                        table.find('th').click();
+                        table.querySelector('th').click();
                         return request;
                     } finally {
-                        $.get = get;
+                        window.fetch = original;
                         table.remove();
                     }
                 """, repo, href)
@@ -666,62 +683,76 @@ class TestDirectoryExpandWhileLoading(FunctionalTestCaseSetup):
     def runTest(self):
         """Folding a pending directory keeps its late rows hidden."""
         _load_browser_script(self, 'expand_dir.js')
-        states = b.driver.execute_script("""
-            const $ = window.jQuery;
+        states = b.driver.execute_async_script("""
+            const done = arguments[0];
             const requests = [];
-            const ajax = $.ajax;
-            const table = $('<table><tbody><tr id="parent"><td class="name">'
-                + '<a class="dir" href="/browser/folder">folder</a>'
-                + '</td></tr></tbody></table>').appendTo('body');
-            const row = table.find('#parent');
-            try {
-                $.ajax = settings => requests.push(settings);
-                enableExpandDir(null, row, {});
-                const expander = row.find('.expander');
-                const toggle = () => toggleDir(expander, {}, []);
+            const original = window.fetch;
+            const table = document.createElement('table');
+            const body = table.createTBody();
+            document.body.append(table);
+            const addRow = name => {
+                const row = body.insertRow();
+                row.innerHTML = '<td class="name"><a class="dir" href="/browser/'
+                    + name + '">' + name + '</a></td>';
+                enableExpandDir(null, [row], {});
+                return row;
+            };
+            const toggle = row =>
+                toggleDir(row.querySelector('.expander'), {}, []);
+            const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+            const reply = (n, html) => {
+                // Unlike a real Response, this settles within microtasks.
+                requests[n].resolve({ok: true,
+                                     text: () => Promise.resolve(html)});
+                return settle();
+            };
+            async function run() {
+                window.fetch = () => new Promise((resolve, reject) => {
+                    requests.push({resolve, reject});
+                });
                 const states = [];
-                toggle();
-                states.push(row.next().is(':visible'));
-                toggle();
-                states.push(row.next().is(':visible'));
-                requests[0].success(
+                const row = addRow('folder');
+                toggle(row);
+                states.push(Trac.isVisible(row.nextElementSibling));
+                toggle(row);
+                states.push(Trac.isVisible(row.nextElementSibling));
+                await reply(0,
                     '<tr class="loaded-child"><td class="name">child</td></tr>');
-                states.push(table.find('.loaded-child').is(':visible'));
-                toggle();
-                states.push(table.find('.loaded-child').is(':visible'), requests.length);
+                const child = table.querySelector('.loaded-child');
+                states.push(Trac.isVisible(child));
+                toggle(row);
+                states.push(Trac.isVisible(child), requests.length);
 
-                const another = $('<tr><td class="name">'
-                    + '<a class="dir" href="/browser/other">other</a>'
-                    + '</td></tr>').appendTo(table.find('tbody'));
-                enableExpandDir(null, another, {});
-                const second = another.find('.expander');
-                toggleDir(second, {}, []);
-                toggleDir(second, {}, []);
-                requests[1].error();
-                toggleDir(second, {}, []);
+                const second = addRow('other');
+                toggle(second);
+                toggle(second);
+                requests[1].reject(new Error());
+                await settle();
+                toggle(second);
                 states.push(requests.length);
-                requests[2].success('  ');
-                states.push(another.next().text().includes('(empty)'));
-                toggleDir(second, {}, []);
-                states.push(another.next().is(':visible'));
-                const bad = $('<tr><td class="name">'
-                    + '<a class="dir" href="/browser/bad">bad</a>'
-                    + '</td></tr>').appendTo(table.find('tbody'));
-                enableExpandDir(null, bad, {});
-                const third = bad.find('.expander');
-                toggleDir(third, {}, []);
-                requests[3].success('[unexpected proxy response');
-                states.push(bad.next().hasClass('error'),
-                            bad.next().find('.loading').length === 0);
-                toggleDir(third, {}, []);
-                toggleDir(third, {}, []);
-                requests[4].success('<tr class="retried"><td>ok</td></tr>');
-                states.push(bad.next().hasClass('retried'));
+                await reply(2, '  ');
+                states.push(second.nextElementSibling.textContent
+                                  .includes('(empty)'));
+                toggle(second);
+                states.push(Trac.isVisible(second.nextElementSibling));
+                const third = addRow('bad');
+                toggle(third);
+                await reply(3, '[unexpected proxy response');
+                states.push(
+                    third.nextElementSibling.classList.contains('error'),
+                    !third.nextElementSibling.querySelector('.loading'));
+                toggle(third);
+                toggle(third);
+                await reply(4, '<tr class="retried"><td>ok</td></tr>');
+                states.push(
+                    third.nextElementSibling.classList.contains('retried'));
                 return states;
-            } finally {
-                $.ajax = ajax;
-                table.remove();
             }
+            run().catch(String).then(states => {
+                window.fetch = original;
+                table.remove();
+                done(states);
+            });
         """)
         self.assertEqual([True, False, False, True, 1, 3, True, False,
                           True, True, True],
@@ -749,32 +780,35 @@ class TestDirectoryExpandFromFragment(FunctionalTestCaseSetup):
                 ('C%23%2F%E6%97%A5%2B', []),
                 ('C%23/%', [])):
             with self.subTest(fragment=fragment):
-                state = b.driver.execute_script("""
-                    const $ = window.jQuery;
-                    const url = location.href, ajax = $.ajax;
-                    const table = $('<table><tbody>'
+                state = b.driver.execute_async_script("""
+                    const [fragment, done] = arguments;
+                    const url = location.href, original = window.fetch;
+                    const table = document.createElement('table');
+                    table.innerHTML = '<tbody>'
                         + '<tr><td class="name"><a class="dir" href="C%23">'
                         + 'C#</a></td></tr>'
                         + '<tr><td class="name"><a class="dir" href="C%2523">'
-                        + 'C%23</a></td></tr></tbody></table>').appendTo('body');
-                    const rows = table.find('tr'), requests = [];
-                    try {
-                        history.replaceState(history.state, '',
-                                             '#' + arguments[0]);
-                        $.ajax = settings => {
-                            requests.push(settings.url);
-                            if (requests.length === 1)
-                                settings.success('<tr><td class="name">'
-                                    + '<a class="dir" href="C%23/%E6%97%A5%2B">'
-                                    + '日+</a></td></tr>');
-                        };
-                        enableExpandDir(null, rows, {});
-                        return [rows.find('.expander').length, requests];
-                    } finally {
+                        + 'C%23</a></td></tr></tbody>';
+                    document.body.append(table);
+                    const rows = Array.from(table.rows), requests = [];
+                    const base = new URL('.', location.href).pathname;
+                    history.replaceState(history.state, '', '#' + fragment);
+                    window.fetch = url => {
+                        requests.push(url.pathname.slice(base.length));
+                        return requests.length > 1 ? new Promise(() => {}) :
+                            Promise.resolve(new Response(
+                                '<tr><td class="name">'
+                                + '<a class="dir" href="C%23/%E6%97%A5%2B">'
+                                + '日+</a></td></tr>'));
+                    };
+                    enableExpandDir(null, rows, {});
+                    setTimeout(() => {
                         history.replaceState(history.state, '', url);
-                        $.ajax = ajax;
+                        window.fetch = original;
                         table.remove();
-                    }
+                        done([rows.filter(row => row.querySelector('.expander'))
+                                  .length, requests]);
+                    }, 50);
                 """, fragment)
                 self.assertEqual([2, expected], state)
 

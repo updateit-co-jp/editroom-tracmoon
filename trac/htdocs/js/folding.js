@@ -6,46 +6,47 @@
  * COPYING and is available at https://trac.edgewall.org/wiki/TracLicense.
  */
 
-(function($){
+(() => {
 
-  $.fn.enableFolding = function(autofold, snap) {
-    var fragId = document.location.hash;
-    if (fragId && /^#no\d+$/.test(fragId))
-      fragId = parseInt(fragId.substr(3));
-    if (snap === undefined)
-      snap = false;
+  function enableFolding(target, autofold, snap) {
+    const match = /^#no(\d+)$/.exec(document.location.hash);
+    const fragId = match ? Number(match[1]) : null;
 
-    var count = 1;
-    return this.each(function() {
+    Trac.elements(target).forEach((element, index) => {
+      const count = index + 1;
       // Use first child <a> as a trigger, or generate a trigger from the text
-      var trigger = $(this).children("a").eq(0);
-      if (trigger.length === 0) {
-        trigger = $("<a" + (snap? " id='no" + count + "'": "")
-            + " href='#no" + count + "'></a>");
-        trigger.html($(this).html());
-        $(this).text("");
-        $(this).append(trigger);
+      let trigger = element.querySelector(":scope > a");
+      if (!trigger) {
+        trigger = document.createElement("a");
+        if (snap)
+          trigger.id = "no" + count;
+        trigger.setAttribute("href", "#no" + count);
+        trigger.append(...element.childNodes);
+        element.append(trigger);
       }
 
-      trigger.click(function() {
-        var div = $(this.parentNode.parentNode).toggleClass("collapsed");
-        return snap && !div.hasClass("collapsed");
+      const container = trigger.parentNode.parentNode;
+      trigger.addEventListener("click", event => {
+        const collapsed = container.classList.toggle("collapsed");
+        if (!snap || collapsed)
+          event.preventDefault();
       });
-      if (autofold && (count !== fragId))
-        trigger.parents().eq(1).addClass("collapsed");
-      count++;
+      if (autofold && count !== fragId)
+        container.classList.add("collapsed");
     });
-  };
+  }
 
   // Keep the column headings and line links, but let keyboard users
   // skip the links by hiding their column from the preview header.
-  $.fn.enableCollapsibleColumns = function(recovery_area) {
-    const areas = $(recovery_area);
-    this.find("thead th").not(areas).each(function() {
-      const header = this;
+  function enableCollapsibleColumns(tables, recoveryAreas) {
+    const areas = Trac.elements(recoveryAreas);
+    const headers = Trac.elements(tables)
+      .flatMap(table => Array.from(table.querySelectorAll("thead th")))
+      .filter(header => !areas.includes(header));
+    headers.forEach(header => {
       const table = header.closest("table");
       const area = areas.length === 1 ? areas[0] :
-        areas.filter((_, cell) => cell.closest("table") === table)[0];
+        areas.find(cell => cell.closest("table") === table);
       if (!area || header.querySelector("button, a"))
         return;
 
@@ -87,6 +88,8 @@
       header.addEventListener("click", () => setHidden(true));
       restore.addEventListener("click", () => setHidden(false));
     });
-  };
+  }
 
-})(jQuery);
+  Object.assign(Trac, {enableFolding, enableCollapsibleColumns});
+
+})();

@@ -49,55 +49,77 @@
 
     <meta name="ROBOTS" content="NOINDEX, NOFOLLOW" />
     <script>
-      jQuery(function($) {
-        $("#text").blur(function() {
-          $("#scroll_bar_pos").val(this.scrollTop);
-        }).get(0).scrollTop = $("#scroll_bar_pos").val();
-        $("#editrows").change(function() {
-          resizeTextArea("text", this.options[this.selectedIndex].value);
+      Trac.ready(function() {
+        const text = document.getElementById("text");
+        const scrollBarPos = document.getElementById("scroll_bar_pos");
+        text.addEventListener("blur", () => {
+          scrollBarPos.value = text.scrollTop;
         });
-        $("#sidebyside").change(function() {
-          $("#edit input[type=submit][name=preview]").click();
+        text.scrollTop = scrollBarPos.value;
+        const editRows = document.getElementById("editrows");
+        if (editRows)
+          editRows.addEventListener("change", () => {
+            resizeTextArea("text", editRows.value);
+          });
+        document.getElementById("sidebyside").addEventListener("change", () => {
+          document.querySelector("#edit input[type=submit][name=preview]").click();
         });
         # if sidebyside:
-          function editorHeight() {
-            return $("#text").closest("fieldset").innerHeight();
+          const preview = document.getElementById("preview");
+          const fieldset = text.closest("fieldset");
+
+          function getEdges(element, properties) {
+            const style = getComputedStyle(element);
+            return properties.reduce(
+              (sum, name) => sum + parseFloat(style[name]), 0);
           }
-          function previewHeight() {
-            return $("#preview").innerHeight();
+          function getHeight(element) {
+            return element.clientHeight -
+                   getEdges(element, ["paddingTop", "paddingBottom"]);
           }
-          var preview_pad = previewHeight() - $("#preview").height();
-          var editor_pad = editorHeight() - $("#text").height();
+          function setHeight(element, height) {
+            if (getComputedStyle(element).boxSizing === "border-box")
+              height += getEdges(element, ["paddingTop", "paddingBottom",
+                                           "borderTopWidth",
+                                           "borderBottomWidth"]);
+            element.style.height = height + "px";
+          }
+
+          const preview_pad = preview.clientHeight - getHeight(preview);
+          const editor_pad = fieldset.clientHeight - getHeight(text);
           function autoResizeText() {
-            $("#preview").height(0); // neutralize preview
-            $("#text").height("auto"); // adapt textarea to its content
-            var text_height = $("#text").prop("scrollHeight");
-            var wikipage_height = $("#preview").height();
+            setHeight(preview, 0); // neutralize preview
+            text.style.height = "auto"; // adapt textarea to its content
+            const text_height = text.scrollHeight;
+            const wikipage_height = getHeight(preview);
             if (wikipage_height > text_height) {
               // expand #text to its natural height and adapt #preview to it
-              $("#text").height(text_height).css("overflow-y", "hidden");
-              $("#preview").height(Math.max(16, editorHeight() - preview_pad));
+              setHeight(text, text_height);
+              text.style.overflowY = "hidden";
+              setHeight(preview,
+                        Math.max(16, fieldset.clientHeight - preview_pad));
             } else {
               // expand .trac-content to its natural height and adapt #text to it
-              $("#preview").height("auto");
-              $("#text").height(Math.max(16, previewHeight() - editor_pad))
-                .css("overflow-y", "auto");
+              preview.style.height = "auto";
+              setHeight(text,
+                        Math.max(16, preview.clientHeight - editor_pad));
+              text.style.overflowY = "auto";
             }
           }
           autoResizeText();
-          $(window).resize(autoResizeText);
+          window.addEventListener("resize", autoResizeText);
         # endif
         # if sidebyside and not diff:
           TracPreview.autoPreview("#text", "${href.wiki_render()}", {
               realm: "${page.resource.realm}",
               id: ${to_json(page.resource.id)|safe}
-            }, function(textarea, text, rendered) {
-              var window_scroll_top = $(window).scrollTop();
-              var editor_scroll_top = $("#text").scrollTop();
-              $("#preview .trac-content").html(rendered);
+            }, function(textarea, source, rendered) {
+              const window_scroll_top = window.scrollY;
+              const editor_scroll_top = text.scrollTop;
+              Trac.setHTML(preview.querySelector(".trac-content"), rendered);
               autoResizeText();
-              $(window).scrollTop(window_scroll_top);
-              $("#text").scrollTop(editor_scroll_top);
+              window.scrollTo(window.scrollX, window_scroll_top);
+              text.scrollTop = editor_scroll_top;
           });
         # endif
       });

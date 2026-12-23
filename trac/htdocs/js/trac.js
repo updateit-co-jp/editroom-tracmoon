@@ -49,10 +49,19 @@
   }, {once: true});
 })();
 
-(function($){
+(() => {
 
   if (typeof _ == 'undefined')
     babel.Translations.load({}).install();
+
+  // Call the listener when the document is parsed, or now if it already is.
+  function ready(listener) {
+    if (document.readyState === "loading")
+      document.addEventListener("DOMContentLoaded", () => listener(),
+                                {once: true});
+    else
+      listener();
+  }
 
   function copyCodeWithSelection(text) {
     // Ordinary HTTP origins cannot use the Clipboard API. Run this
@@ -109,7 +118,7 @@
                                 ? line + "\n" : line).join("");
   }
 
-  $(function() {
+  ready(function() {
     const selector = "pre.wiki, .wiki-code > .code > pre, " +
                      ".wiki-code > table.code";
     const enhanced = new WeakSet();
@@ -205,269 +214,276 @@
     }).observe(document.body, {childList: true, subtree: true});
   });
 
-  $.fn.addAnchor = function(title) {
+  // Accept a selector, an element or a collection of elements.
+  function elements(target) {
+    if (typeof target === "string")
+      return Array.from(document.querySelectorAll(target));
+    return target && target.nodeType ? [target] : Array.from(target || []);
+  }
+
+  function isVisible(element) {
+    return element.getClientRects().length > 0;
+  }
+
+  // Show or hide elements, also those hidden by a style sheet.
+  function toggle(target, visible) {
+    for (const element of elements(target)) {
+      element.style.display = visible ? "" : "none";
+      if (visible && getComputedStyle(element).display === "none")
+        element.style.display = "revert";
+    }
+  }
+
+  function highlight(target, duration = 1000) {
+    for (const element of elements(target))
+      element.animate([{backgroundColor: "var(--tm-highlight, #ffb)"}, {}],
+                      {duration});
+  }
+
+  function parseHTML(html) {
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    return template.content;
+  }
+
+  // Scripts in parsed HTML are inert. Replace them, once the nodes are
+  // in the document, by copies that the browser executes.
+  function runScripts(root) {
+    const scripts = root.matches("script") ? [root] :
+                    root.querySelectorAll("script");
+    for (const script of scripts) {
+      const copy = document.createElement("script");
+      for (const {name, value} of script.attributes)
+        copy.setAttribute(name, value);
+      copy.textContent = script.textContent;
+      script.replaceWith(copy);
+    }
+  }
+
+  function setHTML(element, html) {
+    element.innerHTML = html;
+    runScripts(element);
+  }
+
+  function replaceWithHTML(element, html) {
+    const fragment = parseHTML(html);
+    const added = Array.from(fragment.children);
+    element.replaceWith(fragment);
+    added.forEach(runScripts);
+  }
+
+  function addAnchors(target, title) {
     title = title || _("Link here");
-    return this.filter("*[id]").each(function() {
-      $("<a class='anchor'> \u00B6</a>").attr("href", "#" + this.id)
-        .attr("title", title).appendTo(this);
-    });
-  };
-
-  $.fn.checked = function(checked) {
-    if (checked == undefined) { // getter
-      if (!this.length) return false;
-      return this.get(0).checked;
-    } else { // setter
-      return this.each(function() {
-        this.checked = checked;
-      });
+    for (const element of elements(target)) {
+      if (!element.id)
+        continue;
+      const anchor = document.createElement("a");
+      anchor.className = "anchor";
+      anchor.textContent = " \u00B6";
+      anchor.setAttribute("href", "#" + element.id);
+      anchor.title = title;
+      element.append(anchor);
     }
-  };
+  }
 
-  $.fn.exclusiveOnClick = function(selector) {
-    var $container = $(this);
-    $container.on("click", selector,
-      function(event) {
-        if (!event.metaKey && !event.altKey)
-          return;
-        var clicked;
-        if (this.tagName === "LABEL") {
-          if (this.htmlFor) {
-            clicked = document.getElementById(this.htmlFor);
-          } else {
-            clicked = this.children[0];
-          }
-        } else {
-          clicked = this;
-        }
-        var $clicked = $(clicked);
-        $container.find(":checkbox").not(clicked).prop("checked", false);
-        $clicked.prop("checked", true);
-      }).mousedown(function(event) {
-        if (event.metaKey || event.altKey) {
-          event.preventDefault(); // Prevent border on Firefox.
-        }
-      });
-  };
-
-  // Conditionally disable the submit button. Returns a jQuery object.
-  $.fn.disableSubmit = function(determinant) {
-    determinant = $(determinant);
-    var subject = $(this);
-    var isDisabled;
-    if (determinant.is("input:checkbox")) {
-      isDisabled = function () {
-          return determinant.filter(":checked").length === 0;
-      }
-    } else if (determinant.is("input:file")) {
-      isDisabled = function () {
-          return !determinant.val();
-      }
-    } else {
-      return subject;
-    }
-    function toggleDisabled() {
-      subject.prop("disabled", isDisabled);
-      if (subject.prop("disabled")) {
-        subject.attr("title", _("At least one item must be selected"))
-      } else {
-        subject.removeAttr("title");
-      }
-    }
-    determinant.change(toggleDisabled);
-    toggleDisabled();
-    return subject;
-  };
-
-  $.fn.enable = function(enabled) {
-    if (enabled == undefined) enabled = true;
-    return this.each(function() {
-      this.disabled = !enabled;
-      var label = $(this).parents("label");
-      if (!label.length && this.id) {
-        label = $("label[for='" + this.id + "']");
-      }
-      if (!enabled) {
-        label.addClass("disabled");
-      } else {
-        label.removeClass("disabled");
-      }
-    });
-  };
-
-  $.fn.getAbsolutePos = function() {
-    return this.map(function() {
-      var left = this.offsetLeft;
-      var top = this.offsetTop;
-      var parent = this.offsetParent;
-      while (parent) {
-        left += parent.offsetLeft;
-        top += parent.offsetTop;
-        parent = parent.offsetParent;
-      }
-      return {left: left, top: top};
-    });
-  };
-
-  $.fn.scrollToTop = function() {
-    return this.each(function() {
-      scrollTo(0, $(this).getAbsolutePos()[0].top);
-      return false;
-    });
-  };
-
-  // Disable the form's submit action after the submit button is pressed by
-  // replacing it with a handler that cancels the action. The handler is
-  // removed when navigating away from the page so that the action will
-  // be enabled when using the back button to return to the page.
-  $.fn.disableOnSubmit = function() {
-    this.click(function() {
-      var form = $(this).closest("form");
-      if (form.hasClass("trac-submit-is-disabled")) {
-        form.on("submit.prevent-submit", function() {
-          return false;
-        });
-        $(window).on("unload", function() {
-          form.off("submit.prevent-submit");
-        });
-      } else {
-        form.addClass("trac-submit-is-disabled");
-        $(window).on("unload", function() {
-          form.removeClass("trac-submit-is-disabled");
-        })
-      }
-    });
-  };
-
-  $.loadStyleSheet = function(href, type, media, dark) {
-    type = type || "text/css";
-    $(function() {
-      var link;
-      $("link[rel=stylesheet]").each(function() {
-        if (this.getAttribute("href") === href) {
-          if (this.disabled)
-            this.disabled = false;
-          link = this;
-          return false;
-        }
-      });
-      if (link !== undefined)
+  // Select only the clicked checkbox when a modifier key is pressed.
+  function exclusiveOnClick(container, selector) {
+    container.addEventListener("click", event => {
+      const target = event.target.closest(selector);
+      if (!target || !container.contains(target) ||
+          !event.metaKey && !event.altKey)
         return;
-      if (document.createStyleSheet && !media && !dark) { // MSIE
-        document.createStyleSheet(href);
-      } else {
-        link = $("<link>", {rel: "stylesheet", type: type, href: href});
-        if (media)
-          link.attr("media", media);
-        if (dark)
-          link.attr("data-trac-dark-stylesheet", "");
-        link.appendTo("head");
-      }
+      const clicked = target.tagName === "LABEL" ? target.control : target;
+      container.querySelectorAll("input[type=checkbox]").forEach(checkbox => {
+        checkbox.checked = checkbox === clicked;
+      });
     });
-  };
+    container.addEventListener("mousedown", event => {
+      if (event.metaKey || event.altKey)
+        event.preventDefault(); // Prevent border on Firefox.
+    });
+  }
+
+  // Disable the buttons until a checkbox is checked or a file is selected.
+  function disableSubmit(target, determinant) {
+    const buttons = elements(target);
+    const inputs = elements(determinant);
+    let isDisabled;
+    if (inputs.some(input => input.type === "checkbox"))
+      isDisabled = () => !inputs.some(input => input.checked);
+    else if (inputs.some(input => input.type === "file"))
+      isDisabled = () => !inputs[0].value;
+    else
+      return;
+    function update() {
+      const disabled = isDisabled();
+      for (const button of buttons) {
+        button.disabled = disabled;
+        if (disabled)
+          button.title = _("At least one item must be selected");
+        else
+          button.removeAttribute("title");
+      }
+    }
+    inputs.forEach(input => input.addEventListener("change", update));
+    update();
+  }
+
+  function setEnabled(target, enabled) {
+    for (const element of elements(target)) {
+      element.disabled = !enabled;
+      const label = element.closest("label");
+      const labels = label ? [label] : element.labels || [];
+      for (const label of labels)
+        label.classList.toggle("disabled", !enabled);
+    }
+  }
+
+  // Cancel the form's submit action after the submit button was pressed.
+  // The state is reset when navigating away from the page so that the action
+  // is enabled when using the back button to return to the page.
+  const blockedForms = new WeakSet();
+
+  function enableSubmit(form) {
+    blockedForms.delete(form);
+    form.classList.remove("trac-submit-is-disabled");
+  }
+
+  function disableOnSubmit(target) {
+    const forms = new Set();
+    for (const button of elements(target)) {
+      const form = button.form;
+      if (!form)
+        continue;
+      if (!forms.has(form)) {
+        forms.add(form);
+        form.addEventListener("submit", event => {
+          if (blockedForms.has(form)) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        });
+        window.addEventListener("pagehide", () => enableSubmit(form));
+      }
+      button.addEventListener("click", () => {
+        if (form.classList.contains("trac-submit-is-disabled"))
+          blockedForms.add(form);
+        else
+          form.classList.add("trac-submit-is-disabled");
+      });
+    }
+  }
+
+  // Show the controls that toggle the deleted entries, and hide those.
+  function enableToggleDeleted() {
+    document.querySelectorAll(".trac-toggledeleted").forEach(control => {
+      function toggleDeleted() {
+        for (const sibling of control.parentElement.children) {
+          if (sibling === control)
+            continue;
+          for (const entry of sibling.querySelectorAll(".trac-deleted"))
+            toggle(entry, getComputedStyle(entry).display === "none");
+        }
+      }
+      toggle(control, true);
+      control.addEventListener("click", event => {
+        event.preventDefault();
+        toggleDeleted();
+      });
+      toggleDeleted();
+    });
+  }
+
+  function loadStyleSheet(href, type, media, dark) {
+    ready(() => {
+      const links = document.querySelectorAll("link[rel=stylesheet]");
+      for (const link of links) {
+        if (link.getAttribute("href") === href) {
+          link.disabled = false;
+          return;
+        }
+      }
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.type = type || "text/css";
+      link.setAttribute("href", href);
+      if (media)
+        link.media = media;
+      if (dark)
+        link.setAttribute("data-trac-dark-stylesheet", "");
+      document.head.append(link);
+    });
+  }
 
   // {script.src: [listener1, listener2, ...]}
-  var readyListeners = {};
+  const readyListeners = new Map();
 
-  $.documentReady = function(listener) {
-    var script = document.currentScript;
-    if (script === undefined) {
-      script = $("head script");
-      script = script[script.length - 1];
-    }
+  // Like ready(), and call the listener again whenever new content asks
+  // to load the current script.
+  function documentReady(listener) {
+    const script = document.currentScript;
     if (script) {
-      var href = script.getAttribute("src");
-      if (!(href in readyListeners))
-        readyListeners[href] = [];
-      var listeners = readyListeners[href];
-      listeners.push(listener);
+      const href = script.getAttribute("src");
+      if (!readyListeners.has(href))
+        readyListeners.set(href, []);
+      readyListeners.get(href).push(listener);
     }
-    $(listener);
-  };
+    ready(listener);
+  }
 
-  $.loadScript = function(href, type) {
-    var script;
-    $("head script").each(function() {
-      if (this.getAttribute("src") === href) {
-        script = this;
-        return false;
+  function loadScript(href, type) {
+    for (const script of document.head.querySelectorAll("script")) {
+      if (script.getAttribute("src") === href) {
+        (readyListeners.get(href) || []).forEach(listener => listener());
+        return;
       }
-    });
-    if (script !== undefined) {
-      // Call registered ready listeners
-      $.each(readyListeners[href] || [], function(idx, listener) {
-        listener.call(document, $);
-      });
-    } else {
-      // Don't use $("<script>").appendTo("head") to avoid adding
-      // "_=<timestamp>" parameter to url.
-      script = document.createElement("script");
-      script.src = href;
-      script.async = false;
-      if (type && type != "text/javascript")
-        script.type = type;
-      $("head")[0].appendChild(script);
     }
-  };
-
-  var warn_unsaved_changes;
+    const script = document.createElement("script");
+    script.setAttribute("src", href);
+    script.async = false;
+    if (type && type !== "text/javascript")
+      script.type = type;
+    document.head.append(script);
+  }
 
   // Prompt a warning if leaving the page with unsaved changes
-  $.setWarningUnsavedChanges = function(enabled, message) {
+  let unsavedChangesMessage;
+
+  function warnUnsavedChanges(event) {
+    event.preventDefault();
+    event.returnValue = unsavedChangesMessage;
+  }
+
+  function setWarningUnsavedChanges(enabled, message) {
     if (enabled) {
-      if (!warn_unsaved_changes) {
-        $(window).on("beforeunload", function() {
-          return warn_unsaved_changes;
-        });
-      }
-      warn_unsaved_changes = message || _("You have unsaved changes. Your " +
+      unsavedChangesMessage = message || _("You have unsaved changes. Your " +
         "changes will be lost if you leave this page before saving your " +
         "changes.");
+      window.addEventListener("beforeunload", warnUnsavedChanges);
     } else {
-      $(window).off("beforeunload");
-      warn_unsaved_changes = null;
+      window.removeEventListener("beforeunload", warnUnsavedChanges);
     }
-  };
-
-  // Escape special HTML characters (&<>")
-  var quote = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"};
-
-  $.htmlEscape = function(value) {
-    if (typeof value != "string")
-      return value;
-    return value.replace(/[&<>"]/g, function(c) { return quote[c]; });
-  };
-
-  function format(str, args, escape) {
-    var kwargs = args[args.length - 1];
-    return str.replace(/\${?(\w+)}?/g, function(_, k) {
-      var result;
-      if (k.length == 1 && k >= '0' && k <= '9')
-        result = args[k - '0'];
-      else
-        result = kwargs[k];
-      return escape ? escape(result) : result;
-    });
   }
-
-  // Expand positional ($1 .. $9) and keyword ($name) arguments in a string.
-  // The htmlFormat() version HTML-escapes arguments prior to substitution.
-  $.format = function(str) {
-    return format(str, arguments);
-  };
-
-  $.htmlFormat = function(str) {
-    return format(str, arguments, $.htmlEscape);
-  };
-
-  $.template = $.format;    // For backward compatibility
 
   // Used for dynamically updating the height of a textarea
-  window.resizeTextArea = function (id, rows) {
-    var textarea = $("#" + id).get(0);
-    if (!textarea || textarea.rows == undefined) return;
-    $(textarea).height("");
+  window.resizeTextArea = function(id, rows) {
+    const textarea = document.getElementById(id);
+    if (!textarea || textarea.rows === undefined)
+      return;
+    textarea.style.height = "";
     textarea.rows = rows;
-  }
+  };
 
-})(jQuery);
+  window.Trac = {
+    ready, documentReady, loadScript, loadStyleSheet, elements, isVisible,
+    toggle, highlight, parseHTML, runScripts, setHTML, replaceWithHTML,
+    addAnchors, exclusiveOnClick, disableSubmit, setEnabled, disableOnSubmit,
+    enableSubmit, enableToggleDeleted, setWarningUnsavedChanges
+  };
+
+  ready(() => {
+    disableSubmit(".trac-disable", ".trac-disable-determinant");
+    disableOnSubmit(".trac-disable-on-submit");
+  });
+
+})();

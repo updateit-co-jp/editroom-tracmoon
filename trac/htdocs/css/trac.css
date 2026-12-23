@@ -1165,8 +1165,25 @@ div.system-message .trac-close-msg:hover {
 #environmentinfo #config tr.modified td.value { font-style: italic; }
 #environmentinfo #config td.doc { padding: 3px 1em; }
 
-/* Styles for jquery-ui */
-.trac-placeholder { background: #eed }
+/* Styles for sortable.js */
+.trac-sortable { overflow-anchor: none } /* don't follow the dragged row */
+.trac-sorting { background: #eed; cursor: move }
+
+/* Styles for autocomplete.js */
+.trac-autocomplete {
+ background: #fff;
+ border: 1px solid #999;
+ color: #000;
+ list-style: none;
+ margin: 0;
+ max-height: 20em;
+ overflow: auto;
+ padding: 0;
+ position: absolute;
+ z-index: 100;
+}
+.trac-autocomplete li { cursor: pointer; padding: .2em .6em }
+.trac-autocomplete li[aria-selected="true"] { background: #ffd; outline: 1px solid #bb9 }
 
 /* Styles for search word highlighting */
 @media screen {

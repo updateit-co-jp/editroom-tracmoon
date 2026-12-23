@@ -383,7 +383,7 @@ class MarkdownEditorTestCase(FunctionalTestCaseSetup):
 
     def expand_modify_ticket(self):
         self.driver.execute_script(
-            "jQuery('#modify').parent().removeClass('collapsed')")
+            "document.querySelector('#modify').parentNode.classList.remove('collapsed')")
         self.wait(lambda d: self.find('#modify').is_displayed())
 
     def error_text(self, field):
@@ -403,6 +403,7 @@ class TestNativeAutoPreview(MarkdownEditorTestCase):
           document.body.append(frame);
           const w = frame.contentWindow;
           const doc = w.document;
+          w.Trac = Trac;
           w.form_token = form_token;
           w.auto_preview_timeout = 0.05;
           const script = doc.createElement("script");
@@ -481,13 +482,13 @@ class TestTicketAutoPreviewRetry(MarkdownEditorTestCase):
           };
           arguments[0].focus();
           arguments[0].value = 'Earlier preview';
-          jQuery(arguments[0]).trigger('input');
+          arguments[0].dispatchEvent(new Event('input', {bubbles: true}));
         """, area)
         self.wait(lambda d: d.execute_script(
             "return typeof window.failedPreview === 'function'"))
         self.driver.execute_script("""
           arguments[0].value = 'Queued preview after failure';
-          jQuery(arguments[0]).trigger('input');
+          arguments[0].dispatchEvent(new Event('input', {bubbles: true}));
           window.failedPreview();
         """, area)
         self.wait(lambda d: 'Queued preview after failure' in
@@ -516,13 +517,13 @@ class TestTicketAutoPreviewStale(MarkdownEditorTestCase):
           };
           arguments[0].focus();
           arguments[0].value = 'Older draft';
-          jQuery(arguments[0]).trigger('input');
+          arguments[0].dispatchEvent(new Event('input', {bubbles: true}));
         """, area)
         self.wait(lambda d: d.execute_script(
             "return typeof window.delayedPreview === 'function'"))
         old_preview_displayed = self.driver.execute_async_script("""
           arguments[0].value = 'Current draft';
-          jQuery(arguments[0]).trigger('input');
+          arguments[0].dispatchEvent(new Event('input', {bubbles: true}));
           window.delayedPreview('<div id="ticket">Stale response</div>');
           const done = arguments[arguments.length - 1];
           setTimeout(() => done(document.querySelector('#ticket')
@@ -778,31 +779,35 @@ class TestTicketMarkdownComment(MarkdownEditorTestCase):
         # Deliver a delayed response after cancel or a programmatic edit.
         self.type_text(area, "**stale**")
         for cancel in (True, False):
-            requests, aborted, busy = self.driver.execute_script("""
-                var textarea = document.querySelector(arguments[0]);
-                var buttons = document.querySelector(arguments[1]);
-                var ajax = jQuery.ajax, requests = 0, aborted = false, reply;
-                jQuery.ajax = function(options) {
-                  if (options.data && options.data.convert_field) {
-                    requests++;
-                    reply = options.success;
-                    return {abort: function() { aborted = true; }};
-                  } else {
-                    return ajax.apply(this, arguments);
-                  }
+            requests, aborted, busy = self.driver.execute_async_script("""
+                const [area, buttonsSelector, cancel, done] = arguments;
+                const textarea = document.querySelector(area);
+                const buttons = document.querySelector(buttonsSelector);
+                const original = window.fetch;
+                let requests = 0, aborted = false, reply;
+                window.fetch = function(url, options) {
+                  const body = options && options.body;
+                  if (!(body instanceof URLSearchParams) ||
+                      !body.has('convert_field'))
+                    return original.apply(this, arguments);
+                  requests++;
+                  options.signal.addEventListener('abort',
+                                                  () => { aborted = true; });
+                  // Reply even if the request was aborted.
+                  return new Promise(resolve => { reply = resolve; });
                 };
                 try {
                   buttons.querySelector('[data-format=markdown]').click();
-                  var busy = textarea.readOnly;
-                  if (arguments[2]) {
+                  const busy = textarea.readOnly;
+                  if (cancel)
                     buttons.querySelector('.trac-format-cancel').click();
-                  } else {
+                  else
                     textarea.value += ' typed meanwhile';
-                  }
-                  reply({ok: true, format: "markdown", text: "old response"});
-                  return [requests, aborted, busy];
+                  reply(new Response(JSON.stringify(
+                    {ok: true, format: "markdown", text: "old response"})));
+                  setTimeout(() => done([requests, aborted, busy]), 50);
                 } finally {
-                  jQuery.ajax = ajax;
+                  window.fetch = original;
                 }
             """, area, self.switch(field), cancel)
             self.assertEqual(1, requests)
@@ -1353,8 +1358,10 @@ class TestTicketDropInsertHandlerFailure(TicketEditorDropTestCase):
         editor = self.find('#comment')
         self.type_text('#comment', 'Keep this comment')
         self.driver.execute_script("""
-          jQuery(arguments[0]).off('trac:attachment-uploaded')
-            .on('trac:attachment-uploaded', function() { throw new Error(); });
+          arguments[0].addEventListener('trac:attachment-uploaded', event => {
+            event.stopImmediatePropagation();
+            throw new Error();
+          }, true);
         """, editor)
         self.drop_files('#comment', 'insert-error.png')
         self.wait(lambda d: self.find('#comment + p.error').is_displayed())
@@ -2226,6 +2233,80 @@ class TestTicketQueryOrClause(FunctionalTestCaseSetup):
         tc.notfind('TestTicketQueryOrClause0')
         for i in (1, 2):
             tc.find('TestTicketQueryOrClause%s' % i)
+
+
+class TestTicketQueryOrClauseScript(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Add, submit and remove or clauses with JavaScript."""
+        summary = 'QueryOrClauseScript'
+        for i in range(3):
+            self._tester.create_ticket(summary=summary + str(i),
+                                       info={'keywords': 'orclause%d' % i})
+        url = self._tester.url + '/query?summary=%s1&col=id&col=summary'
+        tc.go(url % summary)
+        self.assertEqual([['0_summary']], self.get_clauses())
+        self.select('add_clause', 'keywords')
+        self.assertEqual([['0_summary'], ['1_keywords']], self.get_clauses())
+        self.assertEqual('1_keywords',
+                         b.driver.switch_to.active_element.get_attribute(
+                             'name'))
+        b.driver.switch_to.active_element.send_keys('orclause2')
+        tc.submit('update', formname='query')
+        self.check_result(summary, [1, 2])
+        self.assertEqual([['0_summary'], ['1_keywords']], self.get_clauses())
+
+        # Clauses restored by the server can be extended and removed too.
+        self.select('add_clause', 'type')
+        self.select('add_filter_2', 'summary')
+        self.assertEqual([['0_summary'], ['1_keywords'],
+                          ['2_summary', '2_type']], self.get_clauses())
+        self.remove('2_type')
+        self.remove('2_summary')
+        self.assertEqual([['0_summary'], ['1_keywords']], self.get_clauses())
+        self.select('add_clause', 'keywords')
+        b.driver.switch_to.active_element.send_keys('orclause0')
+        self.remove('0_summary')
+        # The number of a removed clause isn't used again.
+        self.assertEqual([['1_keywords'], ['3_keywords']], self.get_clauses())
+        tc.submit('update', formname='query')
+        self.check_result(summary, [0, 2])
+        self.assertEqual([['0_keywords'], ['1_keywords']], self.get_clauses())
+
+        # Without any filter there is nothing to combine with.
+        self.remove('1_keywords')
+        self.remove('0_keywords')
+        self.assertFalse(b.driver.find_element('id', 'add_clause')
+                                 .is_enabled())
+        self.select('add_filter_0', 'summary')
+        self.assertTrue(b.driver.find_element('id', 'add_clause')
+                                .is_enabled())
+
+    def select(self, id_, field):
+        driver = b.driver
+        driver.find_element('css selector', '#%s option[value="%s"]'
+                                            % (id_, field)).click()
+
+    def remove(self, name):
+        b.driver.execute_script("""
+            document.querySelector(`#filters [name="${arguments[0]}"]`)
+                    .closest('tr').querySelector('input[type=button]').click();
+        """, name)
+
+    def get_clauses(self):
+        """Return the names of the filters of each visible clause."""
+        return b.driver.execute_script("""
+            return Array.from(
+                document.querySelectorAll('#filters table.trac-clause'),
+                table => Array.from(new Set(Array.from(
+                    table.querySelectorAll('td.filter [name]'),
+                    input => input.name))));
+        """)
+
+    def check_result(self, summary, expected):
+        rows = b.driver.find_elements('css selector',
+                                      'table.tickets td.summary')
+        self.assertEqual(['%s%d' % (summary, i) for i in expected],
+                         sorted(row.text for row in rows))
 
 
 class TestTicketLongPropertyLabels(FunctionalTestCaseSetup):
@@ -3836,6 +3917,7 @@ def functionalSuite(suite=None):
     suite.addTest(TestTicketQueryNarrowFilters())
     suite.addTest(TestTicketQueryDatePicker())
     suite.addTest(TestTicketQueryOrClause())
+    suite.addTest(TestTicketQueryOrClauseScript())
     suite.addTest(TestTicketLongPropertyLabels())
     suite.addTest(TestTicketCustomFieldTextNoFormat())
     suite.addTest(TestTicketCustomFieldTextWikiFormat())

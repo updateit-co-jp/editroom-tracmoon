@@ -21,84 +21,76 @@
     # block head
     ${ super() }
     <script>
-      jQuery(function($) {
-        var find_label = function(options, value) {
-          var label;
-          $.each(options, function(idx, option) {
-            if (option.value === value) {
-              label = option.text;
-              return false;
+      Trac.ready(function() {
+        const content = document.getElementById("content");
+        Trac.addAnchors("#content :is(h1, h2, h3, h4, h5, h6)",
+                        _("Link to this section"));
+
+        function changed(row) {
+          if (row)
+            Trac.highlight(row);
+          Trac.setWarningUnsavedChanges(true);
+        }
+
+        content.querySelectorAll(".subscription-format").forEach(select => {
+          select.addEventListener("change", () => changed());
+        });
+        content.querySelectorAll(".subscription-rules .rules").forEach(rules => {
+          rules.addEventListener("click", event => {
+            const button = event.target.closest("button");
+            if (!button)
+              return;
+            const row = button.closest("tr");
+            if (button.matches(".delete-rule")) {
+              row.remove();
+              changed();
+            } else if (button.matches(".move-up-rule")) {
+              if (row.previousElementSibling)
+                row.previousElementSibling.before(row);
+              changed(row);
+            } else if (button.matches(".move-down-rule")) {
+              if (row.nextElementSibling)
+                row.nextElementSibling.after(row);
+              changed(row);
+            } else {
+              return;
             }
+            event.preventDefault();
           });
-          return label;
-        };
-        var highlight = function(nodes) {
-          nodes.effect('highlight');
-        };
-        $("#content").find("h1,h2,h3,h4,h5,h6").addAnchor(_("Link to this section"));
-        $("#content .subscription-format").change(function() {
-          $.setWarningUnsavedChanges(true);
+          TracSortable.attach(rules, {handle: ".rule-label", onSort: changed});
+          rules.querySelectorAll(".rule-label").forEach(label => {
+            label.title = _("Drag rule to reorder");
+          });
         });
-        var rows = $("#content .subscription-rules .rules");
-        rows.on("click", ".delete-rule", function() {
-          $(this).closest("tr").remove();
-          $.setWarningUnsavedChanges(true);
-          return false;
+        content.querySelectorAll(".add-rule").forEach(button => {
+          button.addEventListener("click", event => {
+            event.preventDefault();
+            const form = button.form;
+            const distributor = button.value.replace(/^add-rule_/, "");
+            const adverb = form.elements["new-adverb-" + distributor];
+            const rule = form.elements["new-rule-" + distributor];
+            if (!adverb.value || !rule.value)
+              return;
+            const bodies = Array.from(form.querySelectorAll("tbody"));
+            const find = name =>
+              bodies.find(body => body.classList.contains(name + distributor));
+            const row = find("new-rule-").rows[0].cloneNode(true);
+            row.querySelectorAll("[disabled]").forEach(input => {
+              input.disabled = false;
+              input.value = input.name === "adverb-" + distributor ?
+                            adverb.value : rule.value;
+            });
+            row.querySelector(".new-rule-label").textContent =
+              adverb.selectedOptions[0].text + " " +
+              rule.selectedOptions[0].text;
+            row.querySelector(".rule-label").title = _("Drag rule to reorder");
+            find("rules-").append(row);
+            changed(row);
+          });
         });
-        rows.on("click", ".move-up-rule", function() {
-          var row = $(this).closest("tr");
-          row.prev("tr").before(row);
-          highlight(row);
-          $.setWarningUnsavedChanges(true);
-          return false;
-        });
-        rows.on("click", ".move-down-rule", function() {
-          var row = $(this).closest("tr");
-          row.next("tr").after(row);
-          highlight(row);
-          $.setWarningUnsavedChanges(true);
-          return false;
-        });
-        $("#content .add-rule").click(function() {
-          var form = $(this.form);
-          var distributor = $(this).val().replace(/^add-rule_/, "");
-          var row = form.find(".new-rule-" + distributor).children("tr")
-                        .clone();
-          var adverb = form.find('[name="new-adverb-' + distributor + '"]');
-          var adverb_val = adverb.val();
-          var adverb_label = find_label(adverb[0].options, adverb_val);
-          var class_ = form.find('[name="new-rule-' + distributor + '"]');
-          var class_val = class_.val();
-          var class_label = find_label(class_[0].options, class_val);
-          if (!adverb_val || !class_val)
-            return false;
-          row.find("[name='adverb-" + distributor + "']").val(adverb_val);
-          row.find("[name='class-" + distributor + "']").val(class_val);
-          row.find(".new-rule-label").text(adverb_label + " " + class_label);
-          row.find("[disabled]").removeAttr("disabled");
-          row.find('.rule-label').attr('title', _("Drag rule to reorder"));
-          form.find(".rules-" + distributor).append(row);
-          highlight(row);
-          $.setWarningUnsavedChanges(true);
-          return false;
-        });
-        var sortable_options = {axis: 'y', tolerance: 'pointer',
-                                placeholder: 'trac-placeholder',
-                                handle: '.rule-label'};
-        sortable_options.start = function(event, ui) {
-          var placeholder = $(ui.placeholder);
-          if (placeholder.children().length === 0) {
-            var orig = $(ui.item).children();
-            var clone = orig.clone();
-            clone.find('input, select, button').removeAttr('name');
-            placeholder.append(clone);
-          }
-          $.setWarningUnsavedChanges(true);
-        };
-        rows.sortable(sortable_options);
-        rows.find(".rule-label").attr("title", _("Drag rule to reorder"));
-        $("#content form").submit(function() {
-          $.setWarningUnsavedChanges(false);
+        content.querySelectorAll("form").forEach(form => {
+          form.addEventListener("submit",
+                                () => Trac.setWarningUnsavedChanges(false));
         });
       });
     </script>

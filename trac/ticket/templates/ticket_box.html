@@ -197,15 +197,20 @@
         // right-to-left order, i.e. those added before #addreply will
         // be on the right, those added after will be on the left
         function insertNearReplyToDescription(content, side) {
+          const description = document.querySelector("#ticket .description");
+          if (!description)
+            return;
+          const reply = description.querySelector("#addreply");
           if (side === 'right') {
-            $("#ticket .description #addreply").before(content);
+            if (reply)
+              reply.before(content);
           } else if (side === 'rightmost') {
-            $("#ticket .description > h2").after(content);
+            description.querySelector(":scope > h2").after(content);
           } else if (side === 'leftmost') {
-            $("#ticket .description").children(".searchable, br")
+            description.querySelector(":scope > .searchable, :scope > br")
               .before(content);
-          } else { // 'left'
-            $("#ticket .description #addreply").after(content);
+          } else if (reply) { // 'left'
+            reply.after(content);
           }
         }
       </script>

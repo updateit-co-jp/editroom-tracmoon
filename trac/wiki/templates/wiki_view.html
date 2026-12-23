@@ -40,8 +40,8 @@
                    _("Edit this page")}"/>
     #   endif
     <script>
-      jQuery(function($) {
-        wikiColumn($("#wikipage"));
+      Trac.ready(function() {
+        wikiColumn(document.getElementById("wikipage"));
       });
     </script>
     # endblock head

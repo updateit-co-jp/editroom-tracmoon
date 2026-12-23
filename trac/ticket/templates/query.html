@@ -29,17 +29,20 @@
     ${ super() }
 
     <script>
-      jQuery(function($) {
+      Trac.ready(function() {
         initializeFilters();
-        $("#group").change(function() {
-          $("#groupdesc").enable(this.selectedIndex != 0)
-        }).change();
-        $("fieldset legend.foldable").enableFolding(false);
+        const group = document.getElementById("group");
+        function updateGroupDesc() {
+          Trac.setEnabled("#groupdesc", group.selectedIndex !== 0);
+        }
+        group.addEventListener("change", updateGroupDesc);
+        updateGroupDesc();
+        Trac.enableFolding("fieldset legend.foldable", false);
         /* Hide the filters for saved queries. */
         if (window.location.href.search(/[?&]report=[0-9]+/) != -1)
-          $("#filters").toggleClass("collapsed");
+          document.getElementById("filters").classList.toggle("collapsed");
         /* Hide the columns by default. */
-        $("#columns").toggleClass("collapsed");
+        document.getElementById("columns").classList.toggle("collapsed");
       });
     </script>
 

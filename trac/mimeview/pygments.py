@@ -134,8 +134,8 @@ class PygmentsRenderer(Component):
   <head>
     <title>Hello, world!</title>
     <script>
-      jQuery(function($) {
-        $("h1").fadeIn("slow");
+      document.addEventListener("DOMContentLoaded", () => {
+        document.querySelector("h1").hidden = false;
       });
     </script>
   </head>

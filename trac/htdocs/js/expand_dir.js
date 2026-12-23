@@ -8,7 +8,7 @@
 
 // Enable expanding/folding folders in TracBrowser
 
-(function($){
+(function(){
   var FOLDERID_COUNTER = 0;
   var SUBFOLDER_INDENT = 20;
 
@@ -17,7 +17,7 @@
   //
   // It also teach the rows about their ancestors. It expects:
   //  - `parent_tr`, the logical parent row (`null` if there's no ancestor)
-  //  - a `rows` jQuery object matching the newly created entry rows
+  //  - `rows`, a list of the newly created entry rows
   //  - `qargs`, additional parameters to send to the server when expanding
   //  - `autoexpand`, an optional array corresponding to a split sub-path
   //    of entries that will be expanded automatically.
@@ -27,8 +27,8 @@
     var ancestor_folderids = [];
 
     if (parent_tr) // rows are logical children of the parent_tr row
-      ancestor_folderids = $.grep(parent_tr.attr("class").split(" "),
-                                  function(c) { return c.match(/^f\d+$/)});
+      ancestor_folderids = Array.from(parent_tr.classList)
+                                .filter(c => /^f\d+$/.test(c));
     else { // rows are toplevel rows, this is the initial call
       var anchor = window.location.hash.substr(1);
       if (anchor) {
@@ -45,28 +45,29 @@
     }
 
     var autoexpand_expander = null;
-    rows.each(function () {
-      var a = $(this).find("a.dir");
+    for (const row of rows) {
+      const a = row.querySelector("a.dir");
 
-      if (a.length) { // then the entry is a folder
+      if (a) { // then the entry is a folder
         // create new folder id
-        var folderid = "f" + FOLDERID_COUNTER++;
-        this.id = folderid;
-        $(this).addClass(folderid);
+        const folderid = "f" + FOLDERID_COUNTER++;
+        row.id = folderid;
+        row.classList.add(folderid);
 
         // add the expander icon
-        var expander = $('<span class="expander">&nbsp;</span>')
-          .attr("title", _("Expand sub-directory in place"))
-          .click(function() { toggleDir($(this), qargs); })
+        const expander = document.createElement("span");
+        expander.className = "expander";
+        expander.textContent = "\u00A0";
+        expander.title = _("Expand sub-directory in place");
+        expander.addEventListener("click", () => toggleDir(expander, qargs));
         a.before(expander);
-        if (autoexpand && a.text() == autoexpand[0])
+        if (autoexpand && a.textContent === autoexpand[0])
           autoexpand_expander = expander;
       }
 
       // tie that row to ancestor folders
-      if (parent_tr)
-        $(this).addClass(ancestor_folderids.join(" "));
-    });
+      row.classList.add(...ancestor_folderids);
+    }
 
     if ( autoexpand_expander )
       toggleDir(autoexpand_expander, qargs, autoexpand.slice(1));
@@ -74,27 +75,30 @@
 
   // handler for click event on the expander icons
   window.toggleDir = function(expander, qargs, autoexpand) {
-    var tr = expander.parents("tr:first");
-    var folderid = tr.get(0).id;
+    const tr = expander.closest("tr");
+    const folderid = tr.id;
+    const siblings = Array.from(tr.parentNode.children)
+                          .filter(row => row !== tr);
 
-    if (expander.hasClass("expanded")) { // then *fold*
-      expander.removeClass("expanded");
-      if (tr.next().hasClass("error")) {
-        tr.next().remove();
+    if (expander.classList.contains("expanded")) { // then *fold*
+      expander.classList.remove("expanded");
+      const next = tr.nextElementSibling;
+      if (next && next.classList.contains("error")) {
+        next.remove();
       } else {
-        tr.addClass("collapsed");
-        tr.siblings("tr."+folderid).hide();
+        tr.classList.add("collapsed");
+        Trac.toggle(siblings.filter(row => row.classList.contains(folderid)),
+                    false);
       }
-      expander.attr("title", _("Re-expand directory"));
+      expander.title = _("Re-expand directory");
       return;
     }
 
     // update location, unless autoexpand in progress
-    var a = expander.next("a");
+    const a = expander.nextElementSibling;
     if ( !autoexpand ) {
       var pathname = window.location.pathname;
-      // strip scheme and hostname, href is absolute with IE 6 and 7.
-      var entry_href = a.attr("href").replace(/^[^:]+:\/\/[^\/]+/, '');
+      var entry_href = a.getAttribute("href");
       // normalize (PATH_INFO possibly has squashed "/")
       pathname = pathname.replace(/\/+/g, '/').replace(/\/$/, '');
       entry_href = entry_href.replace(/\/+/g, '/');
@@ -103,88 +107,100 @@
     }
 
     // update sort links in column headers
-    tr.parents("table:first").find("thead tr:first").find("a").each(function(){
-      var href = $(this).attr("href").replace(/#.*$/, '');
-      $(this).attr("href", href+window.location.hash);
-     });
+    tr.closest("table").querySelectorAll("thead tr:first-child a")
+      .forEach(link => {
+        const href = link.getAttribute("href").replace(/#.*$/, '');
+        link.setAttribute("href", href + window.location.hash);
+      });
 
-    if (tr.hasClass("collapsed")) { // then *expand*
-      tr.removeClass("collapsed");
-      expander.addClass("expanded");
-      tr.siblings("tr."+folderid).show();
+    if (tr.classList.contains("collapsed")) { // then *expand*
+      tr.classList.remove("collapsed");
+      expander.classList.add("expanded");
+      Trac.toggle(siblings.filter(row => row.classList.contains(folderid)),
+                  true);
       // Note that the above will show all the already fetched subtrees,
       // so we have to fold again the folders which were already collapsed.
-      tr.siblings("tr.collapsed").each(function() {
-        tr.siblings("tr."+this.id).not(this).hide();
-      });
+      for (const folded of siblings) {
+        if (folded.classList.contains("collapsed"))
+          Trac.toggle(siblings.filter(row => row !== folded &&
+                                             row.classList.contains(folded.id)),
+                      false);
+      }
     } else {                                // then *fetch*
-      var td = expander.parents("td:first");
-      var td_class = td.attr("class");
-      var depth =
-        parseFloat(td.css("padding-left").replace(/^(\d*\.\d*).*$/, "$1")) +
-        SUBFOLDER_INDENT;
+      const td = expander.closest("td");
+      const depth = parseFloat(getComputedStyle(td).paddingLeft) +
+                    SUBFOLDER_INDENT;
 
-      expander.addClass("expanded");
+      expander.classList.add("expanded");
       // insert "Loading ..." row
-      var loading_row = $($.htmlFormat(
-        '<tr>' +
-        ' <td class="$td_class" colspan="$colspan" ' +
-        '     style="padding-left: ${depth}px">' +
-        '  <span class="loading">${loading}</span>' +
-        ' </td>' +
-        '</tr>', {
-        td_class: td_class,
-        colspan: tr.children("td").length,
-        depth: depth,
-        loading: _("Loading %(entry)s...", {entry: a.text()})
-      }));
-      enableExpandDir(tr, loading_row, qargs);
+      const loading_row = document.createElement("tr");
+      const loading_cell = loading_row.insertCell();
+      loading_cell.className = td.className;
+      loading_cell.colSpan = tr.querySelectorAll(":scope > td").length;
+      loading_cell.style.paddingLeft = depth + "px";
+      const loading = document.createElement("span");
+      loading.className = "loading";
+      loading.textContent = _("Loading %(entry)s...", {entry: a.textContent});
+      loading_cell.append(loading);
+      enableExpandDir(tr, [loading_row], qargs);
       tr.after(loading_row);
 
+      function showMessage(text) {
+        const message = document.createElement("i");
+        message.textContent = text;
+        loading.replaceChildren(message);
+        loading.classList.remove("loading");
+      }
+
       function showLoadError() {
-        if (tr.hasClass("collapsed")) {
+        if (tr.classList.contains("collapsed")) {
           // Retry when a failed request finishes after the user folded it.
           loading_row.remove();
-          tr.removeClass("collapsed");
+          tr.classList.remove("collapsed");
           return;
         }
-        loading_row.find("span.loading")
-          .text("")
-          .append("<i>" + _("(error)") + "</i>")
-          .removeClass("loading");
-        loading_row.addClass("error");
+        showMessage(_("(error)"));
+        loading_row.classList.add("error");
+      }
+
+      function showEntries(data) {
+        const html = data.trim();
+        const rows = Array.from(Trac.parseHTML(html).children)
+                          .filter(row => row.tagName === "TR");
+        if (rows.length) {
+          const visible = Trac.isVisible(tr) &&
+                          expander.classList.contains("expanded");
+          for (const row of rows) {
+            for (const cell of row.cells) {
+              if (cell.className === td.className)
+                cell.style.paddingLeft = depth + "px";
+            }
+          }
+          if (!visible)
+            Trac.toggle(rows, false);
+          loading_row.replaceWith(...rows);
+          enableExpandDir(tr, rows, qargs, visible ? autoexpand : null);
+        } else if (html) {
+          showLoadError();
+        } else {
+          showMessage(_("(empty)"));
+        }
       }
 
       // XHR for getting the rows corresponding to the folder entries
-      $.ajax({
-        type: "GET",
-        url: a.attr("href"),
-        data: qargs,
-        dataType: "html",
-        success: function(data) {
-          var html = (data || "").trim()
-            .replace(/^<!DOCTYPE[^>]+>/i, "").trim();
-          var rows = $($.parseHTML(html)).filter("tr");
-          if (rows.length) {
-            var visible = tr.is(":visible") && expander.hasClass("expanded");
-            rows.children("td." + td_class).css("padding-left", depth);
-            if (!visible)
-              rows.hide();
-            loading_row.replaceWith(rows);
-            enableExpandDir(tr, rows, qargs, visible ? autoexpand : null);
-          } else if (html) {
-            showLoadError();
-          } else {
-            loading_row.find("span.loading")
-              .text("")
-              .append("<i>" + _("(empty)") + "</i>")
-              .removeClass("loading");
-          }
-        },
-        error: showLoadError
-      });
+      const url = new URL(a.href);
+      for (const name in qargs)
+        url.searchParams.append(name, qargs[name]);
+      fetch(url, {
+        credentials: "same-origin",
+        headers: {"X-Requested-With": "XMLHttpRequest"}
+      }).then(response => {
+        if (!response.ok)
+          throw new Error(response.status);
+        return response.text();
+      }).then(showEntries, showLoadError);
     }
-    expander.attr("title", _("Fold directory"));
+    expander.title = _("Fold directory");
   }
 
-})(jQuery);
+})();
