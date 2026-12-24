@@ -22,7 +22,7 @@ from unittest import mock
 
 from trac.admin.tests.functional import AuthorizationTestCaseSetup
 from trac.test import locale_en
-from trac.ticket.model import Version
+from trac.ticket.model import Milestone, Version
 from trac.tests.contentgen import random_unique_camel
 from trac.tests.functional import FunctionalTestCaseSetup, b, \
                                   internal_error, tc
@@ -326,6 +326,44 @@ class TestAdminMilestoneDue(FunctionalTestCaseSetup):
                                          locale=locale_en)
         self._tester.create_milestone(due=duedate_string)
         tc.find(duedate_string)
+
+
+class TestAdminMilestoneDueManualInput(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Type a duedate while the date picker is open."""
+        milestone_url = self._tester.url + '/admin/ticket/milestones'
+        calendar = '.flatpickr-calendar.open'
+        due = datetime.datetime(2026, 2, 14, 3, 4, 58, tzinfo=utc)
+        due_string = format_datetime(due, tzinfo=utc, locale=locale_en)
+
+        def leave_with_tab(field):
+            field.send_keys(tc.keys.TAB)
+
+        def click_outside(field):
+            tc.click('#addmilestone legend')
+
+        # The picker closes without changing the typed value.
+        for leave in (leave_with_tab, click_outside):
+            with self.subTest(leave=leave.__name__):
+                self._tester.go_to_url(milestone_url)
+                field = b.driver.find_element('id', 'duedate')
+                field.send_keys(due_string)
+                tc.wait_for('visibility_of_element_located', calendar)
+                leave(field)
+                tc.wait_for('invisibility_of_element_located', calendar)
+                self.assertEqual(due_string, field.get_property('value'))
+
+        # The Enter key submits the typed value with the picker still open.
+        name = random_unique_camel()
+        self._tester.go_to_url(milestone_url)
+        tc.formvalue('addmilestone', 'name', name)
+        field = b.driver.find_element('id', 'duedate')
+        field.send_keys(due_string)
+        tc.wait_for('visibility_of_element_located', calendar)
+        field.send_keys(tc.keys.ENTER)
+        tc.wait_for('visibility_of_element_located', 'link text', name)
+        env = self._testenv.get_trac_environment()
+        self.assertEqual(due, Milestone(env, name).due)
 
 
 class TestAdminMilestoneDetailDue(FunctionalTestCaseSetup):
@@ -1017,10 +1055,8 @@ class TestAdminVersionDetailTime(FunctionalTestCaseSetup):
         self._tester.go_to_url('/admin/ticket/versions')
         tc.follow(name)
 
-        # Clear the value and close the date picker.
+        # Clear the value.
         tc.formvalue('edit', 'time', '')
-        tc.send_keys(tc.keys.ESCAPE)  # close datepicker
-        tc.wait_for('invisibility_of_element_located', '.flatpickr-calendar.open')
         tc.submit('save')
         version_admin = self._tester.url + "/admin/ticket/versions"
         tc.url(version_admin, regexp=False)
@@ -1269,6 +1305,7 @@ def functionalSuite(suite=None):
     suite.addTest(TestAdminMilestoneListing())
     suite.addTest(TestAdminMilestoneDetail())
     suite.addTest(TestAdminMilestoneDue())
+    suite.addTest(TestAdminMilestoneDueManualInput())
     suite.addTest(TestAdminMilestoneDetailDue())
     if os.name == 'posix':
         suite.addTest(TestAdminMilestoneDatePickerBrowserDst())

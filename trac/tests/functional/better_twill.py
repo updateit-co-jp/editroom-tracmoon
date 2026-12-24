@@ -290,6 +290,7 @@ if selenium:
                     if type_  in ('text', 'password', 'file'):
                         element.clear()
                         element.send_keys(value)
+                        self._close_date_picker(element)
                         return
                     if type_ == 'checkbox':
                         if isinstance(value, str):
@@ -334,6 +335,15 @@ if selenium:
                                  (form, field, value, url))
 
         fv = formvalue
+
+        def _close_date_picker(self, element):
+            # Focusing a date field opens its picker, which slides in over
+            # the surrounding elements and can intercept the next click.
+            classes = (element.get_attribute('class') or '').split()
+            if 'trac-datepicker' in classes or 'trac-datetimepicker' in classes:
+                element.send_keys(self.keys.ESCAPE)
+                self.wait_for('invisibility_of_element_located',
+                              '.flatpickr-calendar.open')
 
         def formfile(self, formname, fieldname, filename, content_type=None,
                      fp=None):
