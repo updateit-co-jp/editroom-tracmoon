@@ -79,6 +79,42 @@ Trac.ready(function() {
     return cfg.image_extensions.includes(ext) ? ext : "";
   }
 
+  // The server renders only escaped markers for staged attachment names.
+  // Associate them with local raster files in the preview, never with URLs
+  // from the description, and don't upload the files until ticket creation.
+  var placeholders = new WeakMap();
+  function refreshPreviewImages() {
+    document.querySelectorAll("#ticket img[data-trac-draft-image]")
+      .forEach(function(img) {
+        if (!placeholders.has(img))
+          placeholders.set(img, img.getAttribute("src"));
+        var entry = files.find(file => file.name === img.dataset.tracDraftImage &&
+                                      file.image);
+        if (entry) {
+          if (!entry.url) {
+            var mime = {jpg: "jpeg", ico: "x-icon"}[entry.image] || entry.image;
+            entry.url = URL.createObjectURL(new Blob([entry.file],
+                                                    {type: "image/" + mime}));
+          }
+          img.src = entry.url;
+        } else
+          img.src = placeholders.get(img);
+      });
+  }
+
+  function releaseImage(entry) {
+    if (entry.url) {
+      URL.revokeObjectURL(entry.url);
+      entry.url = null;
+    }
+  }
+
+  // Generated URLs last as long as the selected files, including across
+  // successive preview replacements. Handle back/forward cache restoration.
+  window.addEventListener("pagehide", () => files.forEach(releaseImage));
+  window.addEventListener("pageshow", refreshPreviewImages);
+  form.addEventListener("trac:ticket-preview-replaced", refreshPreviewImages);
+
   var imagePicker = null;
   var imageButton = null;
   function closeImagePicker() {
@@ -175,6 +211,8 @@ Trac.ready(function() {
                           _("Remove %(filename)s", {filename: file.name}));
       button.addEventListener("click", function() {
         files.splice(index, 1);
+        refreshPreviewImages();
+        releaseImage(file);
         message("");
         renderFiles();
       });
@@ -189,6 +227,8 @@ Trac.ready(function() {
       return input;
     }));
     Trac.toggle(list, files.length !== 0);
+    // Notify automatic preview without pretending that the text was edited.
+    editor.dispatchEvent(new Event("change", {bubbles: true}));
   }
 
   function hasFiles(event) {
@@ -297,7 +337,8 @@ Trac.ready(function() {
                         {file: file.name}));
           continue;
         }
-        files.push({file: file, name: name, image: imageExtension(name)});
+        files.push({file: file, name: name, image: imageExtension(name),
+                    url: null});
       }
     } finally {
       preparing = false;
@@ -355,6 +396,7 @@ Trac.ready(function() {
           if (!Array.from(reply.children).some(el => el.id === "ticket"))
             throw new Error();
           Trac.replaceWithHTML(document.getElementById("ticket"), html);
+          form.dispatchEvent(new Event("trac:ticket-preview-replaced"));
           message("");
           unlock();
         });

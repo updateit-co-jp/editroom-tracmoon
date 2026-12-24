@@ -393,6 +393,8 @@
       # elif not disable_submit:
         TracPreview.autoSubmit("#propertyform", {preview: '1'}, function(data, reply) {
           Trac.replaceWithHTML(document.getElementById("ticket"), reply);
+          document.getElementById("propertyform").dispatchEvent(
+            new Event("trac:ticket-preview-replaced"));
         }, "#ticket .trac-loading");
       # endif
       });
