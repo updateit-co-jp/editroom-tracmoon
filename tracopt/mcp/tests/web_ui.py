@@ -229,6 +229,82 @@ class TracMCPTestCase(unittest.TestCase):
             self.assertEqual(429, self._send(
                 dict(jsonrpc='2.0', id=1, method='tools/list'))[0])
 
+    def test_integral_float_arguments_are_accepted_as_integers(self):
+        ticket = self._ticket('abcdef')
+        for i, text in enumerate(('first', 'second'), 1):
+            ticket.save_changes('maintainer', text,
+                                when=self.clock + timedelta(seconds=i))
+        self._wiki('FloatPage', 'abcdef')
+
+        result = self._call('trac_get_ticket', {
+            'ticket_id': float(ticket.id), 'offset': 2.0})['structuredContent']
+        self.assertIs(int, type(result['id']))
+        self.assertEqual(ticket.id, result['id'])
+        self.assertEqual('cdef', result['description']['text'])
+        result = self._call('trac_get_wiki_page', {
+            'name': 'FloatPage', 'offset': 3.0})['structuredContent']
+        self.assertEqual('def', result['body']['text'])
+        result = self._call('trac_search', {
+            'query': 'abcdef', 'limit': 100.0})['structuredContent']
+        self.assertEqual(2, len(result['items']))
+
+        # A cursor stays valid when the same ID is sent in the other notation.
+        # PrivateRows hides the second comment from "reader".
+        user = dict(user='maintainer', remote_user='maintainer')
+        for first_id, next_id in ((float(ticket.id), ticket.id),
+                                  (ticket.id, float(ticket.id))):
+            first = self._call('trac_list_ticket_comments', {
+                'ticket_id': first_id, 'limit': 1.0}, **user)['structuredContent']
+            self.assertEqual([1], [x['number'] for x in first['items']])
+            rest = self._call('trac_list_ticket_comments', {
+                'ticket_id': next_id, 'limit': 1.0,
+                'cursor': first['next_cursor']}, **user)['structuredContent']
+            self.assertEqual([2], [x['number'] for x in rest['items']])
+
+    def test_numbers_outside_tool_arguments_do_not_break_requests(self):
+        for value in ('0.5', '1e400', '1e9999999999999999999'):
+            with self.subTest(value=value):
+                raw = ('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":'
+                       '{"name":"trac_search","arguments":{"query":"word",'
+                       '"limit":1e2},"_meta":{"value":%s}}}' % value).encode('utf-8')
+                code, response = self._send(raw=raw)
+                self.assertEqual(200, code)
+                self.assertIn('structuredContent', response['result'])
+                raw = b'{"jsonrpc":"2.0","id":%s,"method":"ping"}' % value.encode()
+                self.assertEqual(400, self._send(raw=raw)[0])
+
+    def test_integral_string_arguments_are_accepted_as_integers(self):
+        ticket = self._ticket('abcdef')
+        for suffix in ('', '.0', '.00'):
+            with self.subTest(suffix=suffix):
+                result = self._call('trac_get_ticket', {
+                    'ticket_id': str(ticket.id) + suffix,
+                    'offset': '2' + suffix})['structuredContent']
+                self.assertIs(int, type(result['id']))
+                self.assertEqual(ticket.id, result['id'])
+                self.assertEqual('cdef', result['description']['text'])
+
+    def test_non_integral_or_out_of_range_numbers_are_rejected(self):
+        for value in ('1.5', '0.0', '101.0', '-1.0', '1e400', 'true', 'null',
+                      # These would become integral or in range as float.
+                      '1.00000000000000000001', '99.99999999999999999999',
+                      '100.00000000000000000001', '0.99999999999999999999',
+                      # Must be rejected without expanding the exponent.
+                      '1e999999999', '1e-999999999', '1e9999999999999999999',
+                      '1e-9999999999999999999',
+                      '"1.5"', '"0"', '"101.0"', '"-1"', '"1e1"', '"1."',
+                      '" 1"', '"1\\n"', '"1_0"', '"\uff11"', '""', '"abc"',
+                      '"%s"' % ('9' * 5000)):
+            with self.subTest(value=value):
+                raw = ('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":'
+                       '{"name":"trac_search","arguments":'
+                       '{"query":"word","limit":%s}}}' % value).encode('utf-8')
+                code, response = self._send(raw=raw)
+                self.assertEqual(200, code)
+                self.assertTrue(response['result']['isError'])
+                self.assertEqual('Invalid tool arguments.',
+                                 response['result']['content'][0]['text'])
+
     def test_ticket_permissions_indistinguishable_from_missing(self):
         allowed = self._ticket('visible')
         private = self._ticket('only for maintainer')

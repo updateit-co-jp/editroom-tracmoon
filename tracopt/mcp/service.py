@@ -10,6 +10,7 @@
 
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from binascii import Error as Base64Error
+from decimal import Decimal
 from hashlib import sha256
 import json
 import re
@@ -79,16 +80,28 @@ class ToolError(Exception):
 
 
 def validate_arguments(name, arguments):
+    """Return a validated copy with integral values converted to int."""
     schema = _SCHEMAS.get(name)
     if schema is None or type(arguments) is not dict:
         raise ToolError('Invalid tool or arguments.')
     props = schema['properties']
     if set(arguments) - props.keys() or set(schema['required']) - arguments.keys():
         raise ToolError('Invalid tool arguments.')
+    validated = {}
     for key, value in arguments.items():
         rule = props[key]
         if rule['type'] == 'integer':
-            valid = type(value) is int and rule['minimum'] <= value <= rule['maximum']
+            # Some MCP clients send 100 as 100.0, "100" or "100.0". Use int
+            # for slicing, SQL and cursor bindings.
+            if type(value) is str and re.fullmatch(r'[0-9]{1,10}(\.0+)?', value):
+                value = int(value.partition('.')[0])
+            # The request parser supplies Decimal, so no fraction has been
+            # rounded away. Check the range before int() expands an exponent.
+            valid = (type(value) in (int, Decimal) and
+                     rule['minimum'] <= value <= rule['maximum'] and
+                     value == int(value))
+            if valid:
+                value = int(value)
         else:
             valid = (type(value) is str and
                      rule['minLength'] <= len(value) <= rule['maxLength'] and
@@ -97,6 +110,8 @@ def validate_arguments(name, arguments):
                      ('enum' not in rule or value in rule['enum']))
         if not valid:
             raise ToolError('Invalid tool arguments.')
+        validated[key] = value
+    return validated
 
 
 def json_bytes(value):
@@ -142,7 +157,7 @@ class ToolService:
         return rows
 
     def call(self, name, args):
-        validate_arguments(name, args)
+        args = validate_arguments(name, args)
         handler = {'trac_search': self.search, 'trac_get_ticket': self.ticket,
                    'trac_list_ticket_comments': self.comments,
                    'trac_get_wiki_page': self.wiki}[name]
