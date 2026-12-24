@@ -22,6 +22,36 @@ version. The upgrade hashes stored authentication cookies and preserves
 existing sessions. Earlier database backups may still contain the original
 cookie values.
 
+Upgrade notice for authenticated SMTP, Basic authentication and form limits
+---------------------------------------------------------------------------
+
+Before upgrading an existing Trac environment, review the following changes:
+
+* Authenticated SMTP to a non-loopback server requires
+  ``[notification] use_tls = true`` (STARTTLS with certificate and hostname
+  verification). If the old configuration uses authentication without TLS,
+  notifications will fail. Verify STARTTLS support and server certificate
+  trust, or use a suitable local relay; do not send credentials over
+  plaintext to a remote server.
+* Trac's built-in Basic authentication no longer accepts unsalted SHA-1
+  ``{SHA}`` htpasswd entries. Before upgrading, re-register the affected
+  users' passwords with bcrypt (for example, ``htpasswd -B -C 10
+  /path/to/htpasswd username``) and ensure the authentication dependencies
+  passlib and bcrypt<4.1.0 are installed. This applies to Trac's own
+  htpasswd verifier, not authentication delegated to a web server.
+* Form request bodies have separate limits: ``[trac]
+  max_urlencoded_body_size`` defaults to 8388608 bytes (8 MiB) and
+  ``[trac] max_multipart_body_size`` defaults to 134217728 bytes (128 MiB).
+  The latter is the entire multipart body including files and encoding
+  overhead, independent of the per-file ``[attachment] max_size``.
+  Requests exceeding a body limit receive HTTP 413. For installations
+  that intentionally allow larger uploads, review both relevant Trac
+  limits and any reverse-proxy limit, and set bounded values that account
+  for the total request size.
+
+Test login, authenticated notification delivery and upload sizes in the
+migration rehearsal before restoring production access.
+
 Removal of jQuery and jQuery UI
 -------------------------------
 
