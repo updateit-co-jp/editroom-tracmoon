@@ -955,36 +955,65 @@ class AttachmentXhrUploadTestCase(unittest.TestCase):
         self.assertEqual(3, metadata['size'])
         self.assertEqual('notes.txt', metadata['filename'])
 
-    def test_replace_retains_recovery_if_commit_rolls_back(self):
-        original = self._original_replacement_fixture()
+    def _fail_commit(self):
+        """Fail the first commit, leaving its transaction open."""
         exit_transaction = TransactionContextManager.__exit__
+        failed = []
 
         def fail_commit(context, et, ev, tb):
-            if context.db is not None and et is None:
-                error = OSError('synthetic commit failure')
-                exit_transaction(context, OSError, error, None)
-                raise error
+            if context.db is not None and et is None and not failed:
+                failed.append(True)
+                context.dbmgr._transaction_local.wdb = None
+                raise OSError('synthetic commit failure')
             exit_transaction(context, et, ev, tb)
 
-        with unittest.mock.patch.object(TransactionContextManager, '__exit__',
-                                        fail_commit):
+        return unittest.mock.patch.object(TransactionContextManager,
+                                          '__exit__', fail_commit)
+
+    def test_replace_keeps_original_if_commit_fails(self):
+        original = self._original_replacement_fixture()
+        for xhr in (True, False):
+            for hard_links in (True, False):
+                with self.subTest(xhr=xhr, hard_links=hard_links):
+                    link = unittest.mock.patch(
+                        'trac.attachment.os.link',
+                        side_effect=None if hard_links else OSError('no link'),
+                        wraps=os.link if hard_links else None)
+                    with link, self._fail_commit():
+                        self._assert_replacement_failed(
+                            self._replacement_request(xhr), xhr)
+                    self._assert_original_unchanged(original)
+
+    def test_replace_removes_new_file_if_commit_fails_without_original(self):
+        original = self._original_replacement_fixture()
+        os.unlink(original.path)
+        with self._fail_commit():
+            self._assert_replacement_failed(self._replacement_request(True),
+                                            True)
+        self.assertEqual(original.date,
+                         Attachment(self.env, original.resource).date)
+        self.assertEqual([], os.listdir(os.path.dirname(original.path)))
+
+    def test_replace_retains_recovery_if_rollback_cannot_be_confirmed(self):
+        original = self._original_replacement_fixture()
+        with self._fail_commit(), \
+                unittest.mock.patch('trac.db.util.ConnectionWrapper.rollback',
+                                    create=True,
+                                    side_effect=OSError('connection lost')):
             status, body = self._process(self._replacement_request(True))
         self.assertTrue(status.startswith('400'), status)
         self.assertIn('Could not confirm replacement', body['message'])
-        saved = Attachment(self.env, original.resource)
-        self.assertEqual(original.date, saved.date)
-        self.assertEqual(original.description, saved.description)
-        self.assertEqual(original.author, saved.author)
-        self.assertEqual(original.size, saved.size)
-        directory = os.path.dirname(saved.path)
+        directory = os.path.dirname(original.path)
         recovery, = [os.path.join(directory, name)
                      for name in os.listdir(directory)
                      if name.startswith('.replace-')]
         with open(os.path.join(recovery, 'original'), 'rb') as f:
             self.assertEqual(b'old', f.read())
-        # The caller cannot tell whether commit occurred, so both versions
-        # are preserved, and no blind rollback of the file is attempted.
-        with saved.open() as f:
+        self.assertTrue(os.path.isfile(os.path.join(recovery,
+                                                    'metadata.json')))
+        # Both versions are preserved, and no blind rollback of the file is
+        # attempted.
+        with open(original.path, 'rb') as f:
             self.assertEqual(b'new!', f.read())
 
     def test_replace_rejects_nested_transaction(self):

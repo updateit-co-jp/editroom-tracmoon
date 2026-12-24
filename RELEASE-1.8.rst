@@ -47,7 +47,9 @@ Attachment replacement recovery
 -------------------------------
 
 Replacement uploads stage the new file before updating the existing attachment.
-If the database commit cannot be confirmed after the file has been switched,
+If the database commit fails after the file has been switched, Trac restores
+the old file once the database confirms that the old record is still current,
+for example when a SQLite database was locked. If that cannot be confirmed,
 Trac keeps both versions and the old database metadata, and requests
 administrator assistance rather than reporting a successful upload or
 overwriting a potentially committed update.

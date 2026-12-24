@@ -1023,6 +1023,9 @@ class Attachment(object):
                 # No later operations may run before the DB commits.
             keep_recovery = False
         except Exception as e:
+            if keep_recovery and self._restore_uncommitted(
+                    original, transaction, backup if had_original else None):
+                keep_recovery = False
             if keep_recovery:
                 self.env.log.error("Attachment replacement transaction has "
                                    "an uncertain outcome for %s. Recovery "
@@ -1059,6 +1062,47 @@ class Attachment(object):
                     self.env.log.error("Attachment replacement listener "
                                        "failed for %s", self.title,
                                        exc_info=True)
+
+    def _restore_uncommitted(self, original, transaction, backup):
+        """Put the original file back if its replacement wasn't committed.
+
+        A commit can fail without any doubt about its outcome, e.g. when
+        another connection is reading a SQLite database. Return `False`,
+        leaving the files alone, unless the database confirms that the
+        original record is still the current one.
+        """
+        restored = False
+        try:
+            # The connection may be reused below. End the failed transaction
+            # first, in order not to read its own uncommitted update.
+            # Return the connection as the transaction would have done.
+            if transaction.db.cnx is not None:
+                try:
+                    transaction.db.rollback()
+                finally:
+                    if not transaction.dbmgr._transaction_local.rdb:
+                        transaction.db.close()
+            key = (self.parent_realm, self.parent_id, self.filename)
+            with self.env.db_transaction as db:
+                # Lock the record until the file has been restored.
+                db("""UPDATE attachment SET time=time
+                      WHERE type=%s AND id=%s AND filename=%s
+                      """, key)
+                rows = db("""SELECT COALESCE(time, 0) FROM attachment
+                             WHERE type=%s AND id=%s AND filename=%s
+                             """, key)
+                if [time for time, in rows] == [to_utimestamp(original.date)]:
+                    if backup is not None:
+                        os.replace(backup, self.path)
+                    elif os.path.lexists(self.path):
+                        os.unlink(self.path)
+                    restored = True
+                # Nothing to commit, which could fail for the same reason.
+                db.rollback()
+        except Exception:
+            self.env.log.error("Could not verify or restore attachment %s",
+                               self.title, exc_info=True)
+        return restored
 
     def notify_added(self):
         """Notify attachment listeners once the attachment is committed."""
