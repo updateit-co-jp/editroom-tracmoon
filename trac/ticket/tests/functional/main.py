@@ -1474,6 +1474,176 @@ class TestTicketOptimizeDraftAttachment(TicketEditorDropTestCase):
         self.assertIn('Keep the description', self.find('#ticket').text)
 
 
+class TestTicketDraftImagePickerBeforeSave(TicketEditorDropTestCase):
+
+    def runTest(self):
+        """Choose staged image names in both editors and keep names after removal."""
+        from selenium.webdriver.common.keys import Keys
+        from selenium.webdriver.support.ui import Select
+        from urllib.parse import quote
+
+        names = ('image.png', '最終版 "(2), [a]%22.png', 'notes.txt', 'vector.svg')
+        env = self._testenv.get_trac_environment()
+        count = env.db_query("SELECT COUNT(*) FROM ticket")[0][0]
+        tc.go(self._tester.url + '/newticket')
+        self.type_text('#field-summary', 'New ticket image picker')
+        selector = '#field-description'
+        self.choose('field_description', 'wiki')
+        self.wait_for_format('field_description', 'wiki')
+        self.type_text(selector, '')
+
+        def stage(filenames, paste=False):
+            return self.driver.execute_script("""
+              const editor = arguments[0], names = arguments[1];
+              const data = new DataTransfer();
+              const bytes = Uint8Array.from(atob(
+                'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII='), c => c.charCodeAt(0));
+              names.forEach(name => data.items.add(new File(
+                name.endsWith('.png') ? [bytes] : ['text'], name,
+                {type: name.endsWith('.png') ? 'image/png' : 'text/plain'})));
+              let event;
+              if (arguments[2]) {
+                event = new ClipboardEvent('paste', {bubbles: true,
+                                                     cancelable: true});
+                Object.defineProperty(event, 'clipboardData', {value: data});
+              } else {
+                event = new DragEvent('drop', {bubbles: true, cancelable: true,
+                                               dataTransfer: data});
+              }
+              return !editor.dispatchEvent(event);
+            """, self.find(selector), filenames, paste)
+
+        def staged_names():
+            return [element.get_property('value') for element in self.find_all(
+                'input[name="draft_attachment_name"]')]
+
+        self.assertTrue(stage(list(names)))
+        self.assertTrue(stage(['image.png'], paste=True))
+        expected = list(names) + ['image.2.png']
+        self.wait(lambda d: staged_names() == expected)
+
+        picker = '.trac-image-picker'
+        button = self.toolbar_button(selector, 'img')
+        button.click()
+        select_element = self.find(picker + ' select')
+        self.assertEqual(['', 'image.png', names[1], 'image.2.png', 'manual'],
+                         [option.get_property('value') if i in (0, 4)
+                          else option.text
+                          for i, option in enumerate(Select(select_element).options)])
+        select_element.send_keys(Keys.ESCAPE)
+        self.assertFalse(self.find_all(picker))
+        self.assertEqual(button, self.driver.switch_to.active_element)
+        self.assertEqual('', self.find(selector).get_property('value'))
+
+        button.click()
+        Select(self.find(picker + ' select')).select_by_visible_text('image.2.png')
+        self.find(picker + ' button').click()
+        self.assertEqual('[[Image(./image.2.png, nolink)]]',
+                         self.find(selector).get_property('value'))
+
+        self.find('.trac-draft-attachments [aria-label="Remove image.png"]').click()
+        self.assertTrue(stage(['image.png']))
+        expected = list(names[1:]) + ['image.2.png', 'image.3.png']
+        self.wait(lambda d: staged_names() == expected)
+
+        self.choose('field_description', 'markdown')
+        self.wait_for_format('field_description', 'markdown')
+        value = self.find(selector).get_property('value')
+        self.assertIn('image.2.png', value)
+        self.select_text(selector, len(value), len(value))
+        self.find(selector).send_keys(Keys.END, Keys.ENTER, Keys.ENTER)
+        self.toolbar_button(selector, 'img').click()
+        select = Select(self.find(picker + ' select'))
+        self.assertEqual([names[1], 'image.2.png', 'image.3.png'],
+                         [option.text for option in select.options[1:-1]])
+        select.select_by_visible_text(names[1])
+        self.find(picker + ' button').click()
+        self.assertIn('![](./%s)' % quote(names[1], safe=''),
+                      self.find(selector).get_property('value'))
+        self.assertEqual(count, env.db_query("SELECT COUNT(*) FROM ticket")[0][0])
+
+        self.find('#propertyform input[name="submit"]').click()
+        self.wait(lambda d: '/ticket/' in d.current_url)
+        self._tester.ticketcount += 1
+        tid = int(self.driver.current_url.rsplit('/', 1)[1])
+        self.assertEqual(set(expected), {attachment.filename for attachment in
+                                        Attachment.select(env, 'ticket', tid)})
+        description = Ticket(env, tid)['description']
+        self.assertEqual(3, description.count('[[Image('))
+        self.assertIn('./' + quote(names[1], safe=''), description)
+        self.assertIn('image.2.png', description)
+        self.assertIn('image.3.png', description)
+
+
+class TestTicketStoredImagePicker(MarkdownEditorTestCase):
+
+    def runTest(self):
+        """List only image attachments and pick a file uploaded without reload."""
+        from selenium.webdriver.common.keys import Keys
+        from selenium.webdriver.support.ui import Select
+
+        tid = self._tester.create_ticket()
+        env = self._testenv.get_trac_environment()
+        special = 'image (2), [a].png'
+        images = {special, 'photo.PNG'}
+        for name in images | {'notes.txt', 'vector.svg', '.png'}:
+            attachment = Attachment(env, 'ticket', tid)
+            attachment.author = 'admin'
+            attachment.insert(name, BytesIO(b'file'), 4)
+        self._tester.go_to_ticket(tid)
+        self.expand_modify_ticket()
+        self.find('#trac-up-attachments').click()
+
+        picker = '.trac-image-picker'
+        description = '#field-description'
+
+        def candidates():
+            return {option.text for option in
+                    Select(self.find(picker + ' select')).options[1:-1]}
+
+        self.choose('field_description', 'wiki')
+        self.wait_for_format('field_description', 'wiki')
+        self.type_text(description, '')
+        button = self.toolbar_button(description, 'img')
+        button.click()
+        self.assertEqual(images, candidates())
+        self.find(picker + ' select').send_keys(Keys.ESCAPE)
+        self.assertFalse(self.find_all(picker))
+        self.assertEqual(button, self.driver.switch_to.active_element)
+        self.assertEqual('', self.find(description).get_property('value'))
+
+        button.click()
+        Select(self.find(picker + ' select')).select_by_visible_text('photo.PNG')
+        self.find(picker + ' button').click()
+        self.assertEqual('[[Image(ticket:%s:"photo.PNG")]]' % tid,
+                         self.find(description).get_property('value'))
+
+        self.find('#attachfilebutton').click()
+        tc.formfile('attachfile-inline', 'attachment', 'fresh.jpg',
+                    fp=BytesIO(b'file'))
+        self.find('#attachfile-inline input[type=submit]').click()
+        # The uploader replaces the attachment list asynchronously. Inspect
+        # the current DOM in one call rather than retaining stale WebElements.
+        self.wait(lambda d: d.execute_script(
+            "return Array.from(document.querySelectorAll("
+            "'#attachments .trac-attachment-name')).some("
+            "link => link.textContent === 'fresh.jpg')"))
+        self.choose('comment', 'markdown')
+        self.wait_for_format('comment', 'markdown')
+        self.toolbar_button('#comment', 'img').click()
+        self.assertEqual(images | {'fresh.jpg'}, candidates())
+        Select(self.find(picker + ' select')).select_by_visible_text('fresh.jpg')
+        self.find(picker + ' button').click()
+        self.assertIn('![fresh.jpg](<', self.find('#comment').get_property('value'))
+
+        tc.submit('submit')
+        tc.url(r'.*/ticket/%s#comment:1' % tid)
+        self.assertTrue(self.find('#ticket .description img').get_attribute('src')
+                        .endswith('/photo.PNG'))
+        self.assertTrue(self.find('#changelog .comment img').get_attribute('src')
+                        .endswith('/fresh.jpg'))
+
+
 class TestTicketMarkdownAttachment(MarkdownEditorTestCase):
     def runTest(self):
         """Insert ticket attachments using the row menu and image picker."""
@@ -3882,6 +4052,8 @@ def functionalSuite(suite=None):
     suite.addTest(TestTicketFormattingToolbarIcons())
     suite.addTest(TestTicketMarkdownComment())
     suite.addTest(TestTicketMarkdownAttachment())
+    suite.addTest(TestTicketDraftImagePickerBeforeSave())
+    suite.addTest(TestTicketStoredImagePicker())
     suite.addTest(TestTicketOptimizePanelImage())
     suite.addTest(TestTicketResizeInlineImage())
     suite.addTest(TestTicketInlineImageFits())
