@@ -14,6 +14,19 @@ For example, if the proxy forwards ``https://trac.example.org/trac/login`` to
 query string. Include only the stripped prefix in the public URL. For a prefix
 that remains in the forwarded path, keep using ``--base-path``.
 
+Security update of docutils
+---------------------------
+
+Rendering reStructuredText now requires docutils 0.23.1 or later. Earlier
+versions do not escape the alternate text of some images (CVE-2026-144966),
+which allows users who can write reStructuredText to run scripts in the
+browsers of other users.
+
+Upgrading Trac without its ``rest`` extra does not upgrade an existing
+docutils. If docutils is installed in the environment that runs Trac, upgrade
+it with ``python -m pip install --upgrade "docutils>=0.23.1"`` and restart
+Trac. The offline bundle includes a fixed version.
+
 Authentication cookie storage
 -----------------------------
 

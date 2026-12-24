@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 #
 # Copyright (C) 2017-2026 Edgewall Software
+# Copyright (c) 2026 update it, Inc.
 # All rights reserved.
 #
 # This software is licensed as described in the file COPYING, which
@@ -97,6 +98,18 @@ class ReStructuredTextRendererTestCase(unittest.TestCase):
 
         test('image')
         test('figure')
+
+    def test_image_alternate_text_is_escaped(self):
+        # Except for png, these formats are rendered as <object> elements
+        # with the alternate text as their content.
+        for ext in ('svg', 'swf', 'mp4', 'png'):
+            for directive in ('image', 'figure'):
+                with self.subTest(ext=ext, directive=directive):
+                    result = str(self._render(
+                        '.. %s:: foo.%s\n   :alt: <b>text</b>\n'
+                        % (directive, ext)))
+                    self.assertNotIn('<b>', result)
+                    self.assertIn('&lt;b&gt;text&lt;/b&gt;', result)
 
 
 def test_suite():
