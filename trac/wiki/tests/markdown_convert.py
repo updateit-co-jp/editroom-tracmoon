@@ -550,6 +550,18 @@ class MarkdownConvertTestCase(unittest.TestCase):
         md = self.to_md(wiki)
         self.assertEqual(wiki, self.to_wiki(md))
 
+    def test_escaped_local_attachment_image_roundtrip(self):
+        for src in ('./photo%20%281%29.png',
+                    './%E6%97%A5%E6%9C%AC%E8%AA%9E%22%2522.png'):
+            with self.subTest(src=src):
+                md = '![](%s)' % src
+                wiki = '[[Image(%s, nolink)]]\n' % src
+                self.assertEqual(wiki, self.to_wiki(md))
+                self.assertEqual(md + '\n', self.to_md(wiki))
+        for src in ('../photo.png', './other/photo.png',
+                    './other%2Fphoto.png', './photo%00.png'):
+            self.assertUnsupported(self.to_wiki, '![](%s)' % src)
+
     def test_rendered_attachment_image(self):
         wiki = self.to_wiki("![shot](shot.png)")
         html = self.render(wiki)

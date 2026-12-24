@@ -174,6 +174,16 @@
           imagePicker.remove();
           imagePicker = imageButton = null;
         }
+        function imageLinks() {
+          const links = attachmentList ? attachmentList.querySelectorAll(
+            "dt > .trac-attachment-name") : [];
+          return Array.from(links).filter(link => {
+            const name = link.textContent;
+            const dot = name.lastIndexOf(".");
+            return dot > 0 && /[^.]/.test(name.slice(0, dot)) &&
+              ticket_image_extensions.includes(name.slice(dot + 1).toLowerCase());
+          });
+        }
         // Cancel the event unless the image source is to be entered manually.
         function pickImage(event) {
           const textarea = event.currentTarget;
@@ -185,8 +195,7 @@
             event.preventDefault();
             return;
           }
-          const links = attachmentList ? attachmentList.querySelectorAll(
-            "dt > .trac-attachment-name") : [];
+          const links = imageLinks();
           if (!links.length)
             return;
           event.preventDefault();
@@ -213,8 +222,14 @@
               return;
             if (selected === "manual")
               insertManually();
-            else
-              insertListedAttachment(textarea, links[Number(selected)], true);
+            else if (selected !== "") {
+              // The inline uploader may have refreshed the list while the
+              // picker was open. Resolve the selected name, not its old row.
+              const filename = links[Number(selected)].textContent;
+              const link = imageLinks().find(item => item.textContent === filename);
+              if (link)
+                insertListedAttachment(textarea, link, true);
+            }
           });
           imagePicker = document.createElement("div");
           imagePicker.className = "trac-image-picker";

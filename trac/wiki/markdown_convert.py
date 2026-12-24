@@ -123,7 +123,12 @@ def _unsupported(message):
 
 
 def _valid_image_src(src):
-    return bool(_WEB_URL_RE.match(src) or _ATTACHMENT_RE.match(src))
+    # Escaped local attachment names (e.g. ./photo%20%281%29.png)
+    # round-trip through Markdown without treating the path as a URL.
+    # The attachment decoder accepts only a single normalized local name.
+    from trac.attachment import Attachment
+    return bool(_WEB_URL_RE.match(src) or _ATTACHMENT_RE.match(src) or
+                Attachment.decode_local_filename(src) is not None)
 
 
 def _text_of(inlines):

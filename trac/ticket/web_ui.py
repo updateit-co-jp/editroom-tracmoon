@@ -41,7 +41,7 @@ from trac.ticket.notification import TicketChangeEvent
 from trac.ticket.roadmap import group_milestones
 from trac.timeline.api import ITimelineEventProvider
 from trac.util import (as_bool, as_int, get_reporter_id, lazy,
-                       resource_filename, to_list)
+                       normalize_filename, resource_filename, to_list)
 from trac.util.datefmt import (
     datetime_now, format_datetime, format_date_or_datetime, from_utimestamp,
     get_date_format_hint, get_datetime_format_hint, parse_date, to_utimestamp,
@@ -707,6 +707,14 @@ class TicketModule(Component):
         text_inputs = {}
         text_valid = True
         draft_uploads = []
+        draft_names = []
+        submitted_names = req.args.getlist('draft_attachment_name')
+        if submitted_names and draft_submit:
+            try:
+                draft_names = self._validated_draft_names(submitted_names)
+            except TracError as e:
+                add_warning(req, str(e))
+                self._send_draft_attachment_error(req)
         if draft_submit:
             if len(req.args.getlist('editor_attachment')) > \
                     _MAX_DRAFT_ATTACHMENTS:
@@ -718,6 +726,17 @@ class TicketModule(Component):
             if not draft_uploads:
                 add_warning(req, _("No file uploaded"))
                 self._send_draft_attachment_error(req)
+            if submitted_names:
+                if len(draft_names) != len(draft_uploads):
+                    add_warning(req, _("Draft attachment names do not match "
+                                       "the selected files."))
+                    self._send_draft_attachment_error(req)
+                # Browsers escape some multipart filename characters
+                # (notably quotes). The validated ordered names are the
+                # names shown by the picker, also used for the saved File.
+                draft_uploads = [(name, stream, size)
+                                 for name, (_, stream, size) in
+                                 zip(draft_names, draft_uploads)]
         if req.method == 'POST':
             text_inputs, text_valid = self._convert_text_inputs(
                 req, {'field_description': None})
@@ -771,9 +790,15 @@ class TicketModule(Component):
                 except TracError as e:
                     add_warning(req, str(e))
                     self._send_draft_attachment_error(req)
+                actual_names = [name for name, _, _ in draft_uploads]
+                # The preview and picker must refer to the same final names.
+                # Older clients without names still use the existing planner.
+                if submitted_names and draft_names != actual_names:
+                    add_warning(req, _("Draft attachment names changed. "
+                                       "Check the selected files and retry."))
+                    self._send_draft_attachment_error(req)
                 ticket['description'] = self._describe_draft_attachments(
-                    ticket['description'],
-                    [name for name, _, _ in draft_uploads])
+                    ticket['description'], actual_names)
             valid &= self._validate_ticket(req, ticket)
             if not preview and req.method == 'POST':
                 if valid:
@@ -1091,6 +1116,7 @@ class TicketModule(Component):
         add_script_data(req, {'comments_prefs': self._get_prefs(req),
                               'old_values': old_values,
                               'changes': data['changes'],
+                              'ticket_image_extensions': _INLINE_IMAGE_EXTENSIONS,
                               })
         add_stylesheet(req, 'common/css/ticket.css')
         add_script(req, 'common/js/threaded_comments.js')
@@ -1735,6 +1761,14 @@ class TicketModule(Component):
             used.add(name)
             planned.append((name, stream, size))
         return planned
+
+    def _validated_draft_names(self, names):
+        if (len(names) > _MAX_DRAFT_ATTACHMENTS or
+                any(not isinstance(name, str) or not name or
+                    name != normalize_filename(name) for name in names) or
+                len(names) != len(set(names))):
+            raise TracError(_("Invalid draft attachment names."))
+        return list(names)
 
     @staticmethod
     def _is_draft_image(filename):

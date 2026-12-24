@@ -15,19 +15,22 @@ Trac.ready(function() {
 
   var form = editor.form;
   var files = [];
+  var reservedNames = new Set();
   var busy = false;
   var preparing = false;
   var pending = [];
   var panel = document.createElement("div");
   panel.className = "trac-draft-attachments";
   var list = document.createElement("ul");
+  var names = document.createElement("div");
+  names.hidden = true;
   var help = document.createElement("p");
   help.textContent =
     _("Drop files or paste images here to attach them when the ticket is created.");
   var status = document.createElement("p");
   status.className = "attachment-dnd-status";
   status.setAttribute("role", "status");
-  panel.append(list, help, status);
+  panel.append(list, names, help, status);
   editor.after(panel);
   Trac.toggle([list, status], false);
 
@@ -37,13 +40,133 @@ Trac.ready(function() {
     Trac.toggle(status, !!text);
   }
 
+  function uniqueName(filename) {
+    // Match normalize_filename() (including ZWSP and Unicode controls).
+    // Python does not strip U+FEFF, so String.trim() is not suitable here.
+    var name = filename.normalize("NFC").replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
+    var before;
+    do {
+      before = name;
+      if (/^(?:\\|[A-Za-z]:\\)/.test(name))
+        name = name.replace(/\\/g, "/");
+      name = name.split("/").pop().replace(
+        /^[ \u00a0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000]+|[ \u00a0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000]+$/g, "");
+    } while (name !== before);
+    if (!name)
+      return null;
+    // Match Attachment.filename_candidates() and splitext(), preserving
+    // leading dots. Never recycle a name: the editor may still refer to
+    // a deleted image.
+    var dot = extensionStart(name);
+    var stem = name.slice(0, dot);
+    var ext = name.slice(dot);
+    var candidate = name;
+    for (var i = 2; reservedNames.has(candidate) && i <= 100; i++)
+      candidate = stem + "." + i + ext;
+    if (reservedNames.has(candidate))
+      return null;
+    reservedNames.add(candidate);
+    return candidate;
+  }
+
+  function extensionStart(name) {
+    var dot = name.lastIndexOf(".");
+    return dot > 0 && /[^.]/.test(name.slice(0, dot)) ? dot : name.length;
+  }
+
+  function imageExtension(name) {
+    var ext = name.slice(extensionStart(name) + 1).toLowerCase();
+    return cfg.image_extensions.includes(ext) ? ext : "";
+  }
+
+  var imagePicker = null;
+  var imageButton = null;
+  function closeImagePicker() {
+    if (!imagePicker)
+      return;
+    imageButton.setAttribute("aria-expanded", "false");
+    imagePicker.remove();
+    imagePicker = imageButton = null;
+  }
+
+  function insertImage(entry) {
+    var target = "./" + encodeURIComponent(entry.name).replace(/[!'()*]/g,
+      c => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+    var markdown = form.elements[editor.name + "_format"]?.value === "markdown";
+    var markup = markdown ? "![](" + target + ")" :
+                            "[[Image(" + target + ", nolink)]]";
+    var scroll = editor.scrollTop;
+    editor.focus();
+    editor.setRangeText(markup, editor.selectionStart, editor.selectionEnd,
+                        "end");
+    editor.scrollTop = scroll;
+    editor.dispatchEvent(new Event("input", {bubbles: true}));
+  }
+
+  editor.addEventListener("trac:pick-image", function(event) {
+    var {toolbar, insertManually} = event.detail;
+    var button = toolbar.querySelector(".trac-wikitoolbar-img");
+    var wasOpen = imageButton === button;
+    closeImagePicker();
+    if (wasOpen) {
+      event.preventDefault();
+      return;
+    }
+    var images = files.filter(file => file.image);
+    if (!images.length)
+      return;
+    event.preventDefault();
+    var chooseAttachment = _("Choose an attachment");
+    var select = document.createElement("select");
+    select.setAttribute("aria-label", chooseAttachment);
+    select.append(new Option(chooseAttachment, ""));
+    images.forEach((entry, i) => select.append(new Option(entry.name, i)));
+    select.append(new Option(_("Enter image source manually"), "manual"));
+    var insert = document.createElement("button");
+    insert.type = "button";
+    insert.textContent = _("Insert image");
+    insert.disabled = true;
+    select.addEventListener("change", () => {
+      insert.disabled = select.value === "";
+    });
+    insert.addEventListener("click", () => {
+      var value = select.value;
+      closeImagePicker();
+      if (busy || editor.readOnly || editor.disabled)
+        return;
+      if (value === "manual")
+        insertManually();
+      else if (value !== "" && files.includes(images[Number(value)]))
+        insertImage(images[Number(value)]);
+    });
+    imagePicker = document.createElement("div");
+    imagePicker.className = "trac-image-picker";
+    imagePicker.append(select, insert);
+    imagePicker.addEventListener("keydown", event => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeImagePicker();
+        button.focus();
+      }
+    });
+    toolbar.after(imagePicker);
+    imageButton = button;
+    button.setAttribute("aria-expanded", "true");
+    select.focus();
+  });
+  function closePopupOutside(event) {
+    if (imagePicker && !imageButton.contains(event.target) &&
+        !imagePicker.contains(event.target))
+      closeImagePicker();
+  }
+  document.addEventListener("click", closePopupOutside);
+  document.addEventListener("focusin", closePopupOutside);
+
   function renderFiles() {
+    closeImagePicker();
     list.replaceChildren(...files.map(function(file, index) {
-      var ext = file.name.split(".").pop().toLowerCase();
-      var image = file.name.indexOf(".") !== -1 &&
-                  cfg.image_extensions.indexOf(ext) !== -1;
-      var label = image ? _("Image: %(filename)s", {filename: file.name}) :
-                          _("Attachment: %(filename)s", {filename: file.name});
+      var label = file.image ? _("Image: %(filename)s", {filename: file.name}) :
+                               _("Attachment: %(filename)s", {filename: file.name});
       var item = document.createElement("li");
       var button = document.createElement("button");
       button.type = "button";
@@ -57,6 +180,13 @@ Trac.ready(function() {
       });
       item.append(label + " ", button);
       return item;
+    }));
+    names.replaceChildren(...files.map(function(entry) {
+      var input = document.createElement("input");
+      input.type = "hidden";
+      input.name = "draft_attachment_name";
+      input.value = entry.name;
+      return input;
     }));
     Trac.toggle(list, files.length !== 0);
   }
@@ -161,7 +291,13 @@ Trac.ready(function() {
             continue;
           }
         }
-        files.push(file);
+        var name = uniqueName(file.name);
+        if (name === null) {
+          errors.push(_("Could not find a unique name for %(file)s.",
+                        {file: file.name}));
+          continue;
+        }
+        files.push({file: file, name: name, image: imageExtension(name)});
       }
     } finally {
       preparing = false;
@@ -192,8 +328,8 @@ Trac.ready(function() {
       data.append("preview", "1");
     } else {
       data.append("submit_editor_attachments", "1");
-      files.forEach(function(file) {
-        data.append("editor_attachment", file, file.name);
+      files.forEach(function(entry) {
+        data.append("editor_attachment", entry.file, entry.name);
       });
     }
 
