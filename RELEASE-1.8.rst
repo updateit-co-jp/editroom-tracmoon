@@ -27,12 +27,20 @@ Upgrade notice for authenticated SMTP, Basic authentication and form limits
 
 Before upgrading an existing Trac environment, review the following changes:
 
-* Authenticated SMTP to a non-loopback server requires
-  ``[notification] use_tls = true`` (STARTTLS with certificate and hostname
-  verification). If the old configuration uses authentication without TLS,
-  notifications will fail. Verify STARTTLS support and server certificate
-  trust, or use a suitable local relay; do not send credentials over
-  plaintext to a remote server.
+* Authenticated SMTP to a non-loopback server requires ``[notification]
+  use_tls = true``. If the old configuration uses authentication without
+  TLS, notifications will fail. Use a server that supports STARTTLS or a
+  suitable local relay; do not send credentials over plaintext to a
+  remote server.
+* With ``[notification] use_tls = true``, Trac now verifies the SMTP
+  server's certificate and hostname, with or without authentication.
+  Trac 1.6 did not, so notifications that work today will fail if the
+  server uses a self-signed certificate or a private CA that is not
+  trusted, or if ``smtp_server`` does not match a name in the
+  certificate, for example because it is an IP address. Add the
+  certificate or CA to the trust store used by Python, for example with
+  the ``SSL_CERT_FILE`` environment variable of the Trac process, and
+  set ``smtp_server`` to a name in the certificate.
 * Trac's built-in Basic authentication no longer accepts unsalted SHA-1
   ``{SHA}`` htpasswd entries. Before upgrading, re-register the affected
   users' passwords with bcrypt (for example, ``htpasswd -B -C 10
@@ -49,8 +57,8 @@ Before upgrading an existing Trac environment, review the following changes:
   limits and any reverse-proxy limit, and set bounded values that account
   for the total request size.
 
-Test login, authenticated notification delivery and upload sizes in the
-migration rehearsal before restoring production access.
+Test login, notification delivery and upload sizes in the migration
+rehearsal before restoring production access.
 
 Removal of jQuery and jQuery UI
 -------------------------------
