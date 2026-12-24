@@ -113,7 +113,7 @@ Wiki のトップページ、練習ページ、利用ガイドなどが日本語
 貢献
 ----
 
-変更は本リポジトリ（ ``github.com:updateit-co-jp/udi-custom-trac`` ）に対して行います。
+変更は本リポジトリ（ ``github.com:updateit-co-jp/editroom-tracmoon`` ）に対して行います。
 本家 Trac へのプルリクエストは行いません。
 
 EDITROOM シリーズ
