@@ -646,7 +646,11 @@ class _MarkdownReader(object):
     def _inlines(self, children):
         if any(tok.type == 'html_inline' for tok in children or ()):
             parser = _get_md_parser()
-            options = {**parser.options, 'breaks': self.preserve}
+            # The renderer accesses options both as keys and as attributes
+            # (e.g. breaks and xhtmlOut). Keep the parser's options type,
+            # without changing its shared settings for concurrent readers.
+            options = type(parser.options)({**parser.options,
+                                            'breaks': self.preserve})
             html = parser.renderer.renderInline(children, options, {})
             fragment = _HTMLFragment(html)
             return list(fragment.inlines(fragment.nodes))

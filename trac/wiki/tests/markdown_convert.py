@@ -15,7 +15,7 @@ from trac.ticket.test import insert_ticket
 from trac.web.chrome import web_context
 from trac.wiki.formatter import format_to_html
 from trac.wiki.markdown_convert import (
-    ConversionError, markdown_to_wiki, wiki_to_markdown)
+    ConversionError, _get_md_parser, markdown_to_wiki, wiki_to_markdown)
 
 
 class MarkdownConvertTestCase(unittest.TestCase):
@@ -306,6 +306,37 @@ class MarkdownConvertTestCase(unittest.TestCase):
             "A **bold** and ''italic'' with ~~old~~, `x` and plain.\n",
             self.to_wiki("A **bold** and <em>italic</em> with <del>old</del>, "
                          "<code>x</code> and <span class='note'>plain</span>."))
+
+    def test_html_inline_with_newlines(self):
+        # A softbreak reads options.breaks; a hardbreak reads xhtmlOut.
+        # Rendering a mixture of inline HTML and Markdown must retain
+        # both settings without mutating the shared parser options.
+        cases = (
+            ("first<br>\nsecond", "first\\\\\nsecond\n",
+             "first\\\\\\\\second\n"),
+            ("first\n<b>important</b>", "first **important**\n",
+             "first\n**important**\n"),
+            ("List<String> example\nnext", "List example next\n",
+             "List example\nnext\n"),
+            ("`List<String>`\n<b>next</b>", "`List<String>` **next**\n",
+             "`List<String>`\n**next**\n"),
+            ("first  \n<b>second</b>", "first\\\\\n**second**\n",
+             "first\n**second**\n"),
+            ("first\n<img src='https://e.com/x.png' alt='X'>",
+             "first [[Image(https://e.com/x.png, nolink, alt=X)]]\n",
+             "first\n[[Image(https://e.com/x.png, nolink, alt=X)]]\n"),
+        )
+        options = dict(_get_md_parser().options)
+        # Alternate modes to check the parser is safe to reuse across them.
+        for text, folded, preserved in cases:
+            for preserve, expected in ((True, preserved), (False, folded)):
+                with self.subTest(text=text, preserve=preserve):
+                    wiki = self.to_wiki(text, preserve)
+                    self.assertEqual(expected, wiki)
+                    roundtrip = self.to_wiki(self.to_md(wiki, preserve),
+                                             preserve)
+                    self.assertEqual(wiki, roundtrip)
+                    self.assertEqual(options, dict(_get_md_parser().options))
 
     def test_html_blocks(self):
         text = ("<div><h2>Heading</h2><p>One<br>Two</p>"
