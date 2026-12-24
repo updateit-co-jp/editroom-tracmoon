@@ -1116,6 +1116,7 @@ class TicketModule(Component):
         add_script_data(req, {'comments_prefs': self._get_prefs(req),
                               'old_values': old_values,
                               'changes': data['changes'],
+                              'ticket_image_extensions': _INLINE_IMAGE_EXTENSIONS,
                               })
         add_stylesheet(req, 'common/css/ticket.css')
         add_script(req, 'common/js/threaded_comments.js')
