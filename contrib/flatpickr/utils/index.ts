@@ -12,6 +12,15 @@ export function debounce<F extends Function>(fn: F, wait: number) {
   };
 }
 
+/**
+ * Dates hold wall-clock time in their UTC fields, so the browser's daylight
+ * saving time never shifts them. Return the browser's current wall time.
+ */
+export function wallClockNow() {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60000);
+}
+
 export const arrayify = <T>(obj: T | T[]): T[] =>
   obj instanceof Array ? obj : [obj];
 

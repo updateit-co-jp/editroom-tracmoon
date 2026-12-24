@@ -8,6 +8,7 @@ import {
 } from "./formatting";
 import { defaults, ParsedOptions } from "../types/options";
 import { english } from "../l10n/default";
+import { wallClockNow } from "../utils";
 
 export interface FormatterArgs {
   config?: ParsedOptions;
@@ -67,7 +68,7 @@ export const createDateParser = ({ config = defaults, l10n = english }) => (
     const datestr = String(date).trim();
 
     if (datestr === "today") {
-      parsedDate = new Date();
+      parsedDate = wallClockNow();
       timeless = true;
     } else if (config && config.parseDate) {
       parsedDate = config.parseDate(date, format);
@@ -99,8 +100,8 @@ export const createDateParser = ({ config = defaults, l10n = english }) => (
 
       parsedDate =
         !config || !config.noCalendar
-          ? new Date(new Date().getFullYear(), 0, 1, 0, 0, 0, 0)
-          : (new Date(new Date().setHours(0, 0, 0, 0)) as Date);
+          ? new Date(Date.UTC(wallClockNow().getUTCFullYear(), 0, 1, 0, 0, 0, 0))
+          : (new Date(wallClockNow().setUTCHours(0, 0, 0, 0)) as Date);
 
       ops.forEach(
         ({ fn, val }) =>
@@ -117,7 +118,7 @@ export const createDateParser = ({ config = defaults, l10n = english }) => (
     return undefined;
   }
 
-  if (timeless === true) parsedDate.setHours(0, 0, 0, 0);
+  if (timeless === true) parsedDate.setUTCHours(0, 0, 0, 0);
 
   return parsedDate;
 };
@@ -128,8 +129,8 @@ export const createDateParser = ({ config = defaults, l10n = english }) => (
 export function compareDates(date1: Date, date2: Date, timeless = true) {
   if (timeless !== false) {
     return (
-      new Date(date1.getTime()).setHours(0, 0, 0, 0) -
-      new Date(date2.getTime()).setHours(0, 0, 0, 0)
+      new Date(date1.getTime()).setUTCHours(0, 0, 0, 0) -
+      new Date(date2.getTime()).setUTCHours(0, 0, 0, 0)
     );
   }
 
@@ -141,10 +142,10 @@ export function compareDates(date1: Date, date2: Date, timeless = true) {
  */
 export function compareTimes(date1: Date, date2: Date) {
   return (
-    3600 * (date1.getHours() - date2.getHours()) +
-    60 * (date1.getMinutes() - date2.getMinutes()) +
-    date1.getSeconds() -
-    date2.getSeconds()
+    3600 * (date1.getUTCHours() - date2.getUTCHours()) +
+    60 * (date1.getUTCMinutes() - date2.getUTCMinutes()) +
+    date1.getUTCSeconds() -
+    date2.getUTCSeconds()
   );
 }
 
@@ -176,9 +177,9 @@ export function getDefaultHours(config: ParsedOptions) {
   let seconds = config.defaultSeconds;
 
   if (config.minDate !== undefined) {
-    const minHour = config.minDate.getHours();
-    const minMinutes = config.minDate.getMinutes();
-    const minSeconds = config.minDate.getSeconds();
+    const minHour = config.minDate.getUTCHours();
+    const minMinutes = config.minDate.getUTCMinutes();
+    const minSeconds = config.minDate.getUTCSeconds();
 
     if (hours < minHour) {
       hours = minHour;
@@ -189,17 +190,17 @@ export function getDefaultHours(config: ParsedOptions) {
     }
 
     if (hours === minHour && minutes === minMinutes && seconds < minSeconds)
-      seconds = config.minDate.getSeconds();
+      seconds = config.minDate.getUTCSeconds();
   }
 
   if (config.maxDate !== undefined) {
-    const maxHr = config.maxDate.getHours();
-    const maxMinutes = config.maxDate.getMinutes();
+    const maxHr = config.maxDate.getUTCHours();
+    const maxMinutes = config.maxDate.getUTCMinutes();
     hours = Math.min(hours, maxHr);
 
     if (hours === maxHr) minutes = Math.min(maxMinutes, minutes);
     if (hours === maxHr && minutes === maxMinutes)
-      seconds = config.maxDate.getSeconds();
+      seconds = config.maxDate.getUTCSeconds();
   }
 
   return { hours, minutes, seconds };

@@ -27,10 +27,9 @@
   }
 
   function today(offset) {
-    // The calendar uses local Date fields to represent Trac's wall time.
-    const now = new Date(Date.now() + offset * 60000);
-    return new Date(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(),
-                    now.getUTCHours(), now.getUTCMinutes(), now.getUTCSeconds());
+    // The bundled Flatpickr keeps wall time in UTC Date fields, so the
+    // browser's own daylight saving time cannot shift Trac's wall time.
+    return new Date(Date.now() + offset * 60000);
   }
 
   function createPicker(withTime) {
