@@ -44,7 +44,7 @@ from trac.util import (arity, get_frame_info, get_last_traceback, hex_entropy,
                        lazy, read_file, resource_filename, safe_repr,
                        translation)
 from trac.util.concurrency import get_thread_id
-from trac.util.datefmt import format_datetime, get_timezone, localtz, pytz, \
+from trac.util.datefmt import format_datetime, get_timezone, localtz, \
                               timezone, user_time
 from trac.util.html import tag, valid_html_bytes
 from trac.util.text import (exception_to_unicode, jinja2env, shorten_line,
@@ -210,9 +210,7 @@ class RequestDispatcher(Component):
         if name and get_timezone(name) is None:
             self.log.warning("The time zone '%s' in [trac] default_timezone "
                              "is not available. The server's local time zone "
-                             "is used instead.%s", name,
-                             "" if pytz else " Install pytz to use named "
-                                             "time zones.")
+                             "is used instead.", name)
 
     # Public API
 

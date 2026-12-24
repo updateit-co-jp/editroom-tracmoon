@@ -4,3 +4,4 @@ packaging>=24.2
 wheel
 Jinja2
 Babel
+pytz

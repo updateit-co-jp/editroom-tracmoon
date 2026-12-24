@@ -58,6 +58,8 @@ PostgreSQL や MySQL を使っている場合はデータベースの復元手�
 ``[markdown]`` は、チケットの Markdown 編集に必要な ``markdown-it-py`` を一緒に入れるオプションです。
 以前の wheel を ``[markdown]`` なしで入れていた環境でも、これを付けて更新すると Markdown モードが有効になります。
 ``trac.ini`` の変更は不要です。
+地域名のタイムゾーンに必要な pytz は Trac wheel の必須依存となりました。
+旧版で pytz が未導入の場合でも、上記の更新コマンドで自動的に導入されます。
 
 Python も切り替える場合は、上で用意した新しい作業ディレクトリで以降のコマンドを実行し、
 ``trac.service`` の ``WorkingDirectory`` をそのディレクトリに更新します。
@@ -71,6 +73,9 @@ Python も切り替える場合は、上で用意した新しい作業ディレ�
 
    uv pip check --python .venv/bin/python
    uv run --no-project tracd --version
+   uv run --no-project python -c "from trac.util.datefmt import get_timezone; assert get_timezone('Asia/Tokyo') is not None"
+
+地域名のタイムゾーンを使用している場合は、更新後の検証環境で設定と日時の表示・保存も確認してください。
 
 表示されたバージョンが更新先と一致したら、プロジェクトを更新します。
 以下は元の作業ディレクトリで実行する場合の例です。

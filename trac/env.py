@@ -312,8 +312,7 @@ class Environment(Component, ComponentManager):
         yield 'Trac', self.trac_version
         yield 'Python', sys.version
         yield 'setuptools', setuptools.__version__
-        if pytz is not None:
-            yield 'pytz', pytz.__version__
+        yield 'pytz', pytz.__version__
         if hasattr(self, 'webfrontend_version'):
             yield self.webfrontend, self.webfrontend_version
 

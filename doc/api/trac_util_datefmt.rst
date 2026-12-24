@@ -84,10 +84,9 @@ Timezone utilities
 
 .. data :: trac.util.datefmt.all_timezones
 
-List of all available timezones. If pytz_ is installed, this
-corresponds to a rich variety of "official" timezones, otherwise this
-corresponds to `FixedOffset` instances, ranging from GMT -12:00 to GMT
-+13:00.
+List of all available timezones, including named timezones supplied by
+pytz_ and legacy `FixedOffset` instances ranging from GMT -12:00 to GMT
++14:00. pytz is a required dependency.
 
 .. autofunction :: timezone
 .. autofunction :: get_timezone

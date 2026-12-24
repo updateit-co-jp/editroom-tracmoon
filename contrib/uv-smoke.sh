@@ -119,10 +119,7 @@ for path in expected:
 print("wheel OK:", trac.version, "- translation files resolve inside", venv)
 PY
 
-# Babel does not depend on pytz, so check that the "babel" extra provides the
-# named time zones that existing environments have in trac.ini.
-babel_venv="$work/babel-venv"
-uv venv --python "$pyver" "$babel_venv"
-uv pip install --python "$babel_venv/bin/python" "trac[babel] @ file://$wheel"
-"$babel_venv/bin/python" -I "$src/contrib/check-named-timezone.py"
+# Even without extras, Trac must provide the named time zones that existing
+# environments have in trac.ini. Check the installed base wheel.
+"$check_venv/bin/python" -I "$src/contrib/check-named-timezone.py"
 echo "PASS py$pyver (work dir: $work)"

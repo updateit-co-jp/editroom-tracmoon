@@ -27,7 +27,7 @@ from trac.tests.contentgen import random_unique_camel
 from trac.tests.functional import FunctionalTestCaseSetup, b, \
                                   internal_error, tc
 from trac.util.datefmt import datetime_now, format_date, format_datetime, \
-                              localtz, pytz, utc
+                              localtz, utc
 
 
 class AdminEnumDefaultTestCaseSetup(FunctionalTestCaseSetup):
@@ -1037,7 +1037,7 @@ class TestAdminVersionDetailTime(FunctionalTestCaseSetup):
 
 
 class TestAdminVersionDatePicker(FunctionalTestCaseSetup):
-    # Fixed offsets in whole hours are available without pytz.
+    # Exercise a legacy fixed-offset timezone as well as named timezones.
     timezone = 'GMT +9:00'
     offset = -540
     picked = '2026-02-15T03:04:58-09:00'
@@ -1085,7 +1085,7 @@ class TestAdminVersionDatePicker(FunctionalTestCaseSetup):
 
 
 class TestAdminVersionDatePickerNamedTimezone(TestAdminVersionDatePicker):
-    # Named time zones and half-hour offsets need pytz.
+    # Exercise a named timezone and a half-hour offset.
     timezone = 'Asia/Tokyo'
     offset = -570
     picked = '2026-02-15T03:04:58-09:30'
@@ -1310,11 +1310,7 @@ def functionalSuite(suite=None):
     suite.addTest(TestAdminVersionDetail())
     suite.addTest(TestAdminVersionDetailTime())
     suite.addTest(TestAdminVersionDatePicker())
-    if pytz:
-        suite.addTest(TestAdminVersionDatePickerNamedTimezone())
-    else:
-        print("SKIP: TestAdminVersionDatePickerNamedTimezone "
-              "(no pytz installed)")
+    suite.addTest(TestAdminVersionDatePickerNamedTimezone())
     suite.addTest(TestAdminVersionDetailCancel())
     suite.addTest(TestAdminVersionRemove())
     suite.addTest(TestAdminVersionRemoveMulti())
