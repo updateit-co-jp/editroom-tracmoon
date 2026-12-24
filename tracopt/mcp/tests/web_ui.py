@@ -261,9 +261,22 @@ class TracMCPTestCase(unittest.TestCase):
                 'cursor': first['next_cursor']}, **user)['structuredContent']
             self.assertEqual([2], [x['number'] for x in rest['items']])
 
+    def test_integral_string_arguments_are_accepted_as_integers(self):
+        ticket = self._ticket('abcdef')
+        for suffix in ('', '.0', '.00'):
+            with self.subTest(suffix=suffix):
+                result = self._call('trac_get_ticket', {
+                    'ticket_id': str(ticket.id) + suffix,
+                    'offset': '2' + suffix})['structuredContent']
+                self.assertIs(int, type(result['id']))
+                self.assertEqual(ticket.id, result['id'])
+                self.assertEqual('cdef', result['description']['text'])
+
     def test_non_integral_or_out_of_range_numbers_are_rejected(self):
-        for value in ('1.5', '0.0', '101.0', '-1.0', '1e400', '"1.0"', 'true',
-                      'null'):
+        for value in ('1.5', '0.0', '101.0', '-1.0', '1e400', 'true', 'null',
+                      '"1.5"', '"0"', '"101.0"', '"-1"', '"1e1"', '"1."',
+                      '" 1"', '"1\\n"', '"1_0"', '"\uff11"', '""', '"abc"',
+                      '"%s"' % ('9' * 5000)):
             with self.subTest(value=value):
                 raw = ('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":'
                        '{"name":"trac_search","arguments":'

@@ -79,7 +79,7 @@ class ToolError(Exception):
 
 
 def validate_arguments(name, arguments):
-    """Return a validated copy with integral floats converted to int."""
+    """Return a validated copy with integral values converted to int."""
     schema = _SCHEMAS.get(name)
     if schema is None or type(arguments) is not dict:
         raise ToolError('Invalid tool or arguments.')
@@ -90,10 +90,12 @@ def validate_arguments(name, arguments):
     for key, value in arguments.items():
         rule = props[key]
         if rule['type'] == 'integer':
-            # Some MCP clients send 100 as 100.0. JSON Schema treats both as
-            # integers; use int for slicing, SQL and cursor bindings.
+            # Some MCP clients send 100 as 100.0, "100" or "100.0". Use int
+            # for slicing, SQL and cursor bindings.
             if type(value) is float and value.is_integer():
                 value = int(value)
+            elif type(value) is str and re.fullmatch(r'[0-9]{1,10}(\.0+)?', value):
+                value = int(value.partition('.')[0])
             valid = type(value) is int and rule['minimum'] <= value <= rule['maximum']
         else:
             valid = (type(value) is str and
