@@ -90,6 +90,9 @@ class MCPBasicAuthenticationTestCase(unittest.TestCase):
             path.mkdir()
             env = EnvironmentStub(default_data=True, path=str(path),
                                   enable=['trac.*', TracMCPModule])
+            # Cleanups run LIFO: reset the test tables, then close pooled
+            # DB handles before TemporaryDirectory removes the files.
+            self.addCleanup(env.shutdown)
             self.addCleanup(env.reset_db)
             env.config.set('trac-mcp', 'enabled', True)
             env.config.set('trac', 'base_url',

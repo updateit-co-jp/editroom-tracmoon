@@ -694,7 +694,9 @@ class ConvertDatabaseTestCase(unittest.TestCase):
     def test_convert_from_sqlite_inplace(self):
         self._create_env(self.src_path, 'sqlite:db/trac.db')
         dburi = get_dburi()
-        if dburi in ('sqlite::memory:', 'sqlite:db/trac.db'):
+        # Select a separate SQLite database even when get_dburi() added
+        # connection parameters (e.g. ?synchronous=off on Windows CI).
+        if dburi.startswith('sqlite:'):
             dburi = 'sqlite:db/trac-convert.db'
 
         self.src_env = Environment(self.src_path)
@@ -814,7 +816,9 @@ class ConvertDatabaseTestCase(unittest.TestCase):
 
     def test_convert_to_sqlite_inplace(self):
         dburi = get_dburi()
-        if dburi in ('sqlite::memory:', 'sqlite:db/trac.db'):
+        # Select a separate SQLite database even when get_dburi() added
+        # connection parameters (e.g. ?synchronous=off on Windows CI).
+        if dburi.startswith('sqlite:'):
             dburi = 'sqlite:db/trac-convert.db'
         self._create_env(self.src_path, dburi)
 
