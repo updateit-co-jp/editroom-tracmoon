@@ -1714,6 +1714,37 @@ class MarkdownInputTestCase(unittest.TestCase):
                          Ticket(self.env, 1).get_change(1)['fields']
                          ['comment']['new'])
 
+    def test_create_and_comment_with_inline_html_and_newlines(self):
+        text = "手順1\n<b>重要</b>"
+        for preserve, expected in ((True, "手順1\n**重要**\n"),
+                                   (False, "手順1 **重要**\n")):
+            with self.subTest(preserve=preserve):
+                self.env.config.set('ticket', 'preserve_newlines',
+                                    'yes' if preserve else 'no')
+                del self.module.must_preserve_newlines
+                count = self._count()
+                req, data = self._create(field_description=text,
+                                         field_description_format='markdown',
+                                         preview='1')
+                self.assertEqual(expected, data['ticket']['description'])
+                self.assertEqual(count, self._count())
+                req, data = self._create(field_description=text,
+                                         field_description_format='markdown')
+                self.assertIsNone(data)
+                tid = count + 1
+                ticket = Ticket(self.env, tid)
+                self.assertEqual(expected, ticket['description'])
+                req, data = self._update(tid, comment=text,
+                                         comment_format='markdown',
+                                         submit=None, preview='1')
+                self.assertEqual(expected, data['change_preview']['comment'])
+                self.assertIsNone(ticket.get_change(1))
+                req, data = self._update(tid, comment=text,
+                                         comment_format='markdown')
+                self.assertIsNone(data)
+                self.assertEqual(expected, self.module._comment_text(
+                    ticket.get_change(1)))
+
     def test_preview_and_save_long_markdown_comment_with_html(self):
         ticket = self._ticket()
         line = 'word ' * 1500 + 'end'
