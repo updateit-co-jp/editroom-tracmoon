@@ -6,7 +6,7 @@ Dates are handled as wall-clock time in the UTC fields of `Date`, instead of the
 
 The vendored build retains single-date selection, optional time selection, keyboard navigation, and localization. It omits Internet Explorer fallbacks, the native mobile-input fallback, jQuery and prototype registration, plugin registration, and multiple-date and range selection. The light and dark styles come from the upstream distribution, with the unused range rules and Microsoft-prefixed declarations removed.
 
-Regenerate the checked-in assets from the repository root with Bun 1.4.5.
+Regenerate the checked-in assets from the repository root with Bun. The checked-in script was built with Bun 1.5.0 and the stylesheets with Bun 1.4.5; other versions can produce different output.
 
 ```sh
 bun build contrib/flatpickr/index.ts --target=browser --format=iife --minify \
