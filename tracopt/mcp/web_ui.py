@@ -8,6 +8,7 @@
 
 """Stateless Streamable HTTP for the 2025 MCP protocol, within Trac's WSGI."""
 
+from decimal import Decimal, InvalidOperation
 from ipaddress import ip_address
 import json
 from threading import BoundedSemaphore
@@ -45,6 +46,16 @@ def _unique_pairs(pairs):
 
 def _reject_constant(value):
     raise ValueError
+
+
+def _parse_number(value):
+    # Keep the exact value so that tool arguments can be checked for being
+    # integral. Exponents beyond Decimal's limits fall back to float, which
+    # tool arguments never accept.
+    try:
+        return Decimal(value)
+    except InvalidOperation:
+        return float(value)
 
 
 def _rpc_error(code, message, req_id=None):
@@ -185,6 +196,7 @@ class TracMCPModule(Component):
             if len(body) != length:
                 raise ValueError
             return json.loads(body.decode('utf-8'), object_pairs_hook=_unique_pairs,
+                              parse_float=_parse_number,
                               parse_constant=_reject_constant)
         except (ValueError, RecursionError):
             self._send(req, _rpc_error(-32700, 'Invalid JSON.'), 400)

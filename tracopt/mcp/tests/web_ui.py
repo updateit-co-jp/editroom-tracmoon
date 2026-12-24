@@ -261,6 +261,18 @@ class TracMCPTestCase(unittest.TestCase):
                 'cursor': first['next_cursor']}, **user)['structuredContent']
             self.assertEqual([2], [x['number'] for x in rest['items']])
 
+    def test_numbers_outside_tool_arguments_do_not_break_requests(self):
+        for value in ('0.5', '1e400', '1e9999999999999999999'):
+            with self.subTest(value=value):
+                raw = ('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":'
+                       '{"name":"trac_search","arguments":{"query":"word",'
+                       '"limit":1e2},"_meta":{"value":%s}}}' % value).encode('utf-8')
+                code, response = self._send(raw=raw)
+                self.assertEqual(200, code)
+                self.assertIn('structuredContent', response['result'])
+                raw = b'{"jsonrpc":"2.0","id":%s,"method":"ping"}' % value.encode()
+                self.assertEqual(400, self._send(raw=raw)[0])
+
     def test_integral_string_arguments_are_accepted_as_integers(self):
         ticket = self._ticket('abcdef')
         for suffix in ('', '.0', '.00'):
@@ -274,6 +286,12 @@ class TracMCPTestCase(unittest.TestCase):
 
     def test_non_integral_or_out_of_range_numbers_are_rejected(self):
         for value in ('1.5', '0.0', '101.0', '-1.0', '1e400', 'true', 'null',
+                      # These would become integral or in range as float.
+                      '1.00000000000000000001', '99.99999999999999999999',
+                      '100.00000000000000000001', '0.99999999999999999999',
+                      # Must be rejected without expanding the exponent.
+                      '1e999999999', '1e-999999999', '1e9999999999999999999',
+                      '1e-9999999999999999999',
                       '"1.5"', '"0"', '"101.0"', '"-1"', '"1e1"', '"1."',
                       '" 1"', '"1\\n"', '"1_0"', '"\uff11"', '""', '"abc"',
                       '"%s"' % ('9' * 5000)):

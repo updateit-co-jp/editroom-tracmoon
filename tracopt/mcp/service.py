@@ -10,6 +10,7 @@
 
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from binascii import Error as Base64Error
+from decimal import Decimal
 from hashlib import sha256
 import json
 import re
@@ -92,11 +93,15 @@ def validate_arguments(name, arguments):
         if rule['type'] == 'integer':
             # Some MCP clients send 100 as 100.0, "100" or "100.0". Use int
             # for slicing, SQL and cursor bindings.
-            if type(value) is float and value.is_integer():
-                value = int(value)
-            elif type(value) is str and re.fullmatch(r'[0-9]{1,10}(\.0+)?', value):
+            if type(value) is str and re.fullmatch(r'[0-9]{1,10}(\.0+)?', value):
                 value = int(value.partition('.')[0])
-            valid = type(value) is int and rule['minimum'] <= value <= rule['maximum']
+            # The request parser supplies Decimal, so no fraction has been
+            # rounded away. Check the range before int() expands an exponent.
+            valid = (type(value) in (int, Decimal) and
+                     rule['minimum'] <= value <= rule['maximum'] and
+                     value == int(value))
+            if valid:
+                value = int(value)
         else:
             valid = (type(value) is str and
                      rule['minLength'] <= len(value) <= rule['maxLength'] and
