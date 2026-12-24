@@ -37,7 +37,7 @@ trac moon
 
 リリースは Git タグで管理します。タグの書式と wheel のバージョンは、次のように別のルールです。
 
-* 正式版: タグ ``vX.Y.Z`` → wheel のバージョン ``X.Y.Z``
+* 正式版: タグ ``vX.Y.Z.release`` → wheel のバージョン ``X.Y.Z``
 * 開発版: タグ ``vX.Y.Z-dev-YYYYMMDD`` → wheel のバージョン ``X.Y.Z.devYYYYMMDD``
 
 タグの ``-dev-`` は wheel では ``.dev`` に変換されます。タグ名から wheel の版を推測せず、
