@@ -14,9 +14,11 @@
 # history and logs, available at https://trac.edgewall.org/log/.
 
 import datetime
+import os
 import re
 import time
 import unittest
+from unittest import mock
 
 from trac.admin.tests.functional import AuthorizationTestCaseSetup
 from trac.test import locale_en
@@ -343,6 +345,60 @@ class TestAdminMilestoneDetailDue(FunctionalTestCaseSetup):
         tc.submit('save')
         tc.url(milestone_url, regexp=False)
         tc.find(name + '(<[^>]*>|\\s)*'+ duedate_string, 's')
+
+
+class TestAdminMilestoneDatePickerBrowserDst(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Keep the wall time skipped by the browser's daylight saving time."""
+        env = self._testenv.get_trac_environment()
+        for option, value in (('default_date_format', 'iso8601'),
+                              ('default_timezone', 'GMT +9:00')):
+            original = env.config.get('trac', option)
+            self.addCleanup(self._testenv.set_config, 'trac', option, original)
+            self._testenv.set_config('trac', option, value)
+        name = self._testenv.add_milestone(due='2026-03-08T02:30:00+09:00')
+
+        # The clocks in New York skip from 02:00 to 03:00 on 2026-03-08.
+        original_driver = b.driver
+        with mock.patch.dict(os.environ, TZ='America/New_York'):
+            b.driver = b._create_webdriver()
+        try:
+            self.assertEqual([300, 240], b.driver.execute_script("""
+                return [new Date(2026, 2, 7).getTimezoneOffset(),
+                        new Date(2026, 2, 9).getTimezoneOffset()];
+            """))
+            self._tester.login('admin')
+            self._check_date_picker(name)
+        finally:
+            driver, b.driver = b.driver, original_driver
+            driver.quit()
+
+    def _check_date_picker(self, name):
+        calendar = '.flatpickr-calendar.open'
+
+        def open_field():
+            self._tester.go_to_url('/admin/ticket/milestones')
+            tc.follow(name)
+            field = b.driver.find_element('id', 'duedate')
+            field.click()
+            tc.wait_for('visibility_of_element_located', calendar)
+            return field
+
+        field = open_field()
+        hour = b.driver.find_element('css selector',
+                                     calendar + ' .flatpickr-hour')
+        self.assertEqual('02', hour.get_property('value'))
+        tc.click(calendar + ' select[aria-label="Time Zone"] '
+                            'option[value="0"]')
+        self.assertEqual('2026-03-08T02:30:00+00:00',
+                         field.get_property('value'))
+        tc.click('.trac-date-picker-actions button:last-child')
+        tc.submit('save', formname='edit')
+
+        # 02:30 UTC is displayed as 11:30 in the default time zone.
+        field = open_field()
+        self.assertEqual('2026-03-08T11:30:00+09:00',
+                         field.get_property('value'))
 
 
 class TestAdminMilestoneDetailRename(FunctionalTestCaseSetup):
@@ -1196,6 +1252,8 @@ def functionalSuite(suite=None):
     suite.addTest(TestAdminMilestoneDetail())
     suite.addTest(TestAdminMilestoneDue())
     suite.addTest(TestAdminMilestoneDetailDue())
+    if os.name == 'posix':
+        suite.addTest(TestAdminMilestoneDatePickerBrowserDst())
     suite.addTest(TestAdminMilestoneDetailRename())
     suite.addTest(TestAdminMilestoneCompleted())
     suite.addTest(TestAdminMilestoneCompletedFuture())

@@ -1,4 +1,5 @@
 import { Instance } from "./instance";
+import { wallClockNow } from "../utils";
 import { CustomLocale, key as LocaleKey, Locale } from "./locale";
 
 export type DateOption = Date | string | number;
@@ -341,13 +342,13 @@ export const defaults: ParsedOptions = {
     typeof console !== "undefined" && console.warn(err),
   getWeek: (givenDate: Date) => {
     const date = new Date(givenDate.getTime());
-    date.setHours(0, 0, 0, 0);
+    date.setUTCHours(0, 0, 0, 0);
 
     // Thursday in current week decides the year.
-    date.setDate(date.getDate() + 3 - ((date.getDay() + 6) % 7));
+    date.setUTCDate(date.getUTCDate() + 3 - ((date.getUTCDay() + 6) % 7));
 
     // January 4 is always in week 1.
-    var week1 = new Date(date.getFullYear(), 0, 4);
+    var week1 = new Date(Date.UTC(date.getUTCFullYear(), 0, 4));
 
     // Adjust to Thursday in week 1 and count number of weeks from date to week1.
     return (
@@ -355,7 +356,7 @@ export const defaults: ParsedOptions = {
       Math.round(
         ((date.getTime() - week1.getTime()) / 86400000 -
           3 +
-          ((week1.getDay() + 6) % 7)) /
+          ((week1.getUTCDay() + 6) % 7)) /
           7
       )
     );
@@ -369,7 +370,7 @@ export const defaults: ParsedOptions = {
   nextArrow:
     "<svg version='1.1' xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' viewBox='0 0 17 17'><g></g><path d='M13.207 8.472l-7.854 7.854-0.707-0.707 7.146-7.146-7.146-7.148 0.707-0.707 7.854 7.854z' /></svg>",
   noCalendar: false,
-  now: new Date(),
+  now: wallClockNow(),
   onChange: [],
   onClose: [],
   onDayCreate: [],

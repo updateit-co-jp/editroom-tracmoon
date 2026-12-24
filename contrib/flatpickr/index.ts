@@ -14,7 +14,14 @@ import {
 import { Locale } from "./types/locale";
 import English from "./l10n/default";
 
-import { arrayify, debounce, int, pad, IncrementEvent } from "./utils";
+import {
+  arrayify,
+  debounce,
+  int,
+  pad,
+  wallClockNow,
+  IncrementEvent,
+} from "./utils";
 import {
   clearNode,
   createElement,
@@ -174,16 +181,16 @@ function FlatpickrInstance(
     if (self.selectedDates.length === 0) {
       const defaultDate =
         self.config.minDate === undefined ||
-        compareDates(new Date(), self.config.minDate) >= 0
-          ? new Date()
+        compareDates(wallClockNow(), self.config.minDate) >= 0
+          ? wallClockNow()
           : new Date(self.config.minDate.getTime());
 
       const defaults = getDefaultHours(self.config);
-      defaultDate.setHours(
+      defaultDate.setUTCHours(
         defaults.hours,
         defaults.minutes,
         defaults.seconds,
-        defaultDate.getMilliseconds()
+        defaultDate.getUTCMilliseconds()
       );
 
       self.selectedDates = [defaultDate];
@@ -258,14 +265,14 @@ function FlatpickrInstance(
       self.config.minTime > self.config.maxTime
     ) {
       const minBound = calculateSecondsSinceMidnight(
-        self.config.minTime.getHours(),
-        self.config.minTime.getMinutes(),
-        self.config.minTime.getSeconds()
+        self.config.minTime.getUTCHours(),
+        self.config.minTime.getUTCMinutes(),
+        self.config.minTime.getUTCSeconds()
       );
       const maxBound = calculateSecondsSinceMidnight(
-        self.config.maxTime.getHours(),
-        self.config.maxTime.getMinutes(),
-        self.config.maxTime.getSeconds()
+        self.config.maxTime.getUTCHours(),
+        self.config.maxTime.getUTCMinutes(),
+        self.config.maxTime.getUTCSeconds()
       );
       const currentTime = calculateSecondsSinceMidnight(
         hours,
@@ -285,12 +292,12 @@ function FlatpickrInstance(
           self.config.maxTime !== undefined
             ? self.config.maxTime
             : (self.config.maxDate as Date);
-        hours = Math.min(hours, maxTime.getHours());
-        if (hours === maxTime.getHours())
-          minutes = Math.min(minutes, maxTime.getMinutes());
+        hours = Math.min(hours, maxTime.getUTCHours());
+        if (hours === maxTime.getUTCHours())
+          minutes = Math.min(minutes, maxTime.getUTCMinutes());
 
-        if (minutes === maxTime.getMinutes())
-          seconds = Math.min(seconds, maxTime.getSeconds());
+        if (minutes === maxTime.getUTCMinutes())
+          seconds = Math.min(seconds, maxTime.getUTCSeconds());
       }
 
       if (limitMinHours) {
@@ -299,12 +306,12 @@ function FlatpickrInstance(
             ? self.config.minTime
             : self.config.minDate!;
 
-        hours = Math.max(hours, minTime.getHours());
-        if (hours === minTime.getHours() && minutes < minTime.getMinutes())
-          minutes = minTime.getMinutes();
+        hours = Math.max(hours, minTime.getUTCHours());
+        if (hours === minTime.getUTCHours() && minutes < minTime.getUTCMinutes())
+          minutes = minTime.getUTCMinutes();
 
-        if (minutes === minTime.getMinutes())
-          seconds = Math.max(seconds, minTime.getSeconds());
+        if (minutes === minTime.getUTCMinutes())
+          seconds = Math.max(seconds, minTime.getUTCSeconds());
       }
     }
 
@@ -318,7 +325,7 @@ function FlatpickrInstance(
     const date = dateObj || self.latestSelectedDateObj;
 
     if (date && date instanceof Date) {
-      setHours(date.getHours(), date.getMinutes(), date.getSeconds());
+      setHours(date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds());
     }
   }
 
@@ -333,7 +340,7 @@ function FlatpickrInstance(
    */
   function setHours(hours: number, minutes: number, seconds: number) {
     if (self.latestSelectedDateObj !== undefined) {
-      self.latestSelectedDateObj.setHours(hours % 24, minutes, seconds || 0, 0);
+      self.latestSelectedDateObj.setUTCHours(hours % 24, minutes, seconds || 0, 0);
     }
 
     if (!self.hourElement || !self.minuteElement) return;
@@ -496,8 +503,8 @@ function FlatpickrInstance(
 
     try {
       if (jumpTo !== undefined) {
-        self.currentYear = jumpTo.getFullYear();
-        self.currentMonth = jumpTo.getMonth();
+        self.currentYear = jumpTo.getUTCFullYear();
+        self.currentMonth = jumpTo.getUTCMonth();
       }
     } catch (e) {
       /* istanbul ignore next */
@@ -662,7 +669,7 @@ function FlatpickrInstance(
       dayElement = createElement<DayElement>(
         "span",
         className,
-        date.getDate().toString()
+        date.getUTCDate().toString()
       );
 
     dayElement.dateObj = date;
@@ -734,7 +741,7 @@ function FlatpickrInstance(
   function getNextAvailableDay(current: DayElement, delta: number) {
     const givenMonth =
       current.className.indexOf("Month") === -1
-        ? current.dateObj.getMonth()
+        ? current.dateObj.getUTCMonth()
         : self.currentMonth;
     const endMonth = delta > 0 ? self.config.showMonths : -1;
     const loopDelta = delta > 0 ? 1 : -1;
@@ -799,7 +806,7 @@ function FlatpickrInstance(
 
   function buildMonthDays(year: number, month: number) {
     const firstOfMonth =
-      (new Date(year, month, 1).getDay() - self.l10n.firstDayOfWeek + 7) % 7;
+      (new Date(Date.UTC(year, month, 1)).getUTCDay() - self.l10n.firstDayOfWeek + 7) % 7;
 
     const prevMonthDays = self.utils.getDaysInMonth(
       (month - 1 + 12) % 12,
@@ -820,7 +827,7 @@ function FlatpickrInstance(
       days.appendChild(
         createDay(
           `flatpickr-day ${prevMonthDayClass}`,
-          new Date(year, month - 1, dayNumber),
+          new Date(Date.UTC(year, month - 1, dayNumber)),
           dayNumber,
           dayIndex
         )
@@ -832,7 +839,7 @@ function FlatpickrInstance(
       days.appendChild(
         createDay(
           "flatpickr-day",
-          new Date(year, month, dayNumber),
+          new Date(Date.UTC(year, month, dayNumber)),
           dayNumber,
           dayIndex
         )
@@ -849,7 +856,7 @@ function FlatpickrInstance(
       days.appendChild(
         createDay(
           `flatpickr-day ${nextMonthDayClass}`,
-          new Date(year, month + 1, dayNum % daysInMonth),
+          new Date(Date.UTC(year, month + 1, dayNum % daysInMonth)),
           dayNum,
           dayIndex
         )
@@ -877,10 +884,10 @@ function FlatpickrInstance(
     const frag = document.createDocumentFragment();
 
     for (let i = 0; i < self.config.showMonths; i++) {
-      const d = new Date(self.currentYear, self.currentMonth, 1);
-      d.setMonth(self.currentMonth + i);
+      const d = new Date(Date.UTC(self.currentYear, self.currentMonth, 1));
+      d.setUTCMonth(self.currentMonth + i);
 
-      frag.appendChild(buildMonthDays(d.getFullYear(), d.getMonth()));
+      frag.appendChild(buildMonthDays(d.getUTCFullYear(), d.getUTCMonth()));
     }
 
     self.daysContainer.appendChild(frag);
@@ -898,16 +905,16 @@ function FlatpickrInstance(
     const shouldBuildMonth = function (month: number): boolean {
       if (
         self.config.minDate !== undefined &&
-        self.currentYear === self.config.minDate.getFullYear() &&
-        month < self.config.minDate.getMonth()
+        self.currentYear === self.config.minDate.getUTCFullYear() &&
+        month < self.config.minDate.getUTCMonth()
       ) {
         return false;
       }
 
       return !(
         self.config.maxDate !== undefined &&
-        self.currentYear === self.config.maxDate.getFullYear() &&
-        month > self.config.maxDate.getMonth()
+        self.currentYear === self.config.maxDate.getUTCFullYear() &&
+        month > self.config.maxDate.getUTCMonth()
       );
     };
 
@@ -923,7 +930,7 @@ function FlatpickrInstance(
         "flatpickr-monthDropdown-month"
       );
 
-      month.value = new Date(self.currentYear, i).getMonth().toString();
+      month.value = new Date(Date.UTC(self.currentYear, i)).getUTCMonth().toString();
       month.textContent = monthToStr(
         i,
         self.config.shorthandCurrentMonth,
@@ -985,19 +992,19 @@ function FlatpickrInstance(
     if (self.config.minDate) {
       yearElement.setAttribute(
         "min",
-        self.config.minDate.getFullYear().toString()
+        self.config.minDate.getUTCFullYear().toString()
       );
     }
 
     if (self.config.maxDate) {
       yearElement.setAttribute(
         "max",
-        self.config.maxDate.getFullYear().toString()
+        self.config.maxDate.getUTCFullYear().toString()
       );
 
       yearElement.disabled =
         !!self.config.minDate &&
-        self.config.minDate.getFullYear() === self.config.maxDate.getFullYear();
+        self.config.minDate.getUTCFullYear() === self.config.maxDate.getUTCFullYear();
     }
 
     const currentMonth = createElement<HTMLDivElement>(
@@ -1109,7 +1116,7 @@ function FlatpickrInstance(
 
     self.hourElement.value = pad(
       self.latestSelectedDateObj
-        ? self.latestSelectedDateObj.getHours()
+        ? self.latestSelectedDateObj.getUTCHours()
         : self.config.time_24hr
         ? defaults.hours
         : military2ampm(defaults.hours)
@@ -1117,7 +1124,7 @@ function FlatpickrInstance(
 
     self.minuteElement.value = pad(
       self.latestSelectedDateObj
-        ? self.latestSelectedDateObj.getMinutes()
+        ? self.latestSelectedDateObj.getUTCMinutes()
         : defaults.minutes
     );
 
@@ -1151,7 +1158,7 @@ function FlatpickrInstance(
 
       self.secondElement.value = pad(
         self.latestSelectedDateObj
-          ? self.latestSelectedDateObj.getSeconds()
+          ? self.latestSelectedDateObj.getUTCSeconds()
           : defaults.seconds
       );
 
@@ -1289,8 +1296,8 @@ function FlatpickrInstance(
     self.selectedDates = [];
     self.latestSelectedDateObj = undefined;
     if (toInitial === true) {
-      self.currentYear = self._initialDate.getFullYear();
-      self.currentMonth = self._initialDate.getMonth();
+      self.currentYear = self._initialDate.getUTCFullYear();
+      self.currentMonth = self._initialDate.getUTCMonth();
     }
 
     if (self.config.enableTime === true) {
@@ -1427,8 +1434,8 @@ function FlatpickrInstance(
   function changeYear(newYear: number) {
     if (
       !newYear ||
-      (self.config.minDate && newYear < self.config.minDate.getFullYear()) ||
-      (self.config.maxDate && newYear > self.config.maxDate.getFullYear())
+      (self.config.minDate && newYear < self.config.minDate.getUTCFullYear()) ||
+      (self.config.maxDate && newYear > self.config.maxDate.getUTCFullYear())
     )
       return;
 
@@ -1439,18 +1446,18 @@ function FlatpickrInstance(
 
     if (
       self.config.maxDate &&
-      self.currentYear === self.config.maxDate.getFullYear()
+      self.currentYear === self.config.maxDate.getUTCFullYear()
     ) {
       self.currentMonth = Math.min(
-        self.config.maxDate.getMonth(),
+        self.config.maxDate.getUTCMonth(),
         self.currentMonth
       );
     } else if (
       self.config.minDate &&
-      self.currentYear === self.config.minDate.getFullYear()
+      self.currentYear === self.config.minDate.getUTCFullYear()
     ) {
       self.currentMonth = Math.max(
-        self.config.minDate.getMonth(),
+        self.config.minDate.getUTCMonth(),
         self.currentMonth
       );
     }
@@ -1777,9 +1784,9 @@ function FlatpickrInstance(
 
       if (dateObj !== undefined) {
         self[type === "min" ? "minDateHasTime" : "maxDateHasTime"] =
-          (dateObj as Date).getHours() > 0 ||
-          (dateObj as Date).getMinutes() > 0 ||
-          (dateObj as Date).getSeconds() > 0;
+          (dateObj as Date).getUTCHours() > 0 ||
+          (dateObj as Date).getUTCMinutes() > 0 ||
+          (dateObj as Date).getUTCSeconds() > 0;
       }
 
       if (self.selectedDates) {
@@ -1793,13 +1800,13 @@ function FlatpickrInstance(
         redraw();
 
         if (dateObj !== undefined)
-          self.currentYearElement[type] = dateObj.getFullYear().toString();
+          self.currentYearElement[type] = dateObj.getUTCFullYear().toString();
         else self.currentYearElement.removeAttribute(type);
 
         self.currentYearElement.disabled =
           !!inverseDateObj &&
           dateObj !== undefined &&
-          inverseDateObj.getFullYear() === dateObj.getFullYear();
+          inverseDateObj.getUTCFullYear() === dateObj.getUTCFullYear();
       }
     };
   }
@@ -2087,8 +2094,8 @@ function FlatpickrInstance(
       target.dateObj.getTime()
     ));
 
-    const shouldChangeMonth = selectedDate.getMonth() < self.currentMonth ||
-      selectedDate.getMonth() > self.currentMonth + self.config.showMonths - 1;
+    const shouldChangeMonth = selectedDate.getUTCMonth() < self.currentMonth ||
+      selectedDate.getUTCMonth() > self.currentMonth + self.config.showMonths - 1;
 
     self.selectedDateElem = target;
     self.selectedDates = [selectedDate];
@@ -2096,9 +2103,9 @@ function FlatpickrInstance(
     setHoursFromInputs();
 
     if (shouldChangeMonth) {
-      const isNewYear = self.currentYear !== selectedDate.getFullYear();
-      self.currentYear = selectedDate.getFullYear();
-      self.currentMonth = selectedDate.getMonth();
+      const isNewYear = self.currentYear !== selectedDate.getUTCFullYear();
+      self.currentYear = selectedDate.getUTCFullYear();
+      self.currentMonth = selectedDate.getUTCMonth();
 
       if (isNewYear) {
         triggerEvent("onYearChange");
@@ -2245,7 +2252,7 @@ function FlatpickrInstance(
 
   function setupDates() {
     self.selectedDates = [];
-    self.now = self.parseDate(self.config.now) || new Date();
+    self.now = self.parseDate(self.config.now) || wallClockNow();
 
     const preloadedDate = self.config.defaultDate || self.input.value;
 
@@ -2262,8 +2269,8 @@ function FlatpickrInstance(
         ? self.config.maxDate
         : self.now;
 
-    self.currentYear = self._initialDate.getFullYear();
-    self.currentMonth = self._initialDate.getMonth();
+    self.currentYear = self._initialDate.getUTCFullYear();
+    self.currentMonth = self._initialDate.getUTCMonth();
 
     if (self.selectedDates.length > 0)
       self.latestSelectedDateObj = self.selectedDates[0];
@@ -2276,15 +2283,15 @@ function FlatpickrInstance(
 
     self.minDateHasTime =
       !!self.config.minDate &&
-      (self.config.minDate.getHours() > 0 ||
-        self.config.minDate.getMinutes() > 0 ||
-        self.config.minDate.getSeconds() > 0);
+      (self.config.minDate.getUTCHours() > 0 ||
+        self.config.minDate.getUTCMinutes() > 0 ||
+        self.config.minDate.getUTCSeconds() > 0);
 
     self.maxDateHasTime =
       !!self.config.maxDate &&
-      (self.config.maxDate.getHours() > 0 ||
-        self.config.maxDate.getMinutes() > 0 ||
-        self.config.maxDate.getSeconds() > 0);
+      (self.config.maxDate.getUTCHours() > 0 ||
+        self.config.maxDate.getUTCMinutes() > 0 ||
+        self.config.maxDate.getUTCSeconds() > 0);
   }
 
   function setupInputs() {
@@ -2379,8 +2386,8 @@ function FlatpickrInstance(
     if (self.config.noCalendar || !self.monthNav) return;
 
     self.yearElements.forEach((yearElement, i) => {
-      const d = new Date(self.currentYear, self.currentMonth, 1);
-      d.setMonth(self.currentMonth + i);
+      const d = new Date(Date.UTC(self.currentYear, self.currentMonth, 1));
+      d.setUTCMonth(self.currentMonth + i);
 
       if (
         self.config.showMonths > 1 ||
@@ -2388,28 +2395,28 @@ function FlatpickrInstance(
       ) {
         self.monthElements[i].textContent =
           monthToStr(
-            d.getMonth(),
+            d.getUTCMonth(),
             self.config.shorthandCurrentMonth,
             self.l10n
           ) + " ";
       } else {
-        self.monthsDropdownContainer.value = d.getMonth().toString();
+        self.monthsDropdownContainer.value = d.getUTCMonth().toString();
       }
 
-      yearElement.value = d.getFullYear().toString();
+      yearElement.value = d.getUTCFullYear().toString();
     });
 
     self._hidePrevMonthArrow =
       self.config.minDate !== undefined &&
-      (self.currentYear === self.config.minDate.getFullYear()
-        ? self.currentMonth <= self.config.minDate.getMonth()
-        : self.currentYear < self.config.minDate.getFullYear());
+      (self.currentYear === self.config.minDate.getUTCFullYear()
+        ? self.currentMonth <= self.config.minDate.getUTCMonth()
+        : self.currentYear < self.config.minDate.getUTCFullYear());
 
     self._hideNextMonthArrow =
       self.config.maxDate !== undefined &&
-      (self.currentYear === self.config.maxDate.getFullYear()
-        ? self.currentMonth + 1 > self.config.maxDate.getMonth()
-        : self.currentYear > self.config.maxDate.getFullYear());
+      (self.currentYear === self.config.maxDate.getUTCFullYear()
+        ? self.currentMonth + 1 > self.config.maxDate.getUTCMonth()
+        : self.currentYear > self.config.maxDate.getUTCFullYear());
   }
 
   function getDateStr(specificFormat?: string) {
