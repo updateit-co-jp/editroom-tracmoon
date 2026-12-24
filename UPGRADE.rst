@@ -234,7 +234,10 @@ Install the optional dependencies and the database bindings that the
 environment uses, for example ``babel``, ``rest``, ``pygments``,
 ``textile``, ``mysql`` or ``psycopg2-binary``, as described in the
 `installation
-guide <https://trac.edgewall.org/wiki/TracInstall#Usinguv>`__. Reinstall
+guide <https://trac.edgewall.org/wiki/TracInstall#Usinguv>`__. The
+``babel`` extra includes ``pytz``. If you install Babel by itself, also
+install ``pytz`` to keep named time zones such as ``Asia/Tokyo`` in
+``[trac] default_timezone`` and in the user preferences working. Reinstall
 any third-party plugins in the new virtual environment as well. If the
 htpasswd file used by the Basic authentication contains SHA-256,
 SHA-512, bcrypt or DES crypt passwords, also install ``passlib`` in the

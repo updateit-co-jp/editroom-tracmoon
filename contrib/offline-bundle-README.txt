@@ -18,7 +18,8 @@ SHA256SUMS               checksums of every file in this bundle
 
 Included extras: babel, pygments, markdown, rest, textile, mysql and
 psycopg2-binary (PostgreSQL driver). The bundle also includes passlib and
-bcrypt for Basic authentication with a bcrypt htpasswd file.
+bcrypt for Basic authentication with a bcrypt htpasswd file. The babel extra
+includes pytz, which Trac needs for named time zones such as Asia/Tokyo.
 
 Install (uv)
 ------------

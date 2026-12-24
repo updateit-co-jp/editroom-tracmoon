@@ -126,7 +126,8 @@ jobs:
         # Install and run the wheel on the runner without an index or a cache.
         uv pip install "${install_args[@]}" "${packages[@]}"
         bin="$RUNNER_TEMP/trac-bundle-venv/bin"
-        "$bin/python" -c "import babel, pygments, markdown_it, docutils, textile, pymysql, psycopg2"
+        "$bin/python" -c "import babel, pytz, pygments, markdown_it, docutils, textile, pymysql, psycopg2"
+        "$bin/python" -I "$GITHUB_WORKSPACE/contrib/check-named-timezone.py"
         "$bin/python" - "$RUNNER_TEMP/bundle-check/htpasswd" <<'PY'
         from pathlib import Path
         import sys

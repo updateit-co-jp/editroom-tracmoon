@@ -87,7 +87,7 @@ Alternatively you can configure Trac to run in any of the following environments
 ==== Other Python Packages
 
  * [http://babel.pocoo.org Babel], version >= 2.7.0, needed for localization support
- * [http://pytz.sourceforge.net pytz] to get a complete list of time zones, otherwise Trac will fall back on a shorter list from an internal time zone implementation. Installing Babel will install pytz.
+ * [http://pytz.sourceforge.net pytz] to get a complete list of time zones, including named ones such as `Asia/Tokyo`. Recent versions of Babel do not install pytz. Install it with the `babel` extra, or explicitly if you install Babel by itself. Without pytz, Trac only supports `UTC`, `GMT` and whole-hour offsets such as `GMT +9:00`. If `[trac] default_timezone` names any other time zone, Trac logs a warning and uses the server's local time zone, so times entered without an offset are read in that time zone.
  * [http://docutils.sourceforge.net docutils], version >= 0.16, for WikiRestructuredText.
  * [http://pygments.org Pygments], version >= 2.2, for [TracSyntaxColoring syntax highlighting].
  * [https://pypi.org/project/textile Textile], version >= 2.3, for rendering the [https://github.com/textile/python-textile Textile markup language].
@@ -122,7 +122,7 @@ python -m pip install /path/to/trac-1.8.0-py3-none-any.whl
 By default, pip resolves the runtime dependencies declared in the wheel. The optional dependencies can be installed from PyPI using pip:
 
 {{{#!sh
-python -m pip install babel docutils pygments textile
+python -m pip install babel pytz docutils pygments textile
 }}}
 
 To install extras together with the wheel, append them to its path:
@@ -131,7 +131,7 @@ To install extras together with the wheel, append them to its path:
 python -m pip install "/path/to/trac-1.8.0-py3-none-any.whl[babel,rest,pygments,textile]"
 }}}
 
-`rest` installs `docutils`. Add `mysql` or `psycopg2-binary` if you use MySQL or PostgreSQL, respectively.
+`babel` also installs `pytz`, and `rest` installs `docutils`. Add `mysql` or `psycopg2-binary` if you use MySQL or PostgreSQL, respectively.
 
 === Installing with uv #Usinguv
 
