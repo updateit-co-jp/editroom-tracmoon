@@ -349,7 +349,7 @@ class ChromeTestCase(unittest.TestCase):
 
     def test_project_footer(self):
         default_footer = ('<a href="https://github.com/updateit-co-jp/'
-                          'udi-custom-trac" target="_blank"'
+                          'editroom-tracmoon" target="_blank"'
                           ' rel="noopener noreferrer" class="trac-github"'
                           ' aria-label="GitHub"></a>')
         chrome = Chrome(self.env)
@@ -371,7 +371,17 @@ class ChromeTestCase(unittest.TestCase):
         self.assertEqual(default_footer,
                          chrome.populate_data()['chrome']['footer'])
 
+        # A previous version's default may have been written to trac.ini.
+        old_icon_footer = default_footer.replace('/editroom-tracmoon"',
+                                                 '/udi-custom-trac"')
+        self.env.config.set('project', 'footer', old_icon_footer)
+        self.assertEqual(default_footer,
+                         chrome.populate_data()['chrome']['footer'])
+        self.assertEqual(old_icon_footer, self.env.project_footer)
+
         for custom_footer in ('<a href="https://trac.edgewall.org/">Help</a>',
+                              '<a href="https://github.com/updateit-co-jp/'
+                              'udi-custom-trac">Custom help</a>',
                               ''):
             with self.subTest(footer=custom_footer):
                 self.env.config.set('project', 'footer', custom_footer)
