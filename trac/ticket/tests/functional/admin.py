@@ -20,11 +20,12 @@ import unittest
 
 from trac.admin.tests.functional import AuthorizationTestCaseSetup
 from trac.test import locale_en
+from trac.ticket.model import Version
 from trac.tests.contentgen import random_unique_camel
 from trac.tests.functional import FunctionalTestCaseSetup, b, \
                                   internal_error, tc
 from trac.util.datefmt import datetime_now, format_date, format_datetime, \
-                              localtz, utc
+                              localtz, pytz, utc
 
 
 class AdminEnumDefaultTestCaseSetup(FunctionalTestCaseSetup):
@@ -980,11 +981,18 @@ class TestAdminVersionDetailTime(FunctionalTestCaseSetup):
 
 
 class TestAdminVersionDatePicker(FunctionalTestCaseSetup):
+    # Fixed offsets in whole hours are available without pytz.
+    timezone = 'GMT +9:00'
+    offset = -540
+    picked = '2026-02-15T03:04:58-09:00'
+    redisplayed = '2026-02-15T21:04:58+09:00'
+    saved = datetime.datetime(2026, 2, 15, 12, 4, 58, tzinfo=utc)
+
     def runTest(self):
         """Keep manual text and save the date picker's selected UTC offset."""
         env = self._testenv.get_trac_environment()
         for option, value in (('default_date_format', 'iso8601'),
-                              ('default_timezone', 'Asia/Tokyo')):
+                              ('default_timezone', self.timezone)):
             original = env.config.get('trac', option)
             self.addCleanup(self._testenv.set_config, 'trac', option, original)
             self._testenv.set_config('trac', option, value)
@@ -1004,19 +1012,29 @@ class TestAdminVersionDatePicker(FunctionalTestCaseSetup):
         driver.switch_to.active_element.send_keys(tc.keys.SHIFT + tc.keys.TAB)
         self.assertEqual(field, driver.switch_to.active_element)
         tc.click('.flatpickr-calendar.open .flatpickr-day[aria-label="2026-02-15"]')
-        tc.click('.flatpickr-calendar.open select[aria-label="Time Zone"] option[value="-570"]')
-        self.assertEqual('2026-02-15T03:04:58-09:30', field.get_property('value'))
+        tc.click('.flatpickr-calendar.open select[aria-label="Time Zone"] option[value="%d"]' % self.offset)
+        self.assertEqual(self.picked, field.get_property('value'))
         tc.click('.trac-date-picker-actions button:last-child')
         tc.submit('save', formname='edit')
+        self.assertEqual(self.saved, Version(env, name).time)
         tc.follow(name)
         field = driver.find_element('id', 'releaseddate')
-        self.assertEqual('2026-02-15T21:34:58+09:00', field.get_property('value'))
+        self.assertEqual(self.redisplayed, field.get_property('value'))
 
         field.click()
         field.clear()
         field.send_keys('tomorrow')
         tc.send_keys(tc.keys.ESCAPE)
         self.assertEqual('tomorrow', field.get_property('value'))
+
+
+class TestAdminVersionDatePickerNamedTimezone(TestAdminVersionDatePicker):
+    # Named time zones and half-hour offsets need pytz.
+    timezone = 'Asia/Tokyo'
+    offset = -570
+    picked = '2026-02-15T03:04:58-09:30'
+    redisplayed = '2026-02-15T21:34:58+09:00'
+    saved = datetime.datetime(2026, 2, 15, 12, 34, 58, tzinfo=utc)
 
 
 class TestAdminVersionDetailCancel(FunctionalTestCaseSetup):
@@ -1234,6 +1252,11 @@ def functionalSuite(suite=None):
     suite.addTest(TestAdminVersionDetail())
     suite.addTest(TestAdminVersionDetailTime())
     suite.addTest(TestAdminVersionDatePicker())
+    if pytz:
+        suite.addTest(TestAdminVersionDatePickerNamedTimezone())
+    else:
+        print("SKIP: TestAdminVersionDatePickerNamedTimezone "
+              "(no pytz installed)")
     suite.addTest(TestAdminVersionDetailCancel())
     suite.addTest(TestAdminVersionRemove())
     suite.addTest(TestAdminVersionRemoveMulti())
