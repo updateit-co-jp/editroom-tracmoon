@@ -217,7 +217,7 @@ Trac は Subversion のリポジトリを直接読むためです。
 
    install -d -o trac -g trac /home/trac/udi-custom-trac
    cd /home/trac/udi-custom-trac
-   TAG=vX.Y.Z
+   TAG=vX.Y.Z.release
    WHEEL=trac-X.Y.Z-py3-none-any.whl
    curl -fLSs -O "https://github.com/updateit-co-jp/editroom-tracmoon/releases/download/${TAG}/${WHEEL}"
    chown trac:trac "$WHEEL"
