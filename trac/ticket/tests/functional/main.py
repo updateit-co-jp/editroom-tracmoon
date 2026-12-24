@@ -1142,6 +1142,16 @@ class TestTicketPasteImageOnNewDescription(TicketImagePasteTestCase):
         self.check_paste('#field-description', limit, oversized=False)
         self.wait(lambda d: self.find_all('.trac-draft-attachments li'),
                   timeout=20)
+        # The actual queued image is selectable before the ticket exists.
+        from selenium.webdriver.support.ui import Select
+        area = '#field-description'
+        self.find(area).send_keys("\n\n")
+        self.toolbar_button(area, 'img').click()
+        Select(self.find('.trac-image-picker select')).select_by_visible_text(
+            'clipboard.png')
+        self.find('.trac-image-picker button').click()
+        self.assertIn('./clipboard.png', self.find(area).get_property('value'))
+        self.check_pasted_image('#ticket .description img[data-trac-draft-image]')
         self.find('#propertyform input[name="preview"]').click()
         self.wait(lambda d: self.find_all('#ticket .description #Drafttext')
                   and self.find('#propertyform input[name="submit"]').is_enabled())
@@ -1153,7 +1163,7 @@ class TestTicketPasteImageOnNewDescription(TicketImagePasteTestCase):
         tid = int(self.driver.current_url.rsplit('/', 1)[1])
         self.check_pasted_image('#ticket .description img')
         ticket = Ticket(env, tid)
-        self.assertEqual(1, ticket['description'].count('[[Image(clipboard.png'))
+        self.assertEqual(1, ticket['description'].count('[[Image('))
         attachments = list(Attachment.select(env, 'ticket', tid))
         self.assertEqual(['clipboard.png'], [a.filename for a in attachments])
         self.assertLessEqual(attachments[0].size, limit)
@@ -1428,6 +1438,140 @@ class TestTicketDropOnNewDescription(TicketEditorDropTestCase):
         self.assertEqual(2, len(list(Attachment.select(
             env, 'ticket', int(self.driver.current_url.rsplit('/', 1)[1])))))
         self.assertTrue(self.find_all('#ticket .description a[href*="notes.txt"]'))
+
+
+class TestTicketDraftImagePicker(TicketEditorDropTestCase):
+
+    def runTest(self):
+        """Reference queued images once in both formats, preview and retry."""
+        from selenium.webdriver.support.ui import Select
+        env = self._testenv.get_trac_environment()
+        count = env.db_query("SELECT COUNT(*) FROM ticket")[0][0]
+        attachments_count = env.db_query("SELECT COUNT(*) FROM attachment")[0][0]
+        tc.go(self._tester.url + '/newticket')
+        self.type_text('#field-summary', 'Draft image picker')
+        area = '#field-description'
+        field = 'field_description'
+        names = ['image.png', 'image.2.png', '雪 "photo"%22.png']
+        self.driver.execute_script("""
+          const editor = arguments[0], transfer = new DataTransfer();
+          function image(name, width) {
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = 1;
+            const bytes = Uint8Array.from(atob(
+              canvas.toDataURL('image/png').split(',')[1]),
+              c => c.charCodeAt(0));
+            transfer.items.add(new File([bytes], name, {type:'image/png'}));
+          }
+          image('image.png', 2);
+          image('image.png', 3);
+          image('雪 "photo"%22.png', 4);
+          transfer.items.add(new File(['notes'], 'notes.txt', {type:'text/plain'}));
+          editor.dispatchEvent(new DragEvent('drop', {
+            bubbles:true, cancelable:true, dataTransfer:transfer
+          }));
+        """, self.find(area))
+        self.wait(lambda d: len(self.find_all('.trac-draft-attachments li')) == 4)
+        self.choose(field, 'markdown')
+        self.wait_for_format(field, 'markdown')
+
+        # Reproduce the reported manually entered relative image target.
+        self.type_text(area, '![](image.png)\n\n')
+        self.toolbar_button(area, 'img').click()
+        select = Select(self.find('.trac-image-picker select'))
+        self.assertTrue(all(name in [o.text for o in select.options]
+                            for name in names))
+        self.assertNotIn('notes.txt', [o.text for o in select.options])
+        select.select_by_visible_text(names[1])
+        self.find('.trac-image-picker button').click()
+        self.assertIn('./image.2.png', self.find(area).get_property('value'))
+
+        self.choose(field, 'wiki')
+        self.wait_for_format(field, 'wiki')
+        self.find(area).send_keys('\n\n')
+        self.toolbar_button(area, 'img').click()
+        Select(self.find('.trac-image-picker select')).select_by_visible_text(
+            names[2])
+        self.find('.trac-image-picker button').click()
+        self.assertIn('[[Image(./%E9%9B%AA%20%22photo%22%2522.png, nolink)]]',
+                      self.find(area).get_property('value'))
+        self.choose(field, 'markdown')
+        self.wait_for_format(field, 'markdown')
+
+        # Automatic preview renders the actual local blobs, even before
+        # clicking Preview or Submit. Distinct widths identify duplicate files.
+        def preview_ready(driver):
+            return driver.execute_script("""
+              const images = [...document.querySelectorAll(
+                '#ticket .description img[data-trac-draft-image]')];
+              return Object.fromEntries(images.map(img =>
+                [img.dataset.tracDraftImage, img.naturalWidth]));
+            """) == dict(zip(names, (2, 3, 4)))
+        self.wait(preview_ready)
+        self.find('#propertyform input[name="preview"]').click()
+        self.wait(lambda d: self.find('#propertyform input[name="submit"]')
+                  .is_enabled() and preview_ready(d))
+        self.assertEqual(attachments_count,
+                         env.db_query("SELECT COUNT(*) FROM attachment")[0][0])
+        self.assertEqual(count, env.db_query("SELECT COUNT(*) FROM ticket")[0][0])
+
+        # Failed creation must retain the queue, names and preview.
+        self.type_text('#field-summary', '')
+        self.find('#propertyform input[name="submit"]').click()
+        self.wait(lambda d: self.find('.trac-draft-attachments .error')
+                  .is_displayed() and self.find(area).is_enabled())
+        self.assertEqual(4, len(self.find_all('.trac-draft-attachments li')))
+        self.assertEqual(count, env.db_query("SELECT COUNT(*) FROM ticket")[0][0])
+        self.type_text('#field-summary', 'Draft image retry')
+        self.find('#propertyform input[name="submit"]').click()
+        self.wait(lambda d: '/ticket/' in d.current_url)
+        self._tester.ticketcount += 1
+        tid = int(self.driver.current_url.rsplit('/', 1)[1])
+        ticket = Ticket(env, tid)
+        self.assertEqual(3, ticket['description'].count('[[Image('))
+        self.assertCountEqual(names + ['notes.txt'],
+                              [a.filename for a in Attachment.select(
+                                  env, 'ticket', tid)])
+        self.wait(lambda d: sorted(d.execute_script("""
+          return [...document.querySelectorAll('#ticket .description img')]
+            .map(img => img.naturalWidth);
+        """)) == [2, 3, 4])
+        self.assertFalse(self.find_all('#ticket img[data-trac-draft-image]'))
+
+
+class TestTicketDraftImageRemoval(TicketEditorDropTestCase):
+
+    def runTest(self):
+        """Removing a draft attachment does not store it or reuse its name."""
+        from selenium.webdriver.support.ui import Select
+        env = self._testenv.get_trac_environment()
+        count = env.db_query("SELECT COUNT(*) FROM attachment")[0][0]
+        tickets = env.db_query("SELECT COUNT(*) FROM ticket")[0][0]
+        tc.go(self._tester.url + '/newticket')
+        self.type_text('#field-summary', 'Discard this draft')
+        area = '#field-description'
+        self.drop_files(area, 'image.png')
+        self.wait(lambda d: len(self.find_all('.trac-draft-attachments li')) == 2)
+        self.wait(lambda d: self.driver.execute_script("""
+          return document.querySelector(
+            '#ticket .description img[data-trac-draft-image="image.png"]')
+            ?.naturalWidth === 1;
+        """))
+        self.find('.trac-draft-attachments button[aria-label="Remove image.png"]').click()
+        self.wait(lambda d: not self.find_all(
+            '#ticket .description img[data-trac-draft-image="image.png"]'))
+        self.drop_files(area, 'image.png')
+        self.wait(lambda d: len(self.find_all('.trac-draft-attachments li')) == 3)
+        self.toolbar_button(area, 'img').click()
+        options = [o.text for o in Select(
+            self.find('.trac-image-picker select')).options]
+        self.assertIn('image.2.png', options)
+        self.assertNotIn('image.png', options)
+        self.find('.trac-image-picker select').send_keys(b.keys.ESCAPE)
+        tc.go(self._tester.url + '/wiki')
+        self.assertEqual(count, env.db_query("SELECT COUNT(*) FROM attachment")[0][0])
+        self.assertEqual(tickets, env.db_query("SELECT COUNT(*) FROM ticket")[0][0])
 
 
 class TestTicketOptimizeDraftAttachment(TicketEditorDropTestCase):
@@ -4064,6 +4208,8 @@ def functionalSuite(suite=None):
     suite.addTest(TestTicketDropInsertHandlerFailure())
     suite.addTest(TestTicketDropReadOnlyTimeout())
     suite.addTest(TestTicketDropOnNewDescription())
+    suite.addTest(TestTicketDraftImagePicker())
+    suite.addTest(TestTicketDraftImageRemoval())
     suite.addTest(TestTicketPasteImageOnNewDescription())
     suite.addTest(TestTicketOptimizeDraftAttachment())
     suite.addTest(TestTicketAttachmentRefreshUsesFragment())

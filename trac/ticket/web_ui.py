@@ -709,12 +709,16 @@ class TicketModule(Component):
         draft_uploads = []
         draft_names = []
         submitted_names = req.args.getlist('draft_attachment_name')
-        if submitted_names and draft_submit:
+        if submitted_names and (draft_submit or
+                req.is_xhr and 'preview' in req.args and
+                'ATTACHMENT_CREATE' in req.perm(ticket.resource.child(
+                    'attachment'))):
             try:
                 draft_names = self._validated_draft_names(submitted_names)
             except TracError as e:
                 add_warning(req, str(e))
-                self._send_draft_attachment_error(req)
+                if draft_submit:
+                    self._send_draft_attachment_error(req)
         if draft_submit:
             if len(req.args.getlist('editor_attachment')) > \
                     _MAX_DRAFT_ATTACHMENTS:
@@ -797,8 +801,12 @@ class TicketModule(Component):
                     add_warning(req, _("Draft attachment names changed. "
                                        "Check the selected files and retry."))
                     self._send_draft_attachment_error(req)
+                draft_names = actual_names
+            if (draft_names and valid and
+                    len(ticket['description'] or '') <=
+                    TicketSystem(self.env).max_description_size):
                 ticket['description'] = self._describe_draft_attachments(
-                    ticket['description'], actual_names)
+                    ticket['description'], draft_names)
             valid &= self._validate_ticket(req, ticket)
             if not preview and req.method == 'POST':
                 if valid:
@@ -818,6 +826,12 @@ class TicketModule(Component):
 
         # Preview a new ticket
         data = self._prepare_data(req, ticket)
+        if preview and req.is_xhr and draft_names:
+            # Only the draft's own declared image names are marked in the
+            # HTML. No upload bytes are sent or stored during preview.
+            data['context'].set_hints(draft_attachment_names=[
+                name for name in draft_names
+                if self._is_draft_image(name)])
         data.update({
             'author_id': reporter_id,
             'actions': [],

@@ -730,7 +730,22 @@ class ImageMacro(WikiMacroBase):
         else:
             return system_message(_("No filespec given"))
         if attachment:
-            if 'ATTACHMENT_VIEW' in formatter.perm(attachment):
+            # New-ticket drafts have no persisted attachment yet. Only the
+            # preview context of that unsaved ticket supplies local names.
+            # The browser replaces the placeholder with a local image File;
+            # neither the server nor another ticket can read that File.
+            draft_names = formatter.context.get_hint('draft_attachment_names',
+                                                     ())
+            if (formatter.resource.realm == 'ticket' and
+                    formatter.resource.id is None and
+                    attachment.parent == formatter.resource and
+                    attachment.id in draft_names):
+                link = None
+                raw_url = chrome_resource_path(formatter.context.req,
+                                               'common/attachment.png')
+                desc = attachment.id
+                attr['data-trac-draft-image'] = attachment.id
+            elif 'ATTACHMENT_VIEW' in formatter.perm(attachment):
                 try:
                     # An existing attachment may have an empty or NULL
                     # description. Only an inaccessible or missing one
@@ -745,7 +760,7 @@ class ImageMacro(WikiMacroBase):
                 desc = _('No image "%(id)s" attached to %(parent)s',
                          id=attachment.id,
                          parent=get_resource_name(self.env, attachment.parent))
-            else:
+            elif 'data-trac-draft-image' not in attr:
                 url = get_resource_url(self.env, attachment, formatter.href)
                 raw_url = get_resource_url(self.env, attachment,
                                            formatter.href, format='raw')
