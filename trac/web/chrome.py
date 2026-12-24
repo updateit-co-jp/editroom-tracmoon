@@ -1307,8 +1307,10 @@ class Chrome(Component):
                          'https://trac.edgewall.org/</a>')
         legacy_fork_footer = ('<a href="https://github.com/updateit-co-jp/'
                               'udi-custom-trac">GitHub Repository</a>')
+        legacy_icon_footer = type(self.env).project_footer.default.replace(
+            '/editroom-tracmoon"', '/udi-custom-trac"')
         if footer in (legacy_footer, legacy_footer.replace('https:', 'http:'),
-                      legacy_fork_footer):
+                      legacy_fork_footer, legacy_icon_footer):
             footer = type(self.env).project_footer.default
         d['chrome'] = {
             'footer': Markup(footer and translation.gettext(footer))
