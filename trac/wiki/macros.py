@@ -545,6 +545,26 @@ class ImageMacro(WikiMacroBase):
     <gotoh@taiyo.co.jp>''
     """)
 
+    @classmethod
+    def local_attachment_filename(cls, content):
+        """Return the name of a local attachment in an Image macro argument.
+
+        Do not resolve remote or other-resource images as local files.
+        Used by the draft ticket composer to avoid adding an image twice.
+        """
+        from trac.attachment import Attachment
+        args = cls._split_args_re.split(content or '')[1::2]
+        if not args:
+            return None
+        filespec = stripws(args[0])
+        if cls._quoted_re.match(filespec):
+            filespec = filespec.strip('\'"')
+        if filespec.startswith('./'):
+            return Attachment.decode_local_filename(filespec)
+        if not filespec or filespec.startswith('/') or ':' in filespec:
+            return None
+        return filespec
+
     def is_inline(self, content):
         args = [stripws(arg) for arg
                              in self._split_args_re.split(content or '')[1::2]]

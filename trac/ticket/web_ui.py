@@ -67,6 +67,8 @@ from trac.web.chrome import (
 )
 from trac.wiki.api import WikiSystem
 from trac.wiki.formatter import format_to, format_to_html
+from trac.wiki.macros import ImageMacro
+from trac.wiki.parser import WikiParser
 from trac.wiki.markdown_convert import (
     ConversionError, markdown_available, markdown_to_wiki, wiki_to_markdown
 )
@@ -770,7 +772,8 @@ class TicketModule(Component):
                     add_warning(req, str(e))
                     self._send_draft_attachment_error(req)
                 ticket['description'] = self._describe_draft_attachments(
-                    ticket['description'], draft_uploads)
+                    ticket['description'],
+                    [name for name, _, _ in draft_uploads])
             valid &= self._validate_ticket(req, ticket)
             if not preview and req.method == 'POST':
                 if valid:
@@ -1733,15 +1736,59 @@ class TicketModule(Component):
             planned.append((name, stream, size))
         return planned
 
-    def _describe_draft_attachments(self, description, uploads):
+    @staticmethod
+    def _is_draft_image(filename):
+        return os.path.splitext(filename)[1][1:].lower() in \
+               _INLINE_IMAGE_EXTENSIONS
+
+    def _referenced_draft_images(self, description):
+        """Find actual local Image macros without executing Wiki processors.
+
+        Use Wiki lexical rules so escaped macros and inline code do not count.
+        Ignore fenced code/processor blocks; strip quoted-line prefixes to
+        recognize local image references in ordinary quoted text.
+        """
+        referenced = set()
+        rules = WikiParser(self.env).rules
+        depth = 0
+        for line in (description or '').splitlines():
+            line = re.sub(r'^\s*(?:>\s*)+', '', line)
+            start = (WikiParser.ENDBLOCK not in line and
+                     WikiParser._startblock_re.match(line))
+            if start:
+                depth += 1
+            elif depth and line.strip() == WikiParser.ENDBLOCK:
+                depth -= 1
+            elif not depth:
+                for match in rules.finditer(line):
+                    macro = match.group('macrolink')
+                    if not macro or not macro.startswith('[[Image('):
+                        continue
+                    content = WikiParser._macro_re.fullmatch(macro[2:-2])
+                    if content and content.group('macroname') == 'Image':
+                        filename = ImageMacro.local_attachment_filename(
+                            content.group('macroargs'))
+                        if filename:
+                            referenced.add(filename)
+        return referenced
+
+    def _describe_draft_attachments(self, description, filenames):
+        if len(description or '') > TicketSystem(self.env).max_description_size:
+            return description
         blocks = [(description or '').rstrip()]
-        for filename, _, _ in uploads:
+        referenced = (self._referenced_draft_images(description)
+                      if any(self._is_draft_image(name) for name in filenames)
+                      else set())
+        for filename in filenames:
             name = (filename if re.fullmatch(r'[\w.-]+', filename) else
                     './' + unicode_quote(filename, safe=''))
-            ext = os.path.splitext(filename)[1][1:].lower()
-            blocks.append('[[Image(%s, nolink)]]' % name
-                          if ext in _INLINE_IMAGE_EXTENSIONS else
-                          '[attachment:%s]' % name)
+            if self._is_draft_image(filename):
+                if filename not in referenced:
+                    blocks.append('[[Image(%s, nolink)]]' % name)
+            else:
+                blocks.append('[attachment:%s]' % name)
+        if len(blocks) == 1:
+            return description
         return '\n\n'.join(filter(None, blocks)) + '\n'
 
     def _insert_ticket_with_attachments(self, req, ticket, uploads):

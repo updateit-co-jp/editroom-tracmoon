@@ -2387,6 +2387,40 @@ class TicketDraftAttachmentTestCase(unittest.TestCase):
                           'notes (rev1).txt': b'third', 'vector.svg': b'svg'},
                          payloads)
 
+    def test_draft_image_references_only_count_actual_local_images(self):
+        text = ('[[Image(ticket:2:local.png)]]\n'
+                '[[Image(https://e.com/local.png, nolink)]]\n'
+                '![[Image(local.png, nolink)]]\n'
+                '`[[Image(local.png, nolink)]]`\n'
+                '{{{\n[[Image(local.png, nolink)]]\n}}}')
+        self.assertEqual(set(), self.module._referenced_draft_images(text))
+        result = self._post([('local.png', b'image')],
+                            field_description=text,
+                            field_description_format='wiki')
+        self.assertTrue(result['ok'], result)
+        self.assertTrue(Ticket(self.env, 1)['description'].endswith(
+            '[[Image(local.png, nolink)]]\n'))
+
+    def test_manual_draft_images_are_not_appended_twice(self):
+        for ticket_id, (mode, text) in enumerate((
+                ('markdown', '![](image.png)'),
+                ('wiki', '[[Image("image.png", nolink)]]')), 1):
+            with self.subTest(mode=mode):
+                files = [('image.png', b'one'), ('untagged.png', b'two')]
+                result = self._post(files, field_description=text,
+                                    field_description_format=mode)
+                self.assertTrue(result['ok'], result)
+                ticket = Ticket(self.env, ticket_id)
+                self.assertEqual(2, ticket['description'].count('[[Image('))
+                self.assertIn('[[Image(untagged.png, nolink)]]',
+                              ticket['description'])
+                attachments = Attachment.select(self.env, 'ticket', ticket_id)
+                payloads = {}
+                for attachment in attachments:
+                    with attachment.open() as f:
+                        payloads[attachment.filename] = f.read()
+                self.assertEqual(dict(files), payloads)
+
     def test_workflow_side_effect_failure_reports_created_ticket(self):
         saved = []
 
