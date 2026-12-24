@@ -8323,6 +8323,15 @@ msgstr "添付ファイルを保存できなかったため、チケットは作
 msgid "Could not find a unique name for %(file)s."
 msgstr "「%(file)s」に重複しない名前を付けられませんでした。"
 
+msgid "Draft attachment names do not match the selected files."
+msgstr "添付ファイルの名前と、選択したファイルが一致しません。"
+
+msgid "Draft attachment names changed. Check the selected files and retry."
+msgstr "添付ファイルの名前が変わりました。選択したファイルを確認して、もう一度実行してください。"
+
+msgid "Invalid draft attachment names."
+msgstr "添付ファイルの名前が正しくありません。"
+
 #: trac/templates/theme.html
 msgid "Skip to main content"
 msgstr "本文へ移動"
