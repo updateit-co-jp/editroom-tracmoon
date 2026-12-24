@@ -18,7 +18,7 @@ import re
 import socket
 import unittest
 
-from trac.tests.functional import FunctionalTestCaseSetup, \
+from trac.tests.functional import FunctionalTestCaseSetup, b, \
                                   internal_error, tc
 from trac.util import create_file
 
@@ -328,6 +328,23 @@ class RaiseExceptionPlugin(Component):
             env.config.set('components', 'RaiseExceptionPlugin.*', 'disabled')
 
 
+class TestPageSourceBackgroundRequest(FunctionalTestCaseSetup):
+    def runTest(self):
+        """A script's request to the same URL doesn't replace the page source.
+        """
+        self._tester.go_to_wiki('WikiStart')
+        source = tc.get_source()
+        self.assertIn(b'</html>', source)
+        # A ticket page sends its automatic preview to its own URL likewise.
+        status = b.driver.execute_async_script("""
+            const done = arguments[arguments.length - 1];
+            fetch(location.href, {method: 'HEAD'})
+              .then(response => done(response.status), e => done(String(e)));
+            """)
+        self.assertEqual(200, status)
+        self.assertEqual(source, tc.get_source())
+
+
 class RegressionTestTicket3833(FunctionalTestCaseSetup):
     def runTest(self):
         """Test for regression of https://trac.edgewall.org/ticket/3833"""
@@ -602,6 +619,7 @@ def functionalSuite(suite=None):
     suite.addTest(TestThemeToggle())
     suite.addTest(TestCommonLayout())
     suite.addTest(TestErrorPage())
+    suite.addTest(TestPageSourceBackgroundRequest())
     suite.addTest(RegressionTestTicket3833())
     suite.addTest(RegressionTestTicket5572())
     suite.addTest(RegressionTestTicket7209())

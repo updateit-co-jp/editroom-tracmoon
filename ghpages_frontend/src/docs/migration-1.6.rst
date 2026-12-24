@@ -217,7 +217,7 @@ Trac は Subversion のリポジトリを直接読むためです。
 
    install -d -o trac -g trac /home/trac/udi-custom-trac
    cd /home/trac/udi-custom-trac
-   TAG=vX.Y.Z
+   TAG=vX.Y.Z.release
    WHEEL=trac-X.Y.Z-py3-none-any.whl
    curl -fLSs -O "https://github.com/updateit-co-jp/editroom-tracmoon/releases/download/${TAG}/${WHEEL}"
    chown trac:trac "$WHEEL"
@@ -250,6 +250,8 @@ Trac は Subversion のリポジトリを直接読むためです。
 - ``passlib`` は、旧 htpasswd に DES crypt、SHA-256、SHA-512、bcrypt が混在する場合に必要です。
   bcrypt を使う場合は、インストール手順と同様に ``bcrypt<4.1.0`` も導入します。
   ``$apr1$`` だけなら不要ですが、入れておいて問題はありません。
+- 外部 SMTP サーバーで認証する場合、``use_tls = true`` で通知を送っている場合、大きな添付を許可する場合は、
+  `アップグレード手順 <upgrade.html>`__ に記載した TLS とフォーム全体のサイズ制限も確認してください。
 - SQLite は Python に同梱されています。PostgreSQL なら ``psycopg2`` または ``psycopg2-binary``、
   MySQL なら ``PyMySQL`` を同じ仮想環境に入れます。
 

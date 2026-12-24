@@ -744,7 +744,12 @@ class ReverseProxyServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 class ReverseProxyRequestHandler(http.server.BaseHTTPRequestHandler):
 
     def _do(self):
-        self.server.save_response(self.path, b'')
+        # Keep only the pages themselves. Scripts may request the same URL,
+        # e.g. for the automatic preview of a ticket, while a test is reading
+        # the source of the page.
+        is_page = self.headers.get('Sec-Fetch-Dest', 'document') == 'document'
+        if is_page:
+            self.server.save_response(self.path, b'')
         conn = self.server.get_connection()
         try:
             conn.putrequest(self.command, self.path, skip_host=True,
@@ -760,7 +765,8 @@ class ReverseProxyRequestHandler(http.server.BaseHTTPRequestHandler):
                 if not chunk:
                     break
                 resp_body.append(chunk)
-            self.server.save_response(self.path, resp_body)
+            if is_page:
+                self.server.save_response(self.path, resp_body)
             self.send_response(resp.status, resp.reason)
             for name, value in resp.getheaders():
                 self.send_header(name, value)

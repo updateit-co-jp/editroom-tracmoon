@@ -11,7 +11,7 @@ name: release
 on:
   push:
     tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+.release'
       - 'v[0-9]+.[0-9]+.[0-9]+-dev-[0-9]+'
 
 concurrency:
@@ -49,14 +49,8 @@ jobs:
       id: build
       shell: bash
       run: |
-        number='(0|[1-9][0-9]*)'
-        if [[ ! "$GITHUB_REF_NAME" =~ ^v$number\.$number\.$number(-dev-[1-9][0-9]{7})?$ ]]; then
-          echo "::error::Expected a release tag in vX.Y.Z or vX.Y.Z-dev-YYYYMMDD format"
-          exit 1
-        fi
-
-        version=${GITHUB_REF_NAME#v}
-        version=${version/-dev-/.dev}
+        python -B contrib/release-wheel-version.py --test
+        version=$(python -B contrib/release-wheel-version.py "$GITHUB_REF_NAME")
         python - "$version" <<'PY'
         from configparser import ConfigParser
         from pathlib import Path

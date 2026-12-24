@@ -29,7 +29,7 @@
 - 開発用環境は `uv run trac-admin ./temp/test-env initenv` で作成し、`make PYTHON="uv run python" server env=./temp/test-env port=8000` でローカルサーバーを起動する。
 - AI はタスクに必要なテストを実行できる。単体テストは `make PYTHON="uv run python" unit-test`、個別実行の例は `make PYTHON="uv run python" test=trac/ticket/tests/model.py`。ブラウザテストは `make PYTHON="uv run --group functional python" functional-test` を使い、両方を実行する場合はターゲットを `test` にする。
 - wheel のビルドは GitHub Actions が担当する。wheel の生成とインストールを含む `contrib/uv-smoke.sh` も GitHub Actions で実行する。
-- リリース時はリモートの `main` の先端に正式版なら `vX.Y.Z`、日付付き開発版なら `vX.Y.Z-dev-YYYYMMDD` のタグを付けて push する。タグ専用ワークフローが翻訳込みの wheel を GitHub Releases のドラフトに添付する。日付付き開発版の wheel バージョンは `X.Y.Z.devYYYYMMDD` となり、ドラフトはプレリリースに設定される。公開は手動で行う。同じドラフトには、依存 wheel を `uv.lock` の版で同梱したオフラインバンドル `trac-bundle-<wheel版>-linux-cp314.zip`（標準 CPython 3.14、glibc 2.17 以上の x86_64 と glibc 2.28 以上の aarch64、全 extras、Basic 認証用の passlib / bcrypt を含む）も添付される。生成は `contrib/make-offline-bundle.sh` が行い、利用者は `uv pip install --no-index --find-links ./wheels` で導入する。
+- リリース時はリモートの `main` の先端に正式版なら `vX.Y.Z.release`、日付付き開発版なら `vX.Y.Z-dev-YYYYMMDD` のタグを付けて push する。タグ専用ワークフローが翻訳込みの wheel を GitHub Releases のドラフトに添付する。日付付き開発版の wheel バージョンは `X.Y.Z.devYYYYMMDD` となり、ドラフトはプレリリースに設定される。公開は手動で行う。同じドラフトには、依存 wheel を `uv.lock` の版で同梱したオフラインバンドル `trac-bundle-<wheel版>-linux-cp314.zip`（標準 CPython 3.14、glibc 2.17 以上の x86_64 と glibc 2.28 以上の aarch64、全 extras、Basic 認証用の passlib / bcrypt を含む）も添付される。生成は `contrib/make-offline-bundle.sh` が行い、利用者は `uv pip install --no-index --find-links ./wheels` で導入する。
 
 ## コーディングスタイルと命名規則
 
