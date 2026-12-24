@@ -106,7 +106,7 @@ The [TracAdmin trac-admin] command-line tool, used to create and maintain [TracE
 
 === Installing a local wheel #Usingpip
 
-Download the wheel from [https://github.com/updateit-co-jp/udi-custom-trac/releases GitHub Releases] or build one from a checkout. To build locally, activate a virtual environment and run the following commands in the checkout:
+Download the wheel from [https://github.com/updateit-co-jp/editroom-tracmoon/releases GitHub Releases] or build one from a checkout. To build locally, activate a virtual environment and run the following commands in the checkout:
 
 {{{#!sh
 python -m pip install -r requirements-build.txt

@@ -18,7 +18,7 @@ Ubuntu の仮想マシンで、配布 wheel から Trac を新規導入する手
 - サービス用 OS ユーザー ``trac`` をホームディレクトリ ``/home/trac`` 付きで用意します。
   uv の導入、wheel のインストール、Trac の管理コマンドはすべてこのユーザーで実行します。
   systemd とリバースプロキシの設定は OS 管理者が行います。
-- `GitHub Releases <https://github.com/updateit-co-jp/tracmoon/releases>`__ から対象の wheel を取得し、
+- `GitHub Releases <https://github.com/updateit-co-jp/editroom-tracmoon/releases>`__ から対象の wheel を取得し、
   ``trac`` ユーザーが読める場所に置きます。日付付き開発版のファイル名には ``.devYYYYMMDD`` が入ります。
 
 uv と wheel をインストールする
@@ -228,4 +228,4 @@ HTTPS で公開する
 ソースから開発・ビルドする
 ------------------------------------------------------
 
-`リポジトリの README <https://github.com/updateit-co-jp/tracmoon/blob/main/README.rst>`__ を参照してください。
+`リポジトリの README <https://github.com/updateit-co-jp/editroom-tracmoon/blob/main/README.rst>`__ を参照してください。

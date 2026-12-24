@@ -104,8 +104,8 @@ const site = {
   // Absolute, because link previews do not resolve relative image URLs.
   url: 'https://updateit-co-jp.github.io/editroom-tracmoon/',
   description: 'update it, Inc. の Trac フォーク版。チケット管理・Wiki・Git / Subversion 連携を、uv と wheel で導入できる形で配布します。',
-  repoUrl: 'https://github.com/updateit-co-jp/tracmoon',
-  releasesUrl: 'https://github.com/updateit-co-jp/tracmoon/releases',
+  repoUrl: 'https://github.com/updateit-co-jp/editroom-tracmoon',
+  releasesUrl: 'https://github.com/updateit-co-jp/editroom-tracmoon/releases',
   guides: rstPages,
   secondaryOutputs: rstPages.filter((page) => !page.primary).map((page) => page.output),
   setupGuides: rstPages.filter((page) => !page.optional),

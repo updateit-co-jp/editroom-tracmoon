@@ -13,7 +13,7 @@ Trac 組み込み型を採用しました。各環境の WSGI リクエストを
 ## 有効化と運用
 
 1. 対象環境に、このモジュールを収録した trac moon をインストールします。
-2. tracd では、対象プロジェクトに適用される `--basic-auth` を設定します。mod_wsgi などでは、Web サーバーや信頼する認証ゲートウェイで **MCP URL 自体**を保護し、認証した利用者名を WSGI の `REMOTE_USER` に渡します。構成例は [MCP 運用ガイド](https://updateit-co-jp.github.io/udi-custom-trac/mcp.html)を参照してください。
+2. tracd では、対象プロジェクトに適用される `--basic-auth` を設定します。mod_wsgi などでは、Web サーバーや信頼する認証ゲートウェイで **MCP URL 自体**を保護し、認証した利用者名を WSGI の `REMOTE_USER` に渡します。構成例は [MCP 運用ガイド](https://updateit-co-jp.github.io/editroom-tracmoon/mcp.html)を参照してください。
 3. HTTPS を使用し、WSGI サーバーに正しい `wsgi.url_scheme=https` が届くようにします。認証情報や本文をプロキシでログに出さないでください。ループバックでの HTTP は開発環境だけで使えます。
 社内ネットワークなどで HTTPS を使えない場合に限り、`[trac-mcp] allow_insecure_http = true` と `[trac] base_url` の `http://` URL を設定すると、HTTP のまま接続できます。認証情報と本文が暗号化されずに流れるため、通信経路を信頼できる環境でだけ有効にしてください。既定は無効です。
 4. 対象環境の `trac.ini` に設定し、必要に応じて Web ワーカーを再読み込みします。

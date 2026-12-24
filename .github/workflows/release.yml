@@ -21,7 +21,7 @@ concurrency:
 jobs:
 
   release:
-    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && github.repository == 'updateit-co-jp/tracmoon' }}
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && github.repository == 'updateit-co-jp/editroom-tracmoon' }}
     runs-on: ubuntu-24.04
 
     timeout-minutes: 15

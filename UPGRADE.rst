@@ -60,7 +60,7 @@ beginning. You may also wish to create a full backup of your server.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Obtain the wheel for the target version from `GitHub
-Releases <https://github.com/updateit-co-jp/udi-custom-trac/releases>`__
+Releases <https://github.com/updateit-co-jp/editroom-tracmoon/releases>`__
 or from a local build. In the virtual environment that runs Trac,
 install the local wheel using its actual filename:
 

@@ -243,7 +243,7 @@ Installing a local wheel
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 Download the wheel from `GitHub
-Releases <https://github.com/updateit-co-jp/udi-custom-trac/releases>`__
+Releases <https://github.com/updateit-co-jp/editroom-tracmoon/releases>`__
 or build one from a checkout. To build locally, activate a virtual
 environment and run the following commands in the checkout:
 

@@ -24,7 +24,7 @@ Although a database backup will be implicitly created by default when upgrading 
 
 === 3. Update Trac and dependencies #UpdatetheTracCode
 
-Obtain the wheel for the target version from [https://github.com/updateit-co-jp/udi-custom-trac/releases GitHub Releases] or from a local build. In the virtual environment that runs Trac, install the local wheel using its actual filename:
+Obtain the wheel for the target version from [https://github.com/updateit-co-jp/editroom-tracmoon/releases GitHub Releases] or from a local build. In the virtual environment that runs Trac, install the local wheel using its actual filename:
 
 {{{#!sh
 python -m pip install --upgrade /path/to/trac-1.8.0-py3-none-any.whl
