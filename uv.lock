@@ -714,13 +714,13 @@ dependencies = [
     { name = "jinja2" },
     { name = "multipart" },
     { name = "packaging" },
+    { name = "pytz" },
     { name = "setuptools" },
 ]
 
 [package.optional-dependencies]
 babel = [
     { name = "babel" },
-    { name = "pytz" },
 ]
 markdown = [
     { name = "markdown-it-py" },
@@ -784,7 +784,7 @@ requires-dist = [
     { name = "psycopg2-binary", marker = "extra == 'psycopg2-binary'" },
     { name = "pygments", marker = "extra == 'pygments'", specifier = ">=2.2" },
     { name = "pymysql", marker = "extra == 'mysql'", specifier = ">=1.0.2" },
-    { name = "pytz", marker = "extra == 'babel'" },
+    { name = "pytz" },
     { name = "setuptools", specifier = ">=67.0" },
     { name = "textile", marker = "extra == 'textile'", specifier = ">=2.3" },
 ]

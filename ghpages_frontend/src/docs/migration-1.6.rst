@@ -232,7 +232,7 @@ Trac は Subversion のリポジトリを直接読むためです。
    uv python install 3.14
    uv python find 3.14 --managed-python
    uv venv --no-project --python 3.14 --managed-python .venv
-   uv pip install --python .venv/bin/python /home/trac/udi-custom-trac/"trac-X.Y.Z-py3-none-any.whl[markdown]" Babel pytz passlib
+   uv pip install --python .venv/bin/python /home/trac/udi-custom-trac/"trac-X.Y.Z-py3-none-any.whl[markdown]" Babel passlib
    uv pip check --python .venv/bin/python
    uv run --no-project trac-admin --version
    uv run --no-project tracd --version
@@ -244,9 +244,9 @@ Trac は Subversion のリポジトリを直接読むためです。
   Markdown でも編集できます（本家 Trac 1.6 にはない機能です）。``trac.ini`` の設定は不要で、
   保存形式は従来どおり Trac Wiki なので、移行したチケットはそのまま Markdown に切り替えて編集できます。
   確認は ``uv run --no-project python -c "import markdown_it"`` で行います。
-- ``pytz`` は、``trac.ini`` の ``default_timezone`` や個人設定で ``Asia/Tokyo`` のような地域名の
-  タイムゾーンを使っている場合に必要です。Babel を入れても導入されません。pytz がないと、
-  サーバーのタイムゾーンに切り替わり、時差を付けずに入力した日時が別の時刻として保存されます。
+- ``pytz`` は Trac wheel の必須依存として自動的に導入されます。
+  ``trac.ini`` の ``default_timezone`` や個人設定の ``Asia/Tokyo`` など、
+  地域名のタイムゾーンが移行後も有効であることを確認してください。
 - ``passlib`` は、旧 htpasswd に DES crypt、SHA-256、SHA-512、bcrypt が混在する場合に必要です。
   bcrypt を使う場合は、インストール手順と同様に ``bcrypt<4.1.0`` も導入します。
   ``$apr1$`` だけなら不要ですが、入れておいて問題はありません。

@@ -45,6 +45,8 @@ To install Trac, the following software packages must be installed:
 - `setuptools <https://pypi.org/project/setuptools>`__, version >= 67.0
 - `packaging <https://pypi.org/project/packaging/>`__, version >= 24.2
 - `Jinja2 <https://pypi.org/project/Jinja2>`__, version >= 3.0
+- `pytz <https://pypi.org/project/pytz/>`__, for named time zones such as
+  ``Asia/Tokyo``. It is installed automatically with the Trac wheel.
 
 You also need a database system and the corresponding Python bindings.
 The database can be either SQLite, PostgreSQL or MySQL.
@@ -186,14 +188,6 @@ Other Python Packages
 
 - `Babel <http://babel.pocoo.org>`__, version >= 2.7.0, needed for
   localization support
-- `pytz <http://pytz.sourceforge.net>`__ to get a complete list of time
-  zones, including named ones such as ``Asia/Tokyo``. Recent versions of
-  Babel do not install pytz. Install it with the ``babel`` extra, or
-  explicitly if you install Babel by itself. Without pytz, Trac only
-  supports ``UTC``, ``GMT`` and whole-hour offsets such as
-  ``GMT +9:00``. If ``[trac] default_timezone`` names any other time
-  zone, Trac logs a warning and uses the server's local time zone, so
-  times entered without an offset are read in that time zone.
 - `docutils <http://docutils.sourceforge.net>`__, version >= 0.16, for
   `WikiRestructuredText <https://trac.edgewall.org/wiki/WikiRestructuredText>`__.
 - `Pygments <http://pygments.org>`__, version >= 2.2, for `syntax
@@ -282,7 +276,7 @@ The optional dependencies can be installed from PyPI using pip:
 
       ::
 
-         python -m pip install babel pytz docutils pygments textile
+         python -m pip install babel docutils pygments textile
 
 To install extras together with the wheel, append them to its path:
 
@@ -294,7 +288,7 @@ To install extras together with the wheel, append them to its path:
 
          python -m pip install "/path/to/trac-1.8.0-py3-none-any.whl[babel,rest,pygments,textile]"
 
-``babel`` also installs ``pytz``, and ``rest`` installs ``docutils``. Add ``mysql`` or ``psycopg2-binary`` if
+``rest`` installs ``docutils``. Add ``mysql`` or ``psycopg2-binary`` if
 you use MySQL or PostgreSQL, respectively. Add ``markdown`` to enable
 Markdown editing in tickets.
 

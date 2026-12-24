@@ -26,6 +26,8 @@ import time
 from datetime import tzinfo, timedelta, datetime, date
 from locale import getlocale, LC_TIME
 
+import pytz
+
 try:
     import babel
 except ImportError:
@@ -1168,9 +1170,7 @@ DSTOFFSET = LocalTimezone._dst_offset
 DSTDIFF = LocalTimezone._dst_diff
 
 
-# Use a makeshift timezone implementation if pytz is not available.
-# This implementation only supports fixed offset time zones.
-#
+# Preserve Trac's legacy GMT ±HH:00 fixed-offset names alongside pytz.
 _timezones = [
     FixedOffset(0, 'UTC'),
     FixedOffset(-720, 'GMT -12:00'), FixedOffset(-660, 'GMT -11:00'),
@@ -1191,48 +1191,34 @@ _tzmap = {z.zone: z for z in _timezones}
 
 all_timezones = [z.zone for z in _timezones]
 
-try:
-    import pytz
+_tzoffsetmap = {tz.utcoffset(None): tz
+                for tz in _timezones if tz.zone != 'UTC'}
 
-    _tzoffsetmap = {tz.utcoffset(None): tz
-                    for tz in _timezones if tz.zone != 'UTC'}
+def timezone(tzname):
+    """Fetch timezone instance by name or raise `KeyError`"""
+    tz = get_timezone(tzname)
+    if not tz:
+        raise KeyError(tzname)
+    return tz
 
-    def timezone(tzname):
-        """Fetch timezone instance by name or raise `KeyError`"""
-        tz = get_timezone(tzname)
-        if not tz:
-            raise KeyError(tzname)
-        return tz
+def get_timezone(tzname):
+    """Fetch timezone instance by name or return `None`"""
+    try:
+        # if given unicode parameter, pytz.timezone fails with:
+        # "type() argument 1 must be string, not unicode"
+        tz = pytz.timezone(to_unicode(tzname).encode('ascii', 'replace'))
+    except (KeyError, IOError):
+        tz = _tzmap.get(tzname)
+    if tz and tzname.startswith('Etc/'):
+        tz = _tzoffsetmap.get(tz.utcoffset(None))
+    return tz
 
-    def get_timezone(tzname):
-        """Fetch timezone instance by name or return `None`"""
-        try:
-            # if given unicode parameter, pytz.timezone fails with:
-            # "type() argument 1 must be string, not unicode"
-            tz = pytz.timezone(to_unicode(tzname).encode('ascii', 'replace'))
-        except (KeyError, IOError):
-            tz = _tzmap.get(tzname)
-        if tz and tzname.startswith('Etc/'):
-            tz = _tzoffsetmap.get(tz.utcoffset(None))
-        return tz
-
-    _pytz_zones = [tzname for tzname in pytz.common_timezones
-                   if not tzname.startswith('Etc/') and
-                      not tzname.startswith('GMT')]
-    # insert just the GMT timezones into the pytz zones at the right location
-    # the pytz zones already include UTC so skip it
-    from bisect import bisect
-    _gmt_index = bisect(_pytz_zones, 'GMT')
-    all_timezones = _pytz_zones[:_gmt_index] + all_timezones[1:] + \
-                    _pytz_zones[_gmt_index:]
-
-except ImportError:
-    pytz = None
-
-    def timezone(tzname):
-        """Fetch timezone instance by name or raise `KeyError`"""
-        return _tzmap[tzname]
-
-    def get_timezone(tzname):
-        """Fetch timezone instance by name or return `None`"""
-        return _tzmap.get(tzname)
+_pytz_zones = [tzname for tzname in pytz.common_timezones
+               if not tzname.startswith('Etc/') and
+                  not tzname.startswith('GMT')]
+# insert just the GMT timezones into the pytz zones at the right location
+# the pytz zones already include UTC so skip it
+from bisect import bisect
+_gmt_index = bisect(_pytz_zones, 'GMT')
+all_timezones = _pytz_zones[:_gmt_index] + all_timezones[1:] + \
+                _pytz_zones[_gmt_index:]

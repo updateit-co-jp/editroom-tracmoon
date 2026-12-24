@@ -95,6 +95,7 @@ jobs:
         PY
         "$bin/trac-admin" "$RUNNER_TEMP/trac-smoke-env" initenv "Wheel smoke test" sqlite:db/trac.db
         "$bin/tracd" --version
+        "$bin/python" -I "$GITHUB_WORKSPACE/contrib/check-named-timezone.py"
         echo "version=$version" >> "$GITHUB_OUTPUT"
 
     - name: Build and check the offline bundle
