@@ -79,15 +79,21 @@ class ToolError(Exception):
 
 
 def validate_arguments(name, arguments):
+    """Return a validated copy with integral floats converted to int."""
     schema = _SCHEMAS.get(name)
     if schema is None or type(arguments) is not dict:
         raise ToolError('Invalid tool or arguments.')
     props = schema['properties']
     if set(arguments) - props.keys() or set(schema['required']) - arguments.keys():
         raise ToolError('Invalid tool arguments.')
+    validated = {}
     for key, value in arguments.items():
         rule = props[key]
         if rule['type'] == 'integer':
+            # Some MCP clients send 100 as 100.0. JSON Schema treats both as
+            # integers; use int for slicing, SQL and cursor bindings.
+            if type(value) is float and value.is_integer():
+                value = int(value)
             valid = type(value) is int and rule['minimum'] <= value <= rule['maximum']
         else:
             valid = (type(value) is str and
@@ -97,6 +103,8 @@ def validate_arguments(name, arguments):
                      ('enum' not in rule or value in rule['enum']))
         if not valid:
             raise ToolError('Invalid tool arguments.')
+        validated[key] = value
+    return validated
 
 
 def json_bytes(value):
@@ -142,7 +150,7 @@ class ToolService:
         return rows
 
     def call(self, name, args):
-        validate_arguments(name, args)
+        args = validate_arguments(name, args)
         handler = {'trac_search': self.search, 'trac_get_ticket': self.ticket,
                    'trac_list_ticket_comments': self.comments,
                    'trac_get_wiki_page': self.wiki}[name]
