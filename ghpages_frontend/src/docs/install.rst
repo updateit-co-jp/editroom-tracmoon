@@ -34,13 +34,14 @@ wheel のパスは実際のダウンロード先とファイル名に置き換�
    cd ~/udi-custom-trac
    uv python install 3.14
    uv venv --no-project --python 3.14 --managed-python .venv
-   uv pip install --python .venv/bin/python "/path/to/trac-X.Y.Z-py3-none-any.whl[markdown]" Babel
+   uv pip install --python .venv/bin/python "/path/to/trac-X.Y.Z-py3-none-any.whl[markdown]" Babel pytz
    uv run --no-project python --version
    uv run --no-project tracd --version
 
 このディレクトリには実行用の ``.venv`` を置きます。以降の ``uv run --no-project`` は
 別の仮想環境を有効にしていない状態でここから実行し、wheel を導入した ``.venv`` を使います。
-Babel は Trac の日本語表示に必要です。
+Babel は Trac の日本語表示に、pytz は ``Asia/Tokyo`` のような地域名のタイムゾーンに必要です。
+Babel を入れても pytz は導入されないため、両方を指定します。
 wheel のパスに付けた ``[markdown]`` は、チケットの説明・コメントを Markdown でも編集できるようにする
 オプションで、``markdown-it-py`` を同じ仮想環境に入れます。
 ``trac.ini`` の設定は不要で、``markdown-it-py`` があれば Markdown モードが有効になります。
@@ -85,7 +86,7 @@ pip を含む準備用の仮想環境を作り、
      prep=$(mktemp -d)
      uv venv --no-project --python 3.14 --managed-python --seed "$prep"
      "$prep/bin/python" -m pip download --only-binary=:all: -d ~/offline/wheelhouse \
-         "${wheel}[markdown]" Babel passlib 'bcrypt<4.1.0'
+         "${wheel}[markdown]" Babel pytz passlib 'bcrypt<4.1.0'
      base=$("$prep/bin/python" -c 'import os, sys; print(os.path.realpath(sys.base_prefix))')
      cp -a "$base" ~/offline/python
    )
@@ -105,7 +106,7 @@ pip を含む準備用の仮想環境を作り、
    cd ~/udi-custom-trac
    uv venv --no-project --python "$HOME/offline/python/bin/python3.14" .venv
    uv pip install --python .venv/bin/python --no-index --find-links ~/offline/wheelhouse \
-       "$HOME/offline/wheelhouse/trac-X.Y.Z-py3-none-any.whl[markdown]" Babel passlib 'bcrypt<4.1.0'
+       "$HOME/offline/wheelhouse/trac-X.Y.Z-py3-none-any.whl[markdown]" Babel pytz passlib 'bcrypt<4.1.0'
    uv pip check --python .venv/bin/python
    uv run --no-project tracd --version
 

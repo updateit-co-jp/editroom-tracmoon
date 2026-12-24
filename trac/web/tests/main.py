@@ -17,6 +17,7 @@ import os.path
 import re
 import textwrap
 import unittest
+from datetime import datetime
 
 import trac.env
 from trac.config import ConfigurationError
@@ -26,6 +27,7 @@ from trac.perm import PermissionError, PermissionSystem
 from trac.resource import ResourceNotFound
 from trac.test import EnvironmentStub, MockRequest, makeSuite, mkdtemp
 from trac.util import create_file
+from trac.util.datefmt import localtz, parse_date, pytz, utc
 from trac.web.api import (HTTPForbidden, HTTPInternalServerError,
     HTTPNotFound, IRequestFilter, IRequestHandler, RequestDone)
 from trac.web.auth import IAuthenticator
@@ -507,6 +509,31 @@ class RequestDispatcherTestCase(unittest.TestCase):
                          self.env.config.get('trac', 'default_date_format'))
         self.assertRaises(ConfigurationError, getattr,
                           RequestDispatcher(self.env), 'default_date_format')
+
+    @unittest.skipUnless(pytz, 'pytz unavailable')
+    def test_default_timezone_named(self):
+        self.env.config.set('trac', 'default_timezone', 'Asia/Tokyo')
+        with self.assertNoLogs(self.env.log, 'WARNING'):
+            dispatcher = RequestDispatcher(self.env)
+        tz = dispatcher._get_timezone(MockRequest(self.env))
+        self.assertEqual(datetime(2026, 2, 13, 18, 4, 58, tzinfo=utc),
+                         parse_date('2026-02-14T03:04:58', tz))
+
+    def test_default_timezone_fixed_offset(self):
+        self.env.config.set('trac', 'default_timezone', 'GMT +9:00')
+        with self.assertNoLogs(self.env.log, 'WARNING'):
+            dispatcher = RequestDispatcher(self.env)
+        tz = dispatcher._get_timezone(MockRequest(self.env))
+        self.assertEqual(datetime(2026, 2, 13, 18, 4, 58, tzinfo=utc),
+                         parse_date('2026-02-14T03:04:58', tz))
+
+    def test_default_timezone_unavailable_logs_warning(self):
+        self.env.config.set('trac', 'default_timezone', 'Invalid/Zone')
+        with self.assertLogs(self.env.log, 'WARNING') as cm:
+            dispatcher = RequestDispatcher(self.env)
+        self.assertEqual(1, len(cm.output))
+        self.assertIn("'Invalid/Zone'", cm.output[0])
+        self.assertIs(localtz, dispatcher._get_timezone(MockRequest(self.env)))
 
     def test_https_form_token_and_session_cookies_are_secure(self):
         req = MockRequest(self.env, authname='anonymous')
