@@ -28,6 +28,8 @@ from trac.admin.test import TracAdminTestCaseBase
 from trac.attachment import Attachment, AttachmentModule, \
                             IAttachmentChangeListener, LegacyAttachmentPolicy
 from trac.core import Component, ComponentMeta, implements, TracError
+from trac.db.api import TransactionContextManager
+from trac.db.util import IterableCursor
 from trac.mimeview.api import Mimeview
 from trac.perm import IPermissionPolicy, PermissionCache, PermissionError
 from trac.resource import (IResourceManager, Resource, ResourceNotFound,
@@ -818,7 +820,7 @@ class AttachmentXhrUploadTestCase(unittest.TestCase):
             with tempfile.NamedTemporaryFile('w+b',
                                              dir=self.env.path) as file_:
                 file_.write(b'data%d' % index)
-                file_.flush()
+                file_.seek(0)
                 upload = Mock(filename='inline.txt', file=file_)
                 args = {'action': 'new', 'attachment': upload,
                         'description': 'inline description' if not index
@@ -835,36 +837,216 @@ class AttachmentXhrUploadTestCase(unittest.TestCase):
         self.assertEqual('inline.txt', attachments[0].filename)
         self.assertEqual('inline description', attachments[0].description)
         self.assertEqual('joe', attachments[0].author)
+        with attachments[0].open() as f:
+            self.assertEqual(b'data1', f.read())
 
-    def test_replace_does_not_add_numbered_copy_if_delete_fails(self):
-        attachment = Attachment(self.env, 'parent_realm', 'parent_id')
-        attachment.description = 'original'
-        attachment.insert('notes.txt', io.BytesIO(b'old'), 3)
+    def _original_replacement_fixture(self):
+        original = Attachment(self.env, 'parent_realm', 'parent_id')
+        original.description = 'original'
+        original.author = 'joe'
+        original.insert('notes.txt', io.BytesIO(b'old'), 3)
+        return original
+
+    def _replacement_request(self, xhr):
+        upload = Mock(filename='notes.txt', file=io.BytesIO(b'new!'))
+        return self._make_request({'action': 'new', 'attachment': upload,
+                                   'description': 'replacement',
+                                   'author': 'alice', 'replace': 'on'}, xhr=xhr)
+
+    def _assert_original_unchanged(self, original):
+        saved = list(Attachment.select(self.env, 'parent_realm', 'parent_id'))
+        self.assertEqual(['notes.txt'], [a.filename for a in saved])
+        self.assertEqual(original.description, saved[0].description)
+        self.assertEqual(original.author, saved[0].author)
+        self.assertEqual(original.size, saved[0].size)
+        self.assertEqual(original.date, saved[0].date)
+        with saved[0].open() as f:
+            self.assertEqual(b'old', f.read())
+        self.assertEqual([os.path.basename(original.path)],
+                         os.listdir(os.path.dirname(original.path)))
+
+    def _assert_replacement_failed(self, req, xhr):
+        if xhr:
+            status, body = self._process(req)
+            self.assertTrue(status.startswith('400'), status)
+            self.assertFalse(body['ok'])
+        else:
+            module = AttachmentModule(self.env)
+            self.assertTrue(module.match_request(req))
+            with self.assertRaises(TracError):
+                module.process_request(req)
+
+    def test_replace_keeps_original_if_write_or_switch_fails(self):
+        original = self._original_replacement_fixture()
+        def write_fails(source, target):
+            target.write(b'partial')
+            raise OSError('synthetic write error')
+        for xhr in (True, False):
+            for point, failure in (
+                    ('trac.attachment.shutil.copyfileobj', write_fails),
+                    ('trac.attachment.os.fsync', OSError('disk full')),
+                    ('trac.attachment.os.replace', OSError('file busy'))):
+                with self.subTest(xhr=xhr, point=point):
+                    req = self._replacement_request(xhr)
+                    with unittest.mock.patch(point, side_effect=failure):
+                        self._assert_replacement_failed(req, xhr)
+                    self._assert_original_unchanged(original)
+
+    def test_replace_keeps_original_if_metadata_update_fails(self):
+        original = self._original_replacement_fixture()
+        execute = IterableCursor.execute
+
+        def fail_update(cursor, query, args=None):
+            if query.strip().startswith('UPDATE attachment'):
+                raise OSError('synthetic DB error')
+            return execute(cursor, query, args)
+
         for xhr in (True, False):
             with self.subTest(xhr=xhr):
-                upload = Mock(filename='notes.txt', file=io.BytesIO(b'new'))
-                req = self._make_request({'action': 'new', 'attachment': upload,
-                                          'replace': 'on'}, xhr=xhr)
-                with unittest.mock.patch('trac.attachment.os.unlink',
-                                         side_effect=OSError('file busy')):
-                    if xhr:
-                        status, body = self._process(req)
-                        self.assertTrue(status.startswith('400'), status)
-                        self.assertFalse(body['ok'])
-                        self.assertEqual('Could not delete attachment',
-                                         body['message'])
-                    else:
-                        module = AttachmentModule(self.env)
-                        self.assertTrue(module.match_request(req))
-                        with self.assertRaisesRegex(TracError,
-                                                    'Could not delete attachment'):
-                            module.process_request(req)
-                saved = list(Attachment.select(self.env, 'parent_realm',
-                                               'parent_id'))
-                self.assertEqual(['notes.txt'], [a.filename for a in saved])
-                self.assertEqual('original', saved[0].description)
-                with saved[0].open() as f:
-                    self.assertEqual(b'old', f.read())
+                with unittest.mock.patch.object(IterableCursor, 'execute',
+                                                fail_update):
+                    self._assert_replacement_failed(
+                        self._replacement_request(xhr), xhr)
+                self._assert_original_unchanged(original)
+
+    def test_replace_keeps_original_if_backup_fails(self):
+        original = self._original_replacement_fixture()
+        for xhr in (True, False):
+            with self.subTest(xhr=xhr):
+                with unittest.mock.patch('trac.attachment.os.link',
+                                         side_effect=OSError('no hard links')), \
+                        unittest.mock.patch('trac.attachment.shutil.copystat',
+                                            side_effect=OSError('disk full')):
+                    self._assert_replacement_failed(
+                        self._replacement_request(xhr), xhr)
+                self._assert_original_unchanged(original)
+
+    def test_replace_retains_original_if_commit_outcome_is_unknown(self):
+        original = self._original_replacement_fixture()
+        exit_transaction = TransactionContextManager.__exit__
+
+        # The commit completed, but its result could not be received. Do not
+        # put the old file over the newly committed metadata in this case.
+        def lose_commit_response(context, et, ev, tb):
+            exit_transaction(context, et, ev, tb)
+            if context.db is not None and et is None:
+                raise OSError('synthetic lost commit response')
+
+        with unittest.mock.patch.object(TransactionContextManager, '__exit__',
+                                        lose_commit_response):
+            status, body = self._process(self._replacement_request(True))
+        self.assertTrue(status.startswith('400'), status)
+        self.assertIn('Could not confirm replacement', body['message'])
+        saved = Attachment(self.env, 'parent_realm', 'parent_id', 'notes.txt')
+        self.assertEqual('replacement', saved.description)
+        self.assertEqual('alice', saved.author)
+        with saved.open() as f:
+            self.assertEqual(b'new!', f.read())
+        directory = os.path.dirname(saved.path)
+        recovery, = [os.path.join(directory, name)
+                     for name in os.listdir(directory)
+                     if name.startswith('.replace-')]
+        with open(os.path.join(recovery, 'original'), 'rb') as f:
+            self.assertEqual(b'old', f.read())
+        with open(os.path.join(recovery, 'metadata.json'), encoding='utf-8') as f:
+            metadata = json.load(f)
+        self.assertEqual('original', metadata['description'])
+        self.assertEqual('joe', metadata['author'])
+        self.assertEqual(3, metadata['size'])
+        self.assertEqual('notes.txt', metadata['filename'])
+
+    def test_replace_retains_recovery_if_commit_rolls_back(self):
+        original = self._original_replacement_fixture()
+        exit_transaction = TransactionContextManager.__exit__
+
+        def fail_commit(context, et, ev, tb):
+            if context.db is not None and et is None:
+                error = OSError('synthetic commit failure')
+                exit_transaction(context, OSError, error, None)
+                raise error
+            exit_transaction(context, et, ev, tb)
+
+        with unittest.mock.patch.object(TransactionContextManager, '__exit__',
+                                        fail_commit):
+            status, body = self._process(self._replacement_request(True))
+        self.assertTrue(status.startswith('400'), status)
+        self.assertIn('Could not confirm replacement', body['message'])
+        saved = Attachment(self.env, original.resource)
+        self.assertEqual(original.date, saved.date)
+        self.assertEqual(original.description, saved.description)
+        self.assertEqual(original.author, saved.author)
+        self.assertEqual(original.size, saved.size)
+        directory = os.path.dirname(saved.path)
+        recovery, = [os.path.join(directory, name)
+                     for name in os.listdir(directory)
+                     if name.startswith('.replace-')]
+        with open(os.path.join(recovery, 'original'), 'rb') as f:
+            self.assertEqual(b'old', f.read())
+        # The caller cannot tell whether commit occurred, so both versions
+        # are preserved, and no blind rollback of the file is attempted.
+        with saved.open() as f:
+            self.assertEqual(b'new!', f.read())
+
+    def test_replace_rejects_nested_transaction(self):
+        original = self._original_replacement_fixture()
+        replacement = Attachment(self.env, original.resource)
+        replacement.description = 'replacement'
+        with self.env.db_transaction:
+            with self.assertRaisesRegex(TracError,
+                                        'inside another database transaction'):
+                replacement._replace(original, io.BytesIO(b'new!'), 4)
+        self._assert_original_unchanged(original)
+
+    def test_replace_normal_form_success(self):
+        original = self._original_replacement_fixture()
+        module = AttachmentModule(self.env)
+        req = self._replacement_request(False)
+        self.assertTrue(module.match_request(req))
+        with self.assertRaises(RequestDone):
+            module.process_request(req)
+        self.assertTrue(req.status_sent[0].startswith('303') or
+                        req.status_sent[0].startswith('302'), req.status_sent)
+        saved = Attachment(self.env, original.resource)
+        self.assertEqual('replacement', saved.description)
+        self.assertEqual('alice', saved.author)
+        with saved.open() as f:
+            self.assertEqual(b'new!', f.read())
+
+    def test_replace_rejects_stale_record(self):
+        original = self._original_replacement_fixture()
+        stale = Attachment(self.env, original.resource)
+        self.env.db_transaction(
+            "UPDATE attachment SET time=time+1 WHERE type=%s AND id=%s "
+            "AND filename=%s", (stale.parent_realm, stale.parent_id,
+                                stale.filename))
+        updated = Attachment(self.env, original.resource)
+        replacement = Attachment(self.env, original.resource)
+        replacement.description = 'replacement'
+        with self.assertRaisesRegex(TracError, 'attachment changed'):
+            replacement._replace(stale, io.BytesIO(b'new!'), 4)
+        self._assert_original_unchanged(updated)
+
+    def test_replace_copy_fallback_and_listener_failure(self):
+        original = self._original_replacement_fixture()
+        listener = unittest.mock.Mock()
+        listener.attachment_deleted.side_effect = RuntimeError('listener error')
+        with unittest.mock.patch('trac.attachment.os.link',
+                                 side_effect=OSError('no hard links')), \
+                unittest.mock.patch.object(AttachmentModule,
+                                           'change_listeners', [listener]):
+            status, body = self._process(self._replacement_request(True))
+        self.assertTrue(status.startswith('200'), status)
+        self.assertTrue(body['ok'])
+        listener.attachment_deleted.assert_called_once()
+        listener.attachment_added.assert_called_once()
+        saved = Attachment(self.env, original.resource)
+        self.assertEqual('replacement', saved.description)
+        self.assertEqual('alice', saved.author)
+        self.assertEqual(4, saved.size)
+        with saved.open() as f:
+            self.assertEqual(b'new!', f.read())
+        self.assertEqual([os.path.basename(saved.path)],
+                         os.listdir(os.path.dirname(saved.path)))
 
     def test_replace_with_no_previous_file_and_normal_duplicate(self):
         for replace, expected in (('on', 'notes.txt'), ('', 'notes.2.txt')):

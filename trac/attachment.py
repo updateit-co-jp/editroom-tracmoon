@@ -17,9 +17,9 @@
 # Author: Jonas Borgström <jonas@edgewall.com>
 #         Christopher Lenz <cmlenz@gmx.de>
 
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from datetime import datetime
-from tempfile import TemporaryFile
+from tempfile import TemporaryFile, mkdtemp
 from zipfile import ZipFile, ZIP_DEFLATED
 import errno
 import hashlib
@@ -27,6 +27,7 @@ import json
 import os
 import re
 import shutil
+import stat
 
 from trac.admin import AdminCommandError, IAdminCommandProvider, PrefixList, \
                        console_datetime_format, get_dir_list
@@ -447,6 +448,7 @@ class AttachmentModule(Component):
             data['is_replace'] = req.args.get('replace')
             return data
 
+        old_attachment = None
         if req.args.get('replace'):
             try:
                 old_attachment = Attachment(self.env,
@@ -454,8 +456,7 @@ class AttachmentModule(Component):
             except ResourceNotFound:
                 pass  # No existing attachment; add the file normally.
             else:
-                # A failed deletion must not become a successful upload of
-                # an automatically numbered copy.
+                # Confirm replacement permission for the existing file.
                 req.perm(attachment.resource).require(
                     'ATTACHMENT_DELETE',
                     message=_("You don't have permission to replace the "
@@ -466,8 +467,10 @@ class AttachmentModule(Component):
                 if (not attachment.description.strip() and
                         old_attachment.description):
                     attachment.description = old_attachment.description
-                old_attachment.delete()
-        attachment.insert(filename, fileobj, filesize)
+        if old_attachment is not None:
+            attachment._replace(old_attachment, fileobj, filesize)
+        else:
+            attachment.insert(filename, fileobj, filesize)
 
         if not redirect:
             return None
@@ -902,6 +905,160 @@ class Attachment(object):
 
         if notify:
             self.notify_added()
+
+    def _replace(self, original, fileobj, size):
+        """Replace an existing attachment from an upload request.
+
+        Stage the upload on the same filesystem before touching the record.
+        Updating the matching record first serializes the file switch with
+        other DB-backed attachment changes. Retain the old file and metadata
+        until the transaction has definitely committed. Do not blindly
+        restore over a possibly committed or more recent update if the
+        outcome of commit is unknown.
+        """
+        if self.resource != original.resource:
+            raise TracError(_("The attachment changed while uploading. "
+                              "Reload and try again."))
+        path = self.path
+        if not self._is_valid_path(path):
+            raise TracError(_("Invalid attachment path"))
+
+        self.size = int(size)
+        self.date = datetime_now(utc)
+        if self.date == original.date:
+            # The conditional update must also change the revision marker.
+            self.date = from_utimestamp(to_utimestamp(original.date) + 1)
+
+        directory = os.path.dirname(path)
+        recovery = None
+        keep_recovery = False
+        try:
+            os.makedirs(directory, exist_ok=True)
+            recovery = mkdtemp(prefix='.replace-', dir=directory)
+            staged = os.path.join(recovery, 'new')
+            backup = os.path.join(recovery, 'original')
+            # Copy and close the staged upload before acquiring a DB lock.
+            # A write failure, even at flush/close, leaves the old file alone.
+            with open(staged, 'xb') as target:
+                shutil.copyfileobj(fileobj, target)
+                target.flush()
+                os.fsync(target.fileno())
+            if os.path.getsize(staged) != self.size:
+                raise TracError(_("Attachment upload size has changed."))
+
+            transaction = self.env.db_transaction
+            with transaction as db:
+                # Only the outer transaction commits. Do not remove recovery
+                # data while a calling plugin could still roll that back.
+                if transaction.db is None:
+                    raise TracError(_("Cannot replace attachment inside "
+                                      "another database transaction."))
+                with closing(db.cursor()) as cursor:
+                    cursor.execute("""
+                        UPDATE attachment
+                        SET description=%s, size=%s, time=%s, author=%s
+                        WHERE type=%s AND id=%s AND filename=%s
+                          AND COALESCE(time, 0)=%s
+                        """, (self.description, self.size,
+                              to_utimestamp(self.date), self.author,
+                              self.parent_realm, self.parent_id, self.filename,
+                              to_utimestamp(original.date)))
+                    if cursor.rowcount != 1:
+                        raise TracError(_("The attachment changed while "
+                                          "uploading. Reload and try again."))
+
+                # The stored file may already be missing on a damaged
+                # environment. Allow repairing that record, but never follow
+                # a link or try to replace a non-regular file.
+                try:
+                    mode = os.lstat(path).st_mode
+                except FileNotFoundError:
+                    had_original = False
+                else:
+                    had_original = True
+                    if not stat.S_ISREG(mode):
+                        raise TracError(_("Invalid attachment path"))
+                    os.chmod(staged, stat.S_IMODE(mode))
+                    try:
+                        os.link(path, backup)
+                    except OSError:
+                        # Some supported filesystems do not allow hard links.
+                        with open(path, 'rb') as source, \
+                                open(backup, 'xb') as saved:
+                            shutil.copyfileobj(source, saved)
+                            saved.flush()
+                            os.fsync(saved.fileno())
+                        shutil.copystat(path, backup)
+
+                # When commit fails or its outcome can't be established,
+                # preserve enough information to restore the previous
+                # version manually. Only explicitly named DB records are
+                # downloadable; the recovery directory is not an attachment.
+                with open(os.path.join(recovery, 'metadata.json'), 'x',
+                          encoding='utf-8') as manifest:
+                    json.dump(dict(realm=original.parent_realm,
+                                   id=original.parent_id,
+                                   filename=original.filename,
+                                   description=original.description,
+                                   size=original.size,
+                                   time=to_utimestamp(original.date),
+                                   author=original.author,
+                                   had_original=had_original,
+                                   new_time=to_utimestamp(self.date)),
+                              manifest, ensure_ascii=False)
+                    manifest.flush()
+                    os.fsync(manifest.fileno())
+
+                # If the atomic switch itself fails on a local filesystem,
+                # the original path is unchanged and the DB rolls back.
+                keep_recovery = True
+                try:
+                    os.replace(staged, path)
+                except OSError:
+                    # A failed local rename leaves the staged file in place.
+                    # On an ambiguous filesystem error keep the recovery data.
+                    if os.path.isfile(staged):
+                        keep_recovery = False
+                    raise
+                # No later operations may run before the DB commits.
+            keep_recovery = False
+        except Exception as e:
+            if keep_recovery:
+                self.env.log.error("Attachment replacement transaction has "
+                                   "an uncertain outcome for %s. Recovery "
+                                   "data retained at %s", self.title, recovery,
+                                   exc_info=True)
+                raise TracError(_("Could not confirm replacement of the "
+                                  "attachment. Contact the administrator "
+                                  "before retrying.")) from e
+            if isinstance(e, TracError):
+                raise
+            self.env.log.error("Could not replace attachment %s", self.title,
+                               exc_info=True)
+            raise TracError(_("Could not replace attachment")) from e
+        finally:
+            if recovery and not keep_recovery:
+                try:
+                    shutil.rmtree(recovery)
+                except OSError:
+                    self.env.log.warning("Could not clean up attachment "
+                                         "replacement directory %s", recovery,
+                                         exc_info=True)
+
+        self.env.log.info("Attachment replaced: %s by %s",
+                          self.title, self.author)
+        # Preserve the two existing listener events, but emit only for a
+        # committed replacement. A listener failure does not undo the upload
+        # or report it as failed. Let the remaining listeners run.
+        for listener in AttachmentModule(self.env).change_listeners:
+            for notify, attachment in ((listener.attachment_deleted, original),
+                                       (listener.attachment_added, self)):
+                try:
+                    notify(attachment)
+                except Exception:
+                    self.env.log.error("Attachment replacement listener "
+                                       "failed for %s", self.title,
+                                       exc_info=True)
 
     def notify_added(self):
         """Notify attachment listeners once the attachment is committed."""

@@ -42,3 +42,22 @@ original Trac, such as those from trac-hacks.org, whose scripts rely on them.
   ``get_*_date_picker()``.
 * ``insertNearReplyToDescription()`` and ``insertNearReplyToComment()`` in the
   ticket view expect a DOM node.
+
+Attachment replacement recovery
+-------------------------------
+
+Replacement uploads stage the new file before updating the existing attachment.
+If the database commit cannot be confirmed after the file has been switched,
+Trac keeps both versions and the old database metadata, and requests
+administrator assistance rather than reporting a successful upload or
+overwriting a potentially committed update.
+
+The server log identifies the retained ``.replace-*`` directory in the
+attachment's storage directory. It contains ``original`` (if the previous file
+existed) and ``metadata.json`` (the previous attachment record and attempted
+new timestamp). Stop writes to the affected Trac environment, back up both
+versions and the database, and compare the current attachment record with the
+manifest before deciding whether to keep the replacement or recover the old
+file and metadata. Only remove this recovery directory once the record and
+file content have been checked. An interrupted replacement may also leave
+such a directory behind. Do not expose these recovery files as web resources.
