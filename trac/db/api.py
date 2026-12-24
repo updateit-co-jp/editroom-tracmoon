@@ -57,6 +57,72 @@ class DbContextManager(object):
             return db.executemany(query, params)
 
 
+class _TransactionConnection(ConnectionWrapper):
+    """Writable view that also observes explicit db.commit()/rollback()."""
+
+    def __init__(self, db, log):
+        self._wrapped = db
+        self.log = db.log
+        self.readonly = False
+        self._transaction_log = log
+        self._callbacks = []
+        self._rollback_only = False
+
+    @property
+    def cnx(self):
+        return self._wrapped.cnx
+
+    def __getattr__(self, name):
+        return getattr(self._wrapped, name)
+
+    def on_completion(self, callback):
+        self._callbacks.append(callback)
+
+    def require_rollback(self):
+        self._rollback_only = True
+
+    def _finish(self, outcome):
+        callbacks, self._callbacks = self._callbacks, []
+        for callback in (callbacks if outcome == 'committed'
+                         else reversed(callbacks)):
+            try:
+                callback(outcome)
+            except Exception:
+                self._transaction_log.error("Transaction finalizer failed",
+                                            exc_info=True)
+
+    def rollback(self):
+        # Undo file changes while the transaction still holds its row locks.
+        self._finish('rollback')
+        self._rollback_only = False
+        self._wrapped.rollback()
+
+    def commit(self):
+        if self._rollback_only:
+            self.rollback()
+            raise TracError(_("Cannot commit after a transaction operation "
+                              "failed."))
+        if not self._callbacks:
+            return self._wrapped.commit()
+        try:
+            self._wrapped.commit()
+        except BaseException:
+            # Losing an acknowledgement is not proof of rollback. Reset the
+            # connection first; finalizers must check durable state before
+            # they may undo a potentially committed file change.
+            try:
+                self._wrapped.rollback()
+            except Exception:
+                self._transaction_log.error("Could not reset transaction",
+                                            exc_info=True)
+                self._finish('unverified')
+            else:
+                self._finish('check')
+            raise
+        else:
+            self._finish('committed')
+
+
 class TransactionContextManager(DbContextManager):
     """Transactioned Database Context Manager for retrieving a
     `~trac.db.util.ConnectionWrapper`.
@@ -66,25 +132,36 @@ class TransactionContextManager(DbContextManager):
     """
 
     def __enter__(self):
-        db = self.dbmgr._transaction_local.wdb  # outermost writable db
+        local = self.dbmgr._transaction_local
+        db = local.wdb
         if not db:
-            db = self.dbmgr._transaction_local.rdb  # reuse wrapped connection
+            db = local.rdb  # reuse wrapped connection
             if db:
                 db = ConnectionWrapper(db.cnx, db.log)
             else:
                 db = self.dbmgr.get_connection()
-            self.dbmgr._transaction_local.wdb = self.db = db
-        return db
+            local.wdb = self.db = _TransactionConnection(db, self.dbmgr.log)
+        return local.wdb
 
     def __exit__(self, et, ev, tb):
         if self.db:
-            self.dbmgr._transaction_local.wdb = None
-            if et is None:
-                self.db.commit()
+            local = self.dbmgr._transaction_local
+            local.wdb = None
+            participating = bool(self.db._callbacks or self.db._rollback_only)
+            try:
+                if et is None:
+                    self.db.commit()
+                else:
+                    self.db.rollback()
+            except BaseException:
+                # Nonparticipants historically retain a failed connection,
+                # e.g. to resolve the outcome of an attachment replacement.
+                if participating and not local.rdb:
+                    self.db.close()
+                raise
             else:
-                self.db.rollback()
-            if not self.dbmgr._transaction_local.rdb:
-                self.db.close()
+                if not local.rdb:
+                    self.db.close()
 
 
 class QueryContextManager(DbContextManager):

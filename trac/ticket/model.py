@@ -1204,13 +1204,6 @@ class Milestone(object):
 
         old = self._old.copy()
         with self.env.db_transaction as db:
-            if self.name != old['name']:
-                # Update milestone field in tickets
-                self.move_tickets(self.name, author, "Milestone renamed")
-                # Reparent attachments
-                Attachment.reparent_all(self.env, self.realm, old['name'],
-                                        self.realm, self.name)
-
             self.env.log.info("Updating milestone '%s'", old['name'])
             try:
                 db("""UPDATE milestone
@@ -1222,6 +1215,12 @@ class Milestone(object):
             except self.env.db_exc.IntegrityError:
                 raise ResourceExistsError(
                     _('Milestone "%(name)s" already exists.', name=self.name))
+            if self.name != old['name']:
+                # Update milestone field in tickets
+                self.move_tickets(self.name, author, "Milestone renamed")
+                # Reparent attachments
+                Attachment.reparent_all(self.env, self.realm, old['name'],
+                                        self.realm, self.name)
             self.checkin()
         # Fields need reset if renamed or completed/due changed
         TicketSystem(self.env).reset_ticket_fields()

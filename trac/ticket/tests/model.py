@@ -1330,6 +1330,25 @@ class MilestoneTestCase(unittest.TestCase):
         self.assertEqual('foo.txt', next(attachments).filename)
         self.assertRaises(StopIteration, next, attachments)
 
+    def test_duplicate_milestone_name_does_not_move_attachments(self):
+        self.env.db_transaction.executemany(
+            "INSERT INTO milestone (name) VALUES (%s)", [('Old',), ('Taken',)])
+        attachment = Attachment(self.env, 'milestone', 'Old')
+        attachment.insert('notes.txt', io.BytesIO(b'saved'), 5)
+        milestone = Milestone(self.env, 'Old')
+        milestone.name = 'Taken'
+        with self.assertRaises(ResourceExistsError):
+            milestone.update()
+        with Attachment(self.env, 'milestone', 'Old', 'notes.txt').open() as f:
+            self.assertEqual(b'saved', f.read())
+        self.assertFalse(list(Attachment.select(self.env, 'milestone',
+                                               'Taken')))
+        milestone.name = 'Available'
+        milestone.update()
+        with Attachment(self.env, 'milestone', 'Available',
+                        'notes.txt').open() as f:
+            self.assertEqual(b'saved', f.read())
+
     def test_rename_milestone_retarget_tickets(self):
         self.env.db_transaction("INSERT INTO milestone (name) VALUES ('Test')")
         tkt1 = self._insert_ticket(status='new', summary='Foo',
