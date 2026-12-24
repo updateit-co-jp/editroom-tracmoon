@@ -435,6 +435,10 @@ msgstr "%(filename)s を取り除く"
 msgid "Too many files selected for this ticket (maximum %(count)s)."
 msgstr "このチケットに添付できるファイルは %(count)s 件までです。"
 
+#, python-format
+msgid "Could not find a unique name for %(file)s."
+msgstr "「%(file)s」に重複しない名前を付けられませんでした。"
+
 msgid "Creating ticket and uploading attachments…"
 msgstr "チケットを作成し、ファイルを添付しています…"
 

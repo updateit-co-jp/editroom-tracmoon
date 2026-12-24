@@ -2449,6 +2449,84 @@ class TicketDraftAttachmentTestCase(unittest.TestCase):
             with Attachment(self.env, 'ticket', 1, name).open() as f:
                 self.assertEqual(raw, f.read())
 
+    def test_preview_and_save_images_without_duplicate_tags(self):
+        files = [('image.png', b'image'), ('photo (1).png', b'photo'),
+                 ('未参照.png', b'other'), ('notes.txt', b'notes')]
+        names = [name for name, _ in files]
+        text = "![](image.png)\n\n![](./photo%20%281%29.png)"
+        # Only the names (not bytes) are submitted for a preview.
+        req = self._request([], preview='1', draft_attachment_name=names,
+                            field_description=text)
+        template, data = self.module.process_request(req)
+        self.assertEqual('ticket_box.html', template)
+        desc = data['ticket']['description']
+        self.assertEqual(3, desc.count('[[Image('))
+        self.assertEqual(1, desc.count('[[Image(image.png, nolink)]]'))
+        self.assertEqual(1, desc.count('[[Image(./photo%20%281%29.png, nolink)]]'))
+        html = str(format_to_html(self.env, data['context'], desc))
+        for name in names[:-1]:
+            self.assertIn('data-trac-draft-image="%s"' % name, html)
+        self.assertNotIn('/raw-attachment/ticket/', html)
+        self._assert_nothing_saved()
+
+        result = self._post(files, draft_attachment_name=names,
+                            field_description=text)
+        self.assertTrue(result['ok'], result)
+        ticket = Ticket(self.env, 1)
+        self.assertEqual(desc, ticket['description'])
+        attachments = list(Attachment.select(self.env, 'ticket', 1))
+        self.assertCountEqual(names, [a.filename for a in attachments])
+        for attachment in attachments:
+            with attachment.open() as f:
+                self.assertEqual(dict(files)[attachment.filename], f.read())
+        req = MockRequest(self.env, authname='user1')
+        saved_html = str(format_to_html(self.env,
+                        web_context(req, ticket.resource), ticket['description']))
+        self.assertNotIn('data-trac-draft-image', saved_html)
+        self.assertEqual(3, saved_html.count('<img '))
+
+    def test_preview_and_save_wiki_selected_duplicate_names(self):
+        # Stable distinct names, even if the former first choice was removed.
+        names = ['same.2.png', '日本語 "photo"%22.png']
+        # Simulate the browser's multipart quote encoding.
+        files = [('same.2.png', b'second'),
+                 ('日本語 %22photo%22%22.png', b'quote')]
+        text = ('[[Image(same.2.png, nolink)]]\n\n'
+                '[[Image(./%E6%97%A5%E6%9C%AC%E8%AA%9E%20%22photo%22%2522.png, nolink)]]')
+        req = self._request([], preview='1', draft_attachment_name=names,
+                            field_description=text,
+                            field_description_format='wiki')
+        _, data = self.module.process_request(req)
+        desc = data['ticket']['description']
+        self.assertEqual(2, desc.count('[[Image('))
+        self._assert_nothing_saved()
+        result = self._post(files, draft_attachment_name=names,
+                            field_description=text,
+                            field_description_format='wiki')
+        self.assertTrue(result['ok'], result)
+        ticket = Ticket(self.env, 1)
+        self.assertEqual(desc, ticket['description'])
+        for name, raw in zip(names, (b'second', b'quote')):
+            with Attachment(self.env, 'ticket', 1, name).open() as f:
+                self.assertEqual(raw, f.read())
+
+    def test_preview_draft_names_do_not_bypass_permissions(self):
+        req = self._request([], preview='1', draft_attachment_name=['a.png'],
+                            field_description='![](a.png)')
+        original = PermissionCache._has_permission
+
+        def deny_attachment(perm, action, resource):
+            if action == 'ATTACHMENT_CREATE':
+                return False
+            return original(perm, action, resource)
+
+        with patch.object(PermissionCache, '_has_permission', deny_attachment):
+            _, data = self.module.process_request(req)
+            html = str(format_to_html(self.env, data['context'],
+                                     data['ticket']['description']))
+        self.assertNotIn('data-trac-draft-image', html)
+        self._assert_nothing_saved()
+
     def test_workflow_side_effect_failure_reports_created_ticket(self):
         saved = []
 
