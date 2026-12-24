@@ -2421,6 +2421,34 @@ class TicketDraftAttachmentTestCase(unittest.TestCase):
                         payloads[attachment.filename] = f.read()
                 self.assertEqual(dict(files), payloads)
 
+    def test_draft_names_must_match_file_count_and_be_unique_normal_names(self):
+        for names in (['a.png', 'b.png'], ['../a.png'], [' a.png '],
+                      ['a.png', 'a.png']):
+            with self.subTest(names=names):
+                result = self._post([('a.png', b'file')],
+                                    draft_attachment_name=names)
+                self.assertFalse(result['ok'])
+                self._assert_nothing_saved()
+
+    def test_save_draft_picker_authoritative_names(self):
+        # Browser multipart filenames escape quotes. Use the exact name
+        # the picker inserted in both editors and preserve the file bytes.
+        names = ['same.2.png', '日本語 "photo"%22.png']
+        files = [('same.2.png', b'second'),
+                 ('日本語 %22photo%22%22.png', b'quote')]
+        text = ('![](same.2.png)\n\n'
+                '![](./%E6%97%A5%E6%9C%AC%E8%AA%9E%20%22photo%22%2522.png)')
+        result = self._post(files, draft_attachment_name=names,
+                            field_description=text)
+        self.assertTrue(result['ok'], result)
+        ticket = Ticket(self.env, 1)
+        self.assertEqual(2, ticket['description'].count('[[Image('))
+        self.assertCountEqual(names, [a.filename for a in
+                                     Attachment.select(self.env, 'ticket', 1)])
+        for name, raw in zip(names, (b'second', b'quote')):
+            with Attachment(self.env, 'ticket', 1, name).open() as f:
+                self.assertEqual(raw, f.read())
+
     def test_workflow_side_effect_failure_reports_created_ticket(self):
         saved = []
 
