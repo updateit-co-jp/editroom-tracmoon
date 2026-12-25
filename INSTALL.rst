@@ -188,7 +188,7 @@ Other Python Packages
 
 - `Babel <http://babel.pocoo.org>`__, version >= 2.7.0, needed for
   localization support
-- `docutils <http://docutils.sourceforge.net>`__, version >= 0.16, for
+- `docutils <http://docutils.sourceforge.net>`__, version >= 0.23.1, for
   `WikiRestructuredText <https://trac.edgewall.org/wiki/WikiRestructuredText>`__.
 - `Pygments <http://pygments.org>`__, version >= 2.2, for `syntax
   highlighting <https://trac.edgewall.org/wiki/TracSyntaxColoring>`__.
