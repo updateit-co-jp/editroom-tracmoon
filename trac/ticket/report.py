@@ -746,7 +746,9 @@ class ReportModule(Component):
         page = []
         num_items = 0
         for idx, row in enumerate(rows):
-            if idx % 1000 == 0 and isinstance(perm, PermissionCache):
+            # Only rotate Trac's unmodified cache, never discard custom
+            # permission behavior installed on the request by a plugin.
+            if idx % 1000 == 0 and type(perm) is PermissionCache:
                 # Don't let the decisions on all of the rows pile up in the
                 # cache of the request.
                 perm = PermissionCache(perm.env, perm.username)

@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 from xml.etree import ElementTree
 
 import trac
-from trac.perm import PermissionSystem
+from trac.perm import PermissionCache, PermissionSystem
 from trac.resource import ResourceNotFound
 from trac.ticket.query import QueryModule
 from trac.ticket.report import Report, ReportModule
@@ -543,9 +543,12 @@ SELECT p.value AS __color__,
             self.assertRaises(HTTPBadRequest, self._process_request, req)
 
     def test_report_filters_rows_across_pages(self):
-        sql = ('WITH RECURSIVE t(id) AS (SELECT 1 UNION ALL '
-               'SELECT id + 1 FROM t WHERE id < 2500) '
-               'SELECT id AS ticket, id AS num FROM t ORDER BY id')
+        # Avoid a recursive CTE: database-specific recursion limits can be
+        # lower than the number of rows needed to exercise cache rotation.
+        with self.env.db_transaction as db:
+            db.cursor().executemany("INSERT INTO ticket (id) VALUES (%s)",
+                                    [(n,) for n in range(1, 2501)])
+        sql = 'SELECT id AS ticket, id AS num FROM ticket ORDER BY id'
         checked = []
 
         def check_permission(action, username, resource, perm):
@@ -571,6 +574,20 @@ SELECT p.value AS __color__,
                 self.assertEqual(list(range(1, 2501)), checked)
                 # The decisions on all rows aren't kept for the request
                 self.assertEqual({}, req.perm._cache)
+
+    def test_report_preserves_request_permission_subclass(self):
+        checked = []
+
+        class RecordingCache(PermissionCache):
+            def __call__(self, resource):
+                checked.append(resource.id)
+                return super().__call__(resource)
+
+        req = MockRequest(self.env, authname='reader')
+        req.perm = RecordingCache(self.env, req.authname)
+        self.report_module.execute_paginated_report(
+            req, 1, 'SELECT 1 AS ticket', {}, authorized_only=True)
+        self.assertEqual(['1'], checked)
 
     def test_value_error_from_get_var_args(self):
         req = MockRequest(self.env, path_info='/report/1')
