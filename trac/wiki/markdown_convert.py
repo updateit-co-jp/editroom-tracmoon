@@ -370,6 +370,10 @@ _HTML_CONTEXTS = {name: parents.split() for names, parents in (
 _HTML_ATTR_RE = re.compile(
     r"""\s+([^\s"'/>=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?""")
 _HTML_PARAGRAPH_START_RE = re.compile(r'\s*<p(?=\s|>)', re.I)
+_HTML_LINE_START_RE = re.compile(r'(?:^|\n)[ \t]*\Z')
+# An unclosed <p> at the start of a line can follow these elements.
+_HTML_BLOCKS = frozenset(_HTML_CONTEXTS['p']) | frozenset(
+    'dl form h1 h2 h3 h4 h5 h6 hr ol pre table ul'.split())
 # Start of the HTML blocks which last until their end marker instead of a
 # blank line, i.e. until the end of the text if the marker is missing.
 _HTML_OPEN_BLOCK_RES = tuple(
@@ -450,11 +454,22 @@ def _escape_literal_tags(sources, block=False):
     start = 0
     depths = dict.fromkeys(opened, 0)
     for end, source in zip(ends, sources):
-        # Only paragraph-led blocks imply a top-level unclosed <p>. A
-        # paragraph beginning with an unknown tag is still literal text.
+        # An unclosed top-level <p> is a paragraph in a block which starts
+        # with one, or at the start of a line in a block which starts with
+        # another block element. A paragraph beginning with an unknown tag
+        # is still literal text.
         paragraph_block = block and _HTML_PARAGRAPH_START_RE.match(source)
+        first = next((part for part in parts[start:end] if part[0].strip()),
+                     None)
+        html_block = block and first and first[1] and first[2] and \
+                     first[1].lstrip('/') in _HTML_BLOCKS
         out = []
+        previous = ''
         for text, name, formatting in parts[start:end]:
+            if html_block and name == 'p' and \
+                    _HTML_LINE_START_RE.search(previous):
+                paragraph_block = True
+            previous = text
             if name and not formatting:
                 formatting = (any(depths.get(parent)
                                   for parent in _HTML_CONTEXTS.get(name, ()))
@@ -546,8 +561,9 @@ class _HTMLFragment(HTMLParser):
                 alt = attrs.get('alt', '')
                 if _valid_image_src(src) and not re.search(r'[,()\[\]]', src):
                     yield ('img', src, alt, attrs.get('title', ''))
-                elif alt:
-                    yield ('t', alt)
+                elif alt or src:
+                    # Not an image in the wiki, but it must not vanish
+                    yield ('t', alt or src)
                 continue
             inner = list(self.inlines(children))
             if name in self._emphasis and _text_of(inner).strip():

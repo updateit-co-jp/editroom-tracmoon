@@ -434,6 +434,26 @@ class MarkdownConvertTestCase(unittest.TestCase):
         self.assertUnsupported(self.to_wiki, "<pre>text\n</style>\n\nrest",
                                'is not closed')
 
+    def test_unclosed_paragraph_after_html_block_element(self):
+        for md, wiki in (
+                ("<h1>T</h1>\n<p>one", "= T =\n\none\n"),
+                ("<h1>T</h1>\n<p>one\n<p>two", "= T =\n\none\n\ntwo\n"),
+                ("<h1>T</h1><p>one<p>two", "= T =\n\none\n\ntwo\n"),
+                ("<hr>\n<p>one", "----\n\none\n"),
+                ("<div>\n\na\n\n</div>\n<p>one", "a\n\none\n"),
+                ("<h1>T</h1>\nuse <p> here", "= T =\n\nuse <p> here\n"),
+                ("<hostname>\n<p> x", "<hostname> <p> x\n")):
+            with self.subTest(md=md):
+                self.assertEqual(wiki, self.to_wiki(md))
+
+    def test_html_image_which_is_not_supported_is_kept_as_text(self):
+        self.assertEqual("a photo one.png b\n",
+                         self.to_wiki('a <img src="photo one.png"> b'))
+        self.assertEqual("a x,y.png b\n",
+                         self.to_wiki('a <img src="x,y.png" alt=""> b'))
+        self.assertEqual("a Photo b\n",
+                         self.to_wiki('a <img src="x,y.png" alt="Photo"> b'))
+
     def test_html_element_spanning_blocks(self):
         self.assertEqual(
             "Title\n\n**text**\n",
