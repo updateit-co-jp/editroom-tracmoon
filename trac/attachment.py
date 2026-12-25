@@ -22,6 +22,7 @@ from datetime import datetime
 from tempfile import TemporaryFile, mkdtemp
 from zipfile import ZipFile, ZIP_DEFLATED
 import errno
+import filecmp
 import hashlib
 import json
 import os
@@ -741,16 +742,25 @@ class _AttachmentFileChange:
         except FileExistsError:
             raise
         except OSError:
-            with open(source, 'rb') as src, open(destination, 'xb') as dst:
+            _AttachmentFileChange._copy(source, destination)
+
+    @staticmethod
+    def _copy(source, destination):
+        with open(source, 'rb') as src, open(destination, 'xb') as dst:
+            try:
+                shutil.copyfileobj(src, dst)
+                dst.flush()
+                os.fsync(dst.fileno())
+                shutil.copystat(source, destination)
+            except BaseException:
+                created = os.fstat(dst.fileno())
+                dst.close()
                 try:
-                    shutil.copyfileobj(src, dst)
-                    dst.flush()
-                    os.fsync(dst.fileno())
-                    shutil.copystat(source, destination)
-                except BaseException:
-                    dst.close()
-                    os.unlink(destination)
-                    raise
+                    if os.path.samestat(created, os.lstat(destination)):
+                        os.unlink(destination)
+                except FileNotFoundError:
+                    pass
+                raise
 
     def stage(self, db):
         try:
@@ -779,7 +789,9 @@ class _AttachmentFileChange:
             raise
         db.on_completion(self.finish)
         if self.destination:
-            self._install(self.original, self.destination)
+            # Do not expose a hard link to the only recovery copy: a later
+            # in-place write to the destination must not change the original.
+            self._copy(self.original, self.destination)
             self.installed = os.lstat(self.destination)
 
     def finish(self, outcome):
@@ -806,18 +818,40 @@ class _AttachmentFileChange:
                     db.rollback()
             elif outcome != 'committed':
                 raise ValueError("Attachment transaction outcome unknown")
-            shutil.rmtree(self.recovery)
         except Exception:
-            self.env.log.error("Attachment recovery data retained at %s",
-                               self.recovery, exc_info=True)
+            self.env.log.error("Attachment recovery data for %r retained at %s",
+                               self.key, self.recovery, exc_info=True)
+            if outcome == 'rollback':
+                raise
+            return
+
+        # Once committed or restored, failure to remove the private backup
+        # is a housekeeping warning, not an uncertain transaction outcome.
+        try:
+            shutil.rmtree(self.recovery)
+        except OSError:
+            self.env.log.warning("Could not clean up attachment recovery "
+                                 "directory %s", self.recovery, exc_info=True)
 
     def _restore(self):
         os.makedirs(os.path.dirname(self.source), exist_ok=True)
+        if self.installed is not None:
+            try:
+                current = os.lstat(self.destination)
+                if (not os.path.samestat(self.installed, current) or
+                        self.installed.st_size != current.st_size or
+                        self.installed.st_mtime_ns != current.st_mtime_ns or
+                        not filecmp.cmp(self.original, self.destination,
+                                        shallow=False)):
+                    raise ValueError("Destination file changed since staging")
+            except (OSError, ValueError):
+                # Keep the conflict, but restore the source if free. Do not
+                # expose a hard link to the retained recovery original.
+                self._copy(self.original, self.source)
+                raise
+
         self._install(self.original, self.source)  # Never overwrite a file.
         if self.installed is not None:
-            current = os.lstat(self.destination)
-            if not os.path.samestat(self.installed, current):
-                raise ValueError("Destination file changed since staging")
             os.unlink(self.destination)
 
 

@@ -295,6 +295,9 @@ class AttachmentTestCase(unittest.TestCase):
             WikiPage(self.env, 'SomePage').rename('Changed')
         self._assert_files('Changed', files)
         self._assert_files('SomePage', {})
+        self.assertEqual(files, self._saved_rename_files())
+
+    def _saved_rename_files(self):
         saved = {}
         for root, dirs, names in os.walk(self.env.attachments_dir):
             if 'metadata.json' in names:
@@ -307,7 +310,106 @@ class AttachmentTestCase(unittest.TestCase):
                                  metadata['target'])
                 with open(os.path.join(root, 'original'), 'rb') as f:
                     saved[key[2]] = f.read()
-        self.assertEqual(files, saved)
+        return saved
+
+    def test_explicit_rollback_restores_remaining_attachments(self):
+        files = self._wiki_files()
+        source = Attachment(self.env, 'wiki', 'SomePage', 'two.txt').path
+        with self.env.db_transaction as db:
+            WikiPage(self.env, 'SomePage').rename('Changed')
+            # A file created at the old name must never be overwritten.
+            os.makedirs(os.path.dirname(source))
+            with open(source, 'xb') as f:
+                f.write(b'new file')
+            with self.assertRaisesRegex(TracError, 'recovery is incomplete'):
+                db.rollback()
+            self.assertTrue(WikiPage(self.env, 'SomePage').exists)
+            self.assertFalse(WikiPage(self.env, 'Changed').exists)
+            self._assert_files('SomePage', {**files, 'two.txt': b'new file'})
+        self.assertFalse(os.path.lexists(self._target_path('one.txt')))
+        with open(self._target_path('two.txt'), 'rb') as f:
+            self.assertEqual(files['two.txt'], f.read())
+        self.assertEqual({'two.txt': files['two.txt']},
+                         self._saved_rename_files())
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() != 0,
+                         'requires unprivileged POSIX directory permissions')
+    def test_explicit_rollback_permission_denied_preserves_every_original(self):
+        files = self._wiki_files()
+        source = Attachment(self.env, 'wiki', 'SomePage', 'one.txt').path
+        directory = os.path.dirname(source)
+        with self.env.db_transaction as db:
+            WikiPage(self.env, 'SomePage').rename('Changed')
+            os.makedirs(directory, mode=0o500)
+            try:
+                with self.assertRaisesRegex(TracError,
+                                            'recovery is incomplete') as cm:
+                    db.rollback()
+            finally:
+                os.chmod(directory, 0o700)
+            self.assertEqual(2, len(cm.exception.__cause__.exceptions))
+            self.assertTrue(WikiPage(self.env, 'SomePage').exists)
+            self.assertFalse(WikiPage(self.env, 'Changed').exists)
+            for name, data in files.items():
+                attachment = Attachment(self.env, 'wiki', 'SomePage', name)
+                with self.assertRaises(ResourceNotFound):
+                    attachment.open()
+                with open(self._target_path(name), 'rb') as f:
+                    self.assertEqual(data, f.read())
+        self.assertEqual(files, self._saved_rename_files())
+
+    def test_rollback_does_not_remove_changed_destination(self):
+        files = self._wiki_files()
+        dest = self._target_path('two.txt')
+        with self.env.db_transaction as db:
+            WikiPage(self.env, 'SomePage').rename('Changed')
+            # Even an in-place update of equal length and preserved mtime
+            # must neither alter the recovery original nor be unlinked.
+            st = os.stat(dest)
+            with open(dest, 'wb') as f:
+                f.write(b'modify')
+            os.utime(dest, ns=(st.st_atime_ns, st.st_mtime_ns))
+            with self.assertRaisesRegex(TracError, 'recovery is incomplete'):
+                db.rollback()
+        self._assert_files('SomePage', files)
+        self.assertFalse(os.path.lexists(self._target_path('one.txt')))
+        with open(dest, 'rb') as f:
+            self.assertEqual(b'modify', f.read())
+        source = Attachment(self.env, 'wiki', 'SomePage', 'two.txt').path
+        with open(source, 'wb') as f:
+            f.write(b'new source after rollback')
+        self.assertEqual({'two.txt': files['two.txt']},
+                         self._saved_rename_files())
+
+    def test_implicit_rollback_preserves_operation_error_and_cause(self):
+        files = self._wiki_files()
+        source = Attachment(self.env, 'wiki', 'SomePage', 'two.txt').path
+        original = ValueError('operation failed')
+        cause = KeyError('original cause')
+        with self.assertRaises(ValueError) as cm:
+            with self.env.db_transaction:
+                WikiPage(self.env, 'SomePage').rename('Changed')
+                os.makedirs(os.path.dirname(source))
+                with open(source, 'xb') as f:
+                    f.write(b'new file')
+                raise original from cause
+        self.assertIs(original, cm.exception)
+        self.assertIs(cause, cm.exception.__cause__)
+        self.assertTrue(any('recovery is incomplete' in note
+                            for note in getattr(cm.exception, '__notes__', ())))
+        self.assertTrue(WikiPage(self.env, 'SomePage').exists)
+        self.assertFalse(WikiPage(self.env, 'Changed').exists)
+        self.assertEqual({'two.txt': files['two.txt']},
+                         self._saved_rename_files())
+
+    def test_cleanup_failure_does_not_undo_committed_rename(self):
+        files = self._wiki_files()
+        with unittest.mock.patch('trac.attachment.shutil.rmtree',
+                                 side_effect=OSError('cleanup failed')):
+            WikiPage(self.env, 'SomePage').rename('Changed')
+        self._assert_files('Changed', files)
+        self._assert_files('SomePage', {})
+        self.assertEqual(files, self._saved_rename_files())
 
     def test_new_attachment(self):
         attachment = Attachment(self.env, 'ticket', 42)

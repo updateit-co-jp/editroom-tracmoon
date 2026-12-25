@@ -57,6 +57,10 @@ class DbContextManager(object):
             return db.executemany(query, params)
 
 
+class _RollbackFinalizerError(TracError):
+    """One or more rollback callbacks could not finish their work."""
+
+
 class _TransactionConnection(ConnectionWrapper):
     """Writable view that also observes explicit db.commit()/rollback()."""
 
@@ -83,19 +87,28 @@ class _TransactionConnection(ConnectionWrapper):
 
     def _finish(self, outcome):
         callbacks, self._callbacks = self._callbacks, []
+        failures = []
         for callback in (callbacks if outcome == 'committed'
                          else reversed(callbacks)):
             try:
                 callback(outcome)
-            except Exception:
+            except Exception as e:
                 self._transaction_log.error("Transaction finalizer failed",
                                             exc_info=True)
+                if outcome == 'rollback':
+                    failures.append(e)
+        if failures:
+            raise _RollbackFinalizerError(_(
+                "Rollback recovery is incomplete. See the server log for "
+                "details.")) from ExceptionGroup("Rollback finalizers", failures)
 
     def rollback(self):
         # Undo file changes while the transaction still holds its row locks.
-        self._finish('rollback')
-        self._rollback_only = False
-        self._wrapped.rollback()
+        try:
+            self._finish('rollback')
+        finally:
+            self._rollback_only = False
+            self._wrapped.rollback()
 
     def commit(self):
         if self._rollback_only:
@@ -152,7 +165,12 @@ class TransactionContextManager(DbContextManager):
                 if et is None:
                     self.db.commit()
                 else:
-                    self.db.rollback()
+                    try:
+                        self.db.rollback()
+                    except _RollbackFinalizerError as e:
+                        # Keep the original operation's type, traceback and
+                        # cause; report the secondary failure alongside it.
+                        ev.add_note(str(e))
             except BaseException:
                 # Nonparticipants historically retain a failed connection,
                 # e.g. to resolve the outcome of an attachment replacement.
