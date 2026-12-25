@@ -171,20 +171,26 @@ class RequestDispatcher(Component):
     max_urlencoded_body_size = IntOption('trac', 'max_urlencoded_body_size',
                                          DEFAULT_MAX_URLENCODED_BODY_SIZE,
         """Maximum size in bytes of a URL-encoded form submission body
-        (POST with `application/x-www-form-urlencoded`). A request whose
-        `Content-Length` exceeds this value is rejected with
-        `413 Request Entity Too Large` before the body is read. Form
-        submissions without a `Content-Length` are rejected with
-        `411 Length Required`. Must be a positive integer.
+        (POST with `application/x-www-form-urlencoded`). A declared
+        `Content-Length` above this limit is rejected before reading the
+        body. Without a length, a form submission requires a WSGI server
+        that signals the end of input; otherwise it receives HTTP 411.
+
+        For multipart forms, this setting limits the combined bytes of
+        text fields spooled to disk by the parser before Trac decodes
+        them. Text fields kept in memory and uploaded files do not count
+        toward this sum. Exceeding either limit returns HTTP 413.
+        Must be a positive integer.
         (''since 1.8.0'')""")
 
     max_multipart_body_size = IntOption('trac', 'max_multipart_body_size',
                                         DEFAULT_MAX_MULTIPART_BODY_SIZE,
         """Maximum size in bytes of a multipart form submission body
-        (POST with `multipart/form-data`), including uploaded attachments.
-        The limit for a single attachment is still set by
-        `[attachment] max_size`. Requests above this value are rejected
-        with `413 Request Entity Too Large` before the body is read.
+        (POST with `multipart/form-data`), including all text fields,
+        uploaded files and multipart encoding overhead. Requests above
+        this limit receive HTTP 413. This is separate from the limit on
+        spooled text fields (`[trac] max_urlencoded_body_size`) and the
+        per-file attachment limit (`[attachment] max_size`).
         Must be a positive integer. (''since 1.8.0'')""")
 
     restrict_frame_embedding = BoolOption('trac', 'restrict_frame_embedding',

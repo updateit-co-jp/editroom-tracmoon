@@ -1318,15 +1318,26 @@ class FormBodyLimitTestCase(unittest.TestCase):
             with self.assertRaises(exc):
                 req.arg_list
 
-    def test_multipart_large_text_fields_are_limited(self):
-        body = self._multipart_text_body((b'a', b'x' * 70000),
-                                         (b'b', b'x' * 70000))
-        for limit, accepted in ((140000, True), (139999, False)):
+    def test_multipart_limit_sums_only_spooled_text_fields(self):
+        # Ordinary mixed form: two long text fields, a short field and
+        # the attachment supplied by _multipart_text_body.
+        long_field = b'x' * 70000
+        body = self._multipart_text_body((b'a', long_field),
+                                         (b'summary', b'short'),
+                                         (b'b', long_field))
+        total = 2 * len(long_field)
+        for limit, accepted in ((total, True), (total - 1, False)):
             with self.subTest(limit=limit):
                 req, _stream = self._post(body, self._multipart_ctype())
                 req.max_urlencoded_body_size = limit
                 if accepted:
-                    self.assertEqual(3, len(req.arg_list))
+                    self.assertEqual('short', req.args['summary'])
+                    for name in ('a', 'b'):
+                        self.assertEqual(long_field.decode(), req.args[name])
+                    filename, stream, size = req.args.getfile('attachment')
+                    with stream:
+                        self.assertEqual(('a.txt', 4), (filename, size))
+                        self.assertEqual(b'file', stream.read())
                 else:
                     with self.assertRaises(HTTPRequestEntityTooLarge):
                         req.arg_list
