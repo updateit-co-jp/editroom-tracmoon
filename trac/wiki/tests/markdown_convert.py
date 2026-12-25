@@ -424,6 +424,16 @@ class MarkdownConvertTestCase(unittest.TestCase):
         self.assertEqual("**<host>** x\n", self.to_wiki("<b><host></b> x"))
         self.assertEqual("<host> x\n", self.to_wiki("<div><host> x</div>"))
 
+    def test_literal_html_block_boundaries(self):
+        self.assertEqual("<hostname> cp <p> <value>\n",
+                         self.to_wiki("<hostname>\ncp <p> <value>"))
+        self.assertEqual("one\n\ntwo\n", self.to_wiki("<p>one<p>two"))
+        text = '<img data-caption="an alt=x hint">'
+        self.assertEqual(text + "\n", self.to_wiki(text))
+        self.assertEqual("**" + text + "**\n", self.to_wiki("**" + text + "**"))
+        self.assertUnsupported(self.to_wiki, "<pre>text\n</style>\n\nrest",
+                               'is not closed')
+
     def test_html_element_spanning_blocks(self):
         self.assertEqual(
             "Title\n\n**text**\n",

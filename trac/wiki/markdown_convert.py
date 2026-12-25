@@ -365,13 +365,17 @@ _HTML_CONTEXTS = {name: parents.split() for names, parents in (
     ('area', 'map'), ('param', 'object'), ('source', 'audio picture video'),
     ('track', 'audio video'), ('base link meta', 'head'))
     for name in names.split()}
-_HTML_IMAGE_ATTR_RE = re.compile(r'(?:^|\s)(?:src|alt)\s*=', re.I)
+# Consume each whole attribute, including quoted values. A string like
+# title="an alt=x hint" is not an alt attribute.
+_HTML_ATTR_RE = re.compile(
+    r"""\s+([^\s"'/>=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?""")
+_HTML_PARAGRAPH_START_RE = re.compile(r'\s*<p(?=\s|>)', re.I)
 # Start of the HTML blocks which last until their end marker instead of a
 # blank line, i.e. until the end of the text if the marker is missing.
 _HTML_OPEN_BLOCK_RES = tuple(
     (re.compile(start, re.I), re.compile(end, re.I)) for start, end in (
-        (r'\s*<(?:script|pre|style|textarea)(?=[\s>]|$)',
-         r'</(?:script|pre|style|textarea)>'),
+        *((r'\s*<' + name + r'(?=[\s>]|$)', r'</' + name + '>')
+          for name in ('script', 'pre', 'style', 'textarea')),
         (r'\s*<!--', r'-->'), (r'\s*<\?', r'\?>'),
         (r'\s*<!\[CDATA\[', r'\]\]>'), (r'\s*<![a-zA-Z]', r'>')))
 
@@ -427,7 +431,8 @@ def _escape_literal_tags(sources, block=False):
             part[1] = name
             if name in _HTML_VOID:
                 part[2] = name in ('br', 'hr', 'wbr') or name == 'img' and \
-                          bool(_HTML_IMAGE_ATTR_RE.search(attrs))
+                          any(key.lower() in ('src', 'alt') and value
+                              for key, value in _HTML_ATTR_RE.findall(attrs))
             else:
                 opened.setdefault(name, []).append(part)
                 if name in ('script', 'style') and name not in no_raw_end:
@@ -444,13 +449,16 @@ def _escape_literal_tags(sources, block=False):
     result = []
     start = 0
     depths = dict.fromkeys(opened, 0)
-    for end in ends:
+    for end, source in zip(ends, sources):
+        # Only paragraph-led blocks imply a top-level unclosed <p>. A
+        # paragraph beginning with an unknown tag is still literal text.
+        paragraph_block = block and _HTML_PARAGRAPH_START_RE.match(source)
         out = []
         for text, name, formatting in parts[start:end]:
             if name and not formatting:
                 formatting = (any(depths.get(parent)
                                   for parent in _HTML_CONTEXTS.get(name, ()))
-                              or block and name == 'p')
+                              or paragraph_block and name == 'p')
             elif name and name not in _HTML_VOID:
                 if name.startswith('/'):
                     depths[name[1:]] -= 1
