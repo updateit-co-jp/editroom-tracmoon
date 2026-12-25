@@ -37,7 +37,8 @@ import importlib.util
 import re
 
 from trac.mimeview.api import Mimeview, ct_mimetype, get_pygments_renderer
-from trac.util.text import unquote_label
+from trac.util.html import escape
+from trac.util.text import shorten_line, unquote_label
 from trac.util.translation import _
 from trac.wiki.api import WikiSystem
 from trac.wiki.parser import WikiParser
@@ -335,12 +336,131 @@ def _get_md_parser():
     return _md_parser
 
 
-class _HTMLFragment(HTMLParser):
-    """Read embedded HTML as formatting and text, without emitting HTML."""
+# Tags are matched without allowing "<" in attributes, so that scanning stays
+# linear even for a text made of many incomplete tags.
+_HTML_TAG_RE = re.compile(
+    r"""<(/?)([a-zA-Z][^\s/<>"']*)((?:"[^"<]*"|'[^'<]*'|[^"'<>])*)>""")
+_HTML_DECLARATION_RE = re.compile(r'<[!?][^<>]*>')
+_HTML_VOID = frozenset(('area', 'base', 'br', 'col', 'embed', 'hr', 'img',
+                        'input', 'link', 'meta', 'param', 'source', 'track',
+                        'wbr'))
+_HTML_ELEMENTS = _HTML_VOID | frozenset("""
+    a abbr acronym address article aside audio b bdi bdo big blockquote body
+    button canvas caption center cite code colgroup data datalist dd del
+    details dfn dialog div dl dt em fieldset figcaption figure font footer
+    form h1 h2 h3 h4 h5 h6 head header hgroup html i iframe ins kbd label
+    legend li main map mark math menu meter nav noscript object ol optgroup
+    option output p picture pre progress q rp rt ruby s samp script search
+    section select slot small span strike strong style sub summary sup svg
+    table tbody td template textarea tfoot th thead time title tr tt u ul var
+    video""".split())
+# Their end tags are optional inside of another element.
+_HTML_OPTIONAL_END = frozenset(('caption', 'colgroup', 'dd', 'dt', 'li',
+                                'optgroup', 'option', 'p', 'rp', 'rt',
+                                'tbody', 'td', 'tfoot', 'th', 'thead', 'tr'))
+# Start of the HTML blocks which last until their end marker instead of a
+# blank line, i.e. until the end of the text if the marker is missing.
+_HTML_OPEN_BLOCK_RES = tuple(
+    (re.compile(start, re.I), re.compile(end, re.I)) for start, end in (
+        (r'\s*<(?:script|pre|style|textarea)(?=[\s>]|$)',
+         r'</(?:script|pre|style|textarea)>'),
+        (r'\s*<!--', r'-->'), (r'\s*<\?', r'\?>'),
+        (r'\s*<!\[CDATA\[', r'\]\]>'), (r'\s*<![a-zA-Z]', r'>')))
 
-    _void = frozenset(('area', 'base', 'br', 'col', 'embed', 'hr', 'img',
-                       'input', 'link', 'meta', 'param', 'source', 'track',
-                       'wbr'))
+
+def _escape_literal_tags(sources, block=False):
+    """Escape everything in the HTML `sources` that merely looks like markup.
+
+    `ssh <host>`, `List<String>` and `a <b and c> d` are read as inline HTML
+    by the Markdown parser. Only known elements which are complete are
+    formatting; any other tag is text, and must not vanish from it. The
+    sources are parts of the same document, so an element can start in one
+    of them and end in another. Comments are removed.
+    """
+    parts = []  # [text, name of the start tag, whether it is formatting]
+    opened = {}
+    ends = []
+    for source in sources:
+        pos = 0
+        last_comment_end = source.rfind('-->')
+        no_raw_end = set()
+        while True:
+            start = source.find('<', pos)
+            if start < 0:
+                parts.append([source[pos:], None, True])
+                break
+            parts.append([source[pos:start], None, True])
+            if source.startswith('<!--', start) and \
+                    last_comment_end >= start + 4:
+                pos = source.index('-->', start + 4) + 3
+                continue
+            if source.startswith('<![CDATA[', start):
+                end = source.find(']]>', start)
+                match = None
+                pos = end + 3 if end >= 0 else start + 1
+            else:
+                match = _HTML_TAG_RE.match(source, start)
+                literal = match or _HTML_DECLARATION_RE.match(source, start)
+                pos = literal.end() if literal else start + 1
+            part = [source[start:pos], None, False]
+            parts.append(part)
+            if not match:
+                continue
+            closing, name, attrs = match.groups()
+            name = name.lower()
+            if name not in _HTML_ELEMENTS:
+                continue
+            if closing:
+                if opened.get(name):
+                    opened[name].pop()[2] = part[2] = True
+                    part[1] = '/' + name
+                continue
+            part[1] = name
+            if name in _HTML_VOID:
+                # "cp <source> <dest>" isn't about media elements.
+                part[2] = name in ('br', 'hr', 'wbr') or \
+                          bool(attrs.strip(' /\t\n'))
+            elif attrs.endswith('/'):
+                part[2] = True
+            else:
+                opened.setdefault(name, []).append(part)
+                if name in ('script', 'style') and name not in no_raw_end:
+                    # Tags in there are neither formatting nor text.
+                    end = re.compile('</%s\\s*>' % name, re.I) \
+                          .search(source, pos)
+                    if end:
+                        parts.append([source[pos:end.start()], None, True])
+                        pos = end.start()
+                    else:
+                        no_raw_end.add(name)
+        ends.append(len(parts))
+
+    result = []
+    start = depth = 0
+    for end in ends:
+        out = []
+        for text, name, formatting in parts[start:end]:
+            if name and not formatting:
+                formatting = (depth > 0 and
+                              name in _HTML_OPTIONAL_END | _HTML_VOID or
+                              block and name == 'p')
+            elif name and name not in _HTML_VOID and \
+                    not text.endswith('/>'):
+                depth += -1 if name.startswith('/') else 1
+            out.append(text if formatting else
+                       escape(text, quotes=False))
+        result.append(''.join(out))
+        start = end
+    return result
+
+
+class _HTMLFragment(HTMLParser):
+    """Read embedded HTML as formatting and text, without emitting HTML.
+
+    The text must have been prepared by `_escape_literal_tags`.
+    """
+
+    _void = _HTML_VOID
     _discard = frozenset(('script', 'style', 'iframe', 'template'))
     _emphasis = {'b': 'b', 'strong': 'b', 'i': 'i', 'em': 'i', 's': 's',
                  'strike': 's', 'del': 's'}
@@ -535,6 +655,23 @@ class _MarkdownReader(object):
         if env.get('references', {}).keys() - used_references:
             _unsupported(_("Reference link definitions are not supported. "
                            "Use an inline link instead."))
+        html = [tok for tok in tokens if tok.type == 'html_block']
+        for tok in html:
+            for start, end in _HTML_OPEN_BLOCK_RES:
+                if start.match(tok.content) and not end.search(tok.content):
+                    # All of the following text belongs to this block.
+                    _unsupported(_("The HTML that starts with \"%(text)s\" is "
+                                   "not closed. Write it as code or close it.",
+                                   text=shorten_line(
+                                       tok.content.strip().split('\n')[0],
+                                       40)))
+        for tok, content in zip(html, _escape_literal_tags(
+                [tok.content for tok in html], block=True)):
+            if '<' in content or not content.strip():
+                tok.content = content
+            else:
+                # Not HTML at all, e.g. a line starting with "<hostname>"
+                tok.type = 'literal_block'
         blocks, idx = self._blocks(tokens, 0, None)
         return _norm_blocks(blocks, self.preserve)
 
@@ -587,6 +724,14 @@ class _MarkdownReader(object):
             elif ttype == 'html_block':
                 fragment = _HTMLFragment(tok.content)
                 blocks.extend(fragment.blocks(fragment.nodes))
+                idx += 1
+            elif ttype == 'literal_block':
+                for text in re.split(r'\n[ \t]*\n', tok.content):
+                    text = '\n'.join(line.lstrip()
+                                     for line in text.split('\n')).strip()
+                    if text:
+                        inline, = _get_md_parser().parseInline(text)
+                        blocks.append(('p', self._inlines(inline.children)))
                 idx += 1
             else:
                 _unsupported(_("Unsupported Markdown syntax: %(name)s",
@@ -657,6 +802,7 @@ class _MarkdownReader(object):
             options = type(parser.options)({**parser.options,
                                             'breaks': self.preserve})
             html = parser.renderer.renderInline(children, options, {})
+            html, = _escape_literal_tags([html])
             fragment = _HTMLFragment(html)
             return list(fragment.inlines(fragment.nodes))
         stack = [[]]

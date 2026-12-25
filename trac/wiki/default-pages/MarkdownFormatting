@@ -89,7 +89,9 @@ If the current draft can't be converted when you switch formats, Trac shows a wa
 
 === Pasted HTML
 
-Headings, paragraphs, emphasis, line breaks, links, images, lists, simple tables and code can be converted from HTML to Trac Wiki. For example, `<strong>Done</strong>` becomes `**Done**`. Other tags usually keep their visible text. Styling attributes and the contents of elements such as `script`, `style` and `iframe` are discarded. Use the preview to check how the converted text will look.
+Headings, paragraphs, emphasis, line breaks, links, images, lists, simple tables and code can be converted from HTML to Trac Wiki. For example, `<strong>Done</strong>` becomes `**Done**`. Other HTML elements usually keep their visible text. Styling attributes, comments and the contents of elements such as `script`, `style` and `iframe` are discarded.
+
+Anything else that looks like a tag stays in the text as it is: names that aren't HTML elements, such as `<hostname>` or `List<String>`, and elements without an end tag, such as `<title>`. To write about HTML itself, use code: {{{`<b>text</b>`}}}. Use the preview to check how the converted text will look.
 
 === Code blocks
 
@@ -100,6 +102,7 @@ A missing language, `text`, or an unknown language becomes a plain preformatted 
 The following can't be converted from Markdown:
 
  * unused reference link definitions;
+ * a comment, `<script>`, `<pre>` or similar HTML at the start of a line that is never closed;
  * links with a title, images that are links, images with a size or attributes, and image sources other than a web URL or an attachment name;
  * empty code blocks;
  * table cells that are aligned, tables whose rows have different numbers of cells;
