@@ -1844,8 +1844,9 @@ class TicketModule(Component):
         saved = []
         operation_error = None
         committing = False
+        transaction = self.env.db_transaction
         try:
-            with self.env.db_transaction:
+            with transaction:
                 try:
                     ticket.insert(notify=False)
                     req.perm(ticket.resource.child('attachment')).require(
@@ -1866,7 +1867,13 @@ class TicketModule(Component):
         except Exception as e:
             # Only a completed rollback proves it is safe to remove files.
             # Never delete possibly committed attachments on a commit error.
-            if committing or (operation_error is not None and e is not operation_error):
+            # Files left behind would block a retry, because SQLite assigns
+            # the id of the rolled back ticket again.
+            if committing:
+                if not Attachment.confirm_not_committed(self.env, transaction,
+                                                        saved):
+                    raise
+            elif operation_error is not None and e is not operation_error:
                 raise
             for attachment in saved:
                 dirpath = Attachment._get_path(

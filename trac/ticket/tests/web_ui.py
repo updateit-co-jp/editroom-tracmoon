@@ -15,6 +15,7 @@
 from datetime import datetime, timedelta
 import io
 import json
+import os
 from pathlib import Path
 from tempfile import mkdtemp
 import unittest
@@ -22,6 +23,7 @@ from unittest.mock import patch
 
 from trac.attachment import Attachment
 from trac.core import Component, TracError, implements
+from trac.db.api import TransactionContextManager
 from trac.mimeview.api import get_pygments_renderer
 from trac.notification.api import NotificationSystem
 from trac.perm import PermissionCache, PermissionError, PermissionSystem
@@ -2386,6 +2388,64 @@ class TicketDraftAttachmentTestCase(unittest.TestCase):
         self.assertEqual({'same.PNG': b'first', 'same.2.PNG': b'second',
                           'notes (rev1).txt': b'third', 'vector.svg': b'svg'},
                          payloads)
+
+    def _fail_commit(self, committed=False):
+        """Fail the first commit, before or after it takes effect."""
+        exit_transaction = TransactionContextManager.__exit__
+        failed = []
+
+        def fail_commit(context, et, ev, tb):
+            if context.db is None or et is not None or failed:
+                return exit_transaction(context, et, ev, tb)
+            failed.append(True)
+            if committed:
+                exit_transaction(context, et, ev, tb)
+            else:
+                context.dbmgr._transaction_local.wdb = None
+            raise OSError('synthetic commit failure')
+
+        return patch.object(TransactionContextManager, '__exit__', fail_commit)
+
+    def _stored_files(self):
+        return [name for _, _, names in os.walk(self.env.attachments_dir)
+                for name in names]
+
+    def test_create_can_be_retried_after_commit_failure(self):
+        files = [('image.png', b'first'), ('notes.txt', b'second')]
+        with self._fail_commit():
+            result = self._post(files)
+        self.assertEqual('500', self.status[:3])
+        self.assertFalse(result['ok'])
+        self.assertEqual([], self.env.db_query("SELECT id FROM ticket"))
+        self.assertEqual([], self.env.db_query("SELECT id FROM attachment"))
+        self.assertEqual([], self._stored_files())
+
+        result = self._post(files)
+        self.assertTrue(result['ok'], result)
+        (ticket_id,), = self.env.db_query("SELECT id FROM ticket")
+        payloads = {}
+        for attachment in Attachment.select(self.env, 'ticket', ticket_id):
+            with attachment.open() as stream:
+                payloads[attachment.filename] = stream.read()
+        self.assertEqual(dict(files), payloads)
+
+    def test_create_keeps_files_if_commit_response_is_lost(self):
+        req = self._request([('image.png', b'image')])
+        with self._fail_commit(committed=True), self.assertRaises(OSError):
+            self.module.process_request(req)
+        (ticket_id,), = self.env.db_query("SELECT id FROM ticket")
+        attachment = Attachment(self.env, 'ticket', ticket_id, 'image.png')
+        with attachment.open() as stream:
+            self.assertEqual(b'image', stream.read())
+
+    def test_create_keeps_files_if_rollback_cannot_be_confirmed(self):
+        req = self._request([('image.png', b'image')])
+        with self._fail_commit(), \
+                patch('trac.db.util.ConnectionWrapper.rollback', create=True,
+                      side_effect=OSError('connection lost')), \
+                self.assertRaises(OSError):
+            self.module.process_request(req)
+        self.assertEqual(1, len(self._stored_files()))
 
     def test_draft_image_references_only_count_actual_local_images(self):
         text = ('[[Image(ticket:2:local.png)]]\n'

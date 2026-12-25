@@ -1076,12 +1076,7 @@ class Attachment(object):
             # The connection may be reused below. End the failed transaction
             # first, in order not to read its own uncommitted update.
             # Return the connection as the transaction would have done.
-            if transaction.db.cnx is not None:
-                try:
-                    transaction.db.rollback()
-                finally:
-                    if not transaction.dbmgr._transaction_local.rdb:
-                        transaction.db.close()
+            self._end_failed_transaction(transaction)
             key = (self.parent_realm, self.parent_id, self.filename)
             with self.env.db_transaction as db:
                 # Lock the record until the file has been restored.
@@ -1103,6 +1098,47 @@ class Attachment(object):
             self.env.log.error("Could not verify or restore attachment %s",
                                self.title, exc_info=True)
         return restored
+
+    @staticmethod
+    def _end_failed_transaction(transaction):
+        """Roll back an outermost transaction whose commit failed, and return
+        its connection."""
+        if transaction.db.cnx is not None:
+            try:
+                transaction.db.rollback()
+            finally:
+                if not transaction.dbmgr._transaction_local.rdb:
+                    transaction.db.close()
+
+    @classmethod
+    def confirm_not_committed(cls, env, transaction, attachments):
+        """Return `True` only if the database confirms that none of the new
+        `attachments` was stored by the `transaction` whose commit failed.
+
+        Their files can then be removed. Finding no records isn't enough,
+        since a commit whose response was lost might still be in progress on
+        a database server. Inserting the same keys waits for it, and fails
+        if it succeeded. The inserted records are always rolled back.
+        """
+        if transaction.db is None:
+            return False  # The outer transaction hasn't ended yet.
+        try:
+            cls._end_failed_transaction(transaction)
+            with env.db_transaction as db:
+                for attachment in attachments:
+                    db("""INSERT INTO attachment (type, id, filename)
+                          VALUES (%s,%s,%s)
+                          """, (attachment.parent_realm, attachment.parent_id,
+                                attachment.filename))
+                # Nothing to commit, which could fail for the same reason.
+                db.rollback()
+        except env.db_exc.IntegrityError:
+            return False
+        except Exception:
+            env.log.error("Could not verify the failed creation of "
+                          "attachments", exc_info=True)
+            return False
+        return True
 
     def notify_added(self):
         """Notify attachment listeners once the attachment is committed."""
