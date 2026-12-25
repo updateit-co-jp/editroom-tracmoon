@@ -1275,6 +1275,48 @@ class FormBodyLimitTestCase(unittest.TestCase):
         req.max_urlencoded_body_size = 1
         self.assertEqual([('a', '1'), ('b', '2')], req.arg_list)
 
+    def _multipart_text_body(self, *fields):
+        return b''.join(
+            b'--' + self.boundary + b'\r\nContent-Disposition: form-data; '
+            b'name="' + name + b'"\r\n\r\n' + value + b'\r\n'
+            for name, value in fields) + \
+            self._multipart_body((b'attachment', b'a.txt', b'file'))
+
+    def test_multipart_large_text_field_is_text(self):
+        # More than 64 KiB, which the parser stores in a temporary file
+        for text in ('x' * 70000, '\u65e5\u672c\r\n' * 20000):
+            with self.subTest(text=text[:2]):
+                body = self._multipart_text_body(
+                    (b'summary', b'small'),
+                    (b'description', text.encode('utf-8')))
+                req, _stream = self._post(body, self._multipart_ctype())
+                self.assertEqual('small', req.args['summary'])
+                self.assertEqual(text, req.args['description'])
+                filename, fileobj, size = req.args.getfile('attachment')
+                self.assertEqual(('a.txt', 4), (filename, size))
+                self.assertEqual(b'file', fileobj.read())
+
+    def test_multipart_large_text_field_is_validated(self):
+        for value, exc in ((b'x' * 70000 + b'\x00', HTTPBadRequest),
+                           (b'x' * 70000 + b'\xff', HTTPBadRequest)):
+            body = self._multipart_text_body((b'description', value))
+            req, _stream = self._post(body, self._multipart_ctype())
+            with self.assertRaises(exc):
+                req.arg_list
+
+    def test_multipart_large_text_fields_are_limited(self):
+        body = self._multipart_text_body((b'a', b'x' * 70000),
+                                         (b'b', b'x' * 70000))
+        for limit, accepted in ((140000, True), (139999, False)):
+            with self.subTest(limit=limit):
+                req, _stream = self._post(body, self._multipart_ctype())
+                req.max_urlencoded_body_size = limit
+                if accepted:
+                    self.assertEqual(3, len(req.arg_list))
+                else:
+                    with self.assertRaises(HTTPRequestEntityTooLarge):
+                        req.arg_list
+
     def test_multipart_temp_files_are_closed_on_error(self):
         # The first part is larger than the parser's in-memory spool limit
         # (64 KiB), so it is stored in a temporary file. The second part has

@@ -673,9 +673,25 @@ if multipart:
                         for value in forms.getall(name):
                             _raise_if_null_bytes(value)
                             yield name, value
+                    text_size = 0
                     for name in files:
                         _raise_if_null_bytes(name)
                         for item in files.getall(name):
+                            if item.filename is None:
+                                # The parser returns a text field that is
+                                # too large for its memory buffer as a file
+                                # without a name.
+                                text_size += item.size
+                                if text_size > max_urlencoded_size:
+                                    raise HTTPRequestEntityTooLarge(
+                                        _("Form body exceeds the limit of "
+                                          "%(limit)s bytes.",
+                                          limit=max_urlencoded_size))
+                                value = item.value
+                                item.close()
+                                _raise_if_null_bytes(value)
+                                yield name, value
+                                continue
                             _raise_if_null_bytes(item.filename)
                             yield name, item
                 except:
