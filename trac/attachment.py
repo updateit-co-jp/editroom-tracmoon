@@ -717,6 +717,110 @@ class AttachmentModule(Component):
         return tag.a(label, class_='missing attachment')
 
 
+class _AttachmentFileChange:
+    """Keep original bytes private until the outer DB transaction finishes."""
+
+    def __init__(self, attachment, target=None):
+        self.env = attachment.env
+        self.key = (attachment.parent_realm, attachment.parent_id,
+                    attachment.filename)
+        self.stamp = to_utimestamp(attachment.date)
+        self.source = attachment.path
+        self.target = target
+        self.destination = (attachment._get_path(self.env.attachments_dir,
+                                                 *target) if target else None)
+        self.installed = None
+
+    @staticmethod
+    def _install(source, destination):
+        """Install without replacing any existing path, even on filesystems
+        that do not support hard links.
+        """
+        try:
+            os.link(source, destination)
+        except FileExistsError:
+            raise
+        except OSError:
+            with open(source, 'rb') as src, open(destination, 'xb') as dst:
+                try:
+                    shutil.copyfileobj(src, dst)
+                    dst.flush()
+                    os.fsync(dst.fileno())
+                    shutil.copystat(source, destination)
+                except BaseException:
+                    dst.close()
+                    os.unlink(destination)
+                    raise
+
+    def stage(self, db):
+        try:
+            mode = os.lstat(self.source).st_mode
+        except FileNotFoundError:
+            return  # Removing a record with a missing file is supported.
+        if not stat.S_ISREG(mode):
+            raise TracError(_("Invalid attachment path"))
+        # Sibling of the resource directory, which delete_all/reparent_all
+        # may already have removed by the time the outer transaction ends.
+        self.recovery = mkdtemp(prefix='.attachment-change-',
+                                dir=os.path.dirname(os.path.dirname(
+                                    self.source)))
+        self.original = os.path.join(self.recovery, 'original')
+        try:
+            with open(os.path.join(self.recovery, 'metadata.json'), 'x',
+                      encoding='utf-8') as manifest:
+                json.dump(dict(source=self.key, target=self.target,
+                               time=self.stamp), manifest, ensure_ascii=False)
+                manifest.flush()
+                os.fsync(manifest.fileno())
+            os.rename(self.source, self.original)
+        except BaseException:
+            if not os.path.lexists(self.original):
+                shutil.rmtree(self.recovery)
+            raise
+        db.on_completion(self.finish)
+        if self.destination:
+            self._install(self.original, self.destination)
+            self.installed = os.lstat(self.destination)
+
+    def finish(self, outcome):
+        try:
+            if outcome == 'rollback':
+                self._restore()
+            elif outcome == 'check':
+                # Observe and lock the pre-change row using a fresh DB
+                # transaction. Never clobber a subsequent change or infer
+                # the outcome from an exception type.
+                with self.env.db_transaction as db:
+                    where = ' WHERE type=%s AND id=%s AND filename=%s'
+                    db('UPDATE attachment SET time=time' + where, self.key)
+                    rows = db('SELECT COALESCE(time, 0) FROM attachment' +
+                              where, self.key)
+                    if ([t for t, in rows] != [self.stamp] or
+                            self.target and db('SELECT 1 FROM attachment' +
+                                               where, self.target)):
+                        raise ValueError("Attachment transaction outcome "
+                                         "not confirmed as rollback")
+                    self._restore()
+                    # Release the row lock without committing a no-op update
+                    # (a SQLite reader may still hold its original lock).
+                    db.rollback()
+            elif outcome != 'committed':
+                raise ValueError("Attachment transaction outcome unknown")
+            shutil.rmtree(self.recovery)
+        except Exception:
+            self.env.log.error("Attachment recovery data retained at %s",
+                               self.recovery, exc_info=True)
+
+    def _restore(self):
+        os.makedirs(os.path.dirname(self.source), exist_ok=True)
+        self._install(self.original, self.source)  # Never overwrite a file.
+        if self.installed is not None:
+            current = os.lstat(self.destination)
+            if not os.path.samestat(self.installed, current):
+                raise ValueError("Destination file changed since staging")
+            os.unlink(self.destination)
+
+
 class Attachment(object):
     """Represents an attachment (new or existing)."""
 
@@ -821,19 +925,25 @@ class Attachment(object):
         assert self.filename, "Cannot delete non-existent attachment"
 
         with self.env.db_transaction as db:
-            db("""
-                DELETE FROM attachment WHERE type=%s AND id=%s AND filename=%s
-                """, (self.parent_realm, self.parent_id, self.filename))
-            path = self.path
-            if os.path.isfile(path):
-                try:
-                    os.unlink(path)
-                except OSError as e:
-                    self.env.log.error("Failed to delete attachment "
-                                       "file %s: %s",
-                                       path,
-                                       exception_to_unicode(e, traceback=True))
-                    raise TracError(_("Could not delete attachment"))
+            with closing(db.cursor()) as cursor:
+                cursor.execute("""
+                    DELETE FROM attachment
+                    WHERE type=%s AND id=%s AND filename=%s
+                      AND COALESCE(time, 0)=%s
+                    """, (self.parent_realm, self.parent_id, self.filename,
+                          to_utimestamp(self.date)))
+                if cursor.rowcount != 1:
+                    raise TracError(_("The attachment changed. Reload and "
+                                      "try again."))
+            try:
+                _AttachmentFileChange(self).stage(db)
+            except Exception as e:
+                db.require_rollback()
+                if not isinstance(e, OSError):
+                    raise
+                self.env.log.error("Failed to stage attachment deletion %s",
+                                   self.path, exc_info=True)
+                raise TracError(_("Could not delete attachment")) from e
 
         self.env.log.info("Attachment removed: %s", self.title)
 
@@ -1166,10 +1276,15 @@ class Attachment(object):
         """Delete all attachments of a given resource.
         """
         attachment_dir = None
-        with env.db_transaction:
-            for attachment in cls.select(env, parent_realm, parent_id):
-                attachment_dir = os.path.dirname(attachment.path)
-                attachment.delete()
+        with env.db_transaction as db:
+            try:
+                for attachment in cls.select(env, parent_realm, parent_id):
+                    attachment_dir = os.path.dirname(attachment.path)
+                    attachment.delete()
+            except Exception:
+                if attachment_dir is not None:
+                    db.require_rollback()
+                raise
         if attachment_dir:
             try:
                 os.rmdir(attachment_dir)
@@ -1183,10 +1298,15 @@ class Attachment(object):
         """Reparent all attachments of a given resource to another resource.
         """
         attachment_dir = None
-        with env.db_transaction:
-            for attachment in list(cls.select(env, parent_realm, parent_id)):
-                attachment_dir = os.path.dirname(attachment.path)
-                attachment._move(new_realm, new_id)
+        with env.db_transaction as db:
+            try:
+                for attachment in list(cls.select(env, parent_realm, parent_id)):
+                    attachment_dir = os.path.dirname(attachment.path)
+                    attachment._move(new_realm, new_id)
+            except Exception:
+                if attachment_dir is not None:
+                    db.require_rollback()
+                raise
         if attachment_dir:
             try:
                 os.rmdir(attachment_dir)
@@ -1249,23 +1369,29 @@ class Attachment(object):
                               title=new_title))
 
         with self.env.db_transaction as db:
-            db("""UPDATE attachment SET type=%s, id=%s, filename=%s
-                  WHERE type=%s AND id=%s AND filename=%s
-                  """, (new_realm, new_id, new_filename,
-                        self.parent_realm, self.parent_id, self.filename))
-            dirname = os.path.dirname(new_path)
-            if not os.path.exists(dirname):
-                os.makedirs(dirname)
-            path = self.path
-            if os.path.isfile(path):
-                try:
-                    os.rename(path, new_path)
-                except OSError as e:
-                    self.env.log.error("Failed to move attachment file %s: %s",
-                                       path,
-                                       exception_to_unicode(e, traceback=True))
-                    raise TracError(_('Could not move attachment "%(title)s"',
-                                      title=self.title))
+            with closing(db.cursor()) as cursor:
+                cursor.execute("""UPDATE attachment
+                                  SET type=%s, id=%s, filename=%s
+                                  WHERE type=%s AND id=%s AND filename=%s
+                                    AND COALESCE(time, 0)=%s
+                               """, (new_realm, new_id, new_filename,
+                                     self.parent_realm, self.parent_id,
+                                     self.filename, to_utimestamp(self.date)))
+                if cursor.rowcount != 1:
+                    raise TracError(_("The attachment changed. Reload and "
+                                      "try again."))
+            try:
+                os.makedirs(os.path.dirname(new_path), exist_ok=True)
+                _AttachmentFileChange(self, (new_realm, new_id,
+                                            new_filename)).stage(db)
+            except Exception as e:
+                db.require_rollback()
+                if not isinstance(e, OSError):
+                    raise
+                self.env.log.error("Failed to stage attachment move %s",
+                                   self.path, exc_info=True)
+                raise TracError(_('Could not move attachment "%(title)s"',
+                                  title=self.title)) from e
 
         old_realm = self.parent_realm
         old_id = self.parent_id

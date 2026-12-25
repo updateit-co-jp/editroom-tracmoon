@@ -29,6 +29,7 @@ from trac.attachment import Attachment, AttachmentModule, \
                             IAttachmentChangeListener, LegacyAttachmentPolicy
 from trac.core import Component, ComponentMeta, implements, TracError
 from trac.db.api import TransactionContextManager
+from trac.db.pool import PooledConnection
 from trac.db.util import IterableCursor
 from trac.mimeview.api import Mimeview
 from trac.perm import IPermissionPolicy, PermissionCache, PermissionError
@@ -38,6 +39,7 @@ from trac.test import EnvironmentStub, Mock, MockRequest, makeSuite, mkdtemp
 from trac.util.datefmt import format_datetime, to_utimestamp, utc
 from trac.web.api import HTTPBadRequest, RequestDone
 from trac.web.chrome import Chrome
+from trac.wiki.model import WikiPage
 
 
 hashes = {
@@ -159,6 +161,153 @@ class AttachmentTestCase(unittest.TestCase):
 
     def tearDown(self):
         self.env.reset_db_and_disk()
+
+    def _wiki_files(self):
+        files = {'one.txt': b'first', 'two.txt': b'second'}
+        for name, data in files.items():
+            Attachment(self.env, 'wiki', 'SomePage').insert(
+                name, io.BytesIO(data), len(data))
+        return files
+
+    def _assert_files(self, page, files):
+        attachments = list(Attachment.select(self.env, 'wiki', page))
+        self.assertEqual(set(files), {a.filename for a in attachments})
+        for attachment in attachments:
+            with attachment.open() as f:
+                self.assertEqual(files[attachment.filename], f.read())
+
+    def _target_path(self, name):
+        return Attachment._get_path(self.env.attachments_dir, 'wiki',
+                                    'Changed', name)
+
+    def _interrupt_commit(self, committed):
+        first = True
+
+        def finish(connection):
+            nonlocal first
+            if first:
+                first = False
+                if committed:
+                    connection.cnx.commit()
+                raise OSError("simulated lost commit response")
+            return connection.cnx.commit()
+
+        return unittest.mock.patch.object(PooledConnection, 'commit',
+                                          finish, create=True)
+
+    def test_wiki_rename_failed_commit_restores_multiple_attachments(self):
+        files = self._wiki_files()
+        with self._interrupt_commit(False), self.assertRaises(OSError):
+            WikiPage(self.env, 'SomePage').rename('Changed')
+        self._assert_files('SomePage', files)
+        for name in files:
+            self.assertFalse(os.path.lexists(self._target_path(name)))
+        WikiPage(self.env, 'SomePage').rename('Changed')
+        self._assert_files('Changed', files)
+
+    def test_wiki_delete_failed_commit_restores_multiple_attachments(self):
+        files = self._wiki_files()
+        with self._interrupt_commit(False), self.assertRaises(OSError):
+            WikiPage(self.env, 'SomePage').delete()
+        self._assert_files('SomePage', files)
+        WikiPage(self.env, 'SomePage').delete()
+        self._assert_files('SomePage', {})
+
+    def test_rename_late_file_failure_rolls_back_earlier_files(self):
+        files = self._wiki_files()
+        rename = os.rename
+        calls = []
+
+        def fail_second(src, dst):
+            calls.append(src)
+            if len(calls) == 2:
+                raise OSError('injected disk error')
+            return rename(src, dst)
+
+        with unittest.mock.patch('trac.attachment.os.rename', fail_second), \
+                self.assertRaises(TracError):
+            WikiPage(self.env, 'SomePage').rename('Changed')
+        self.assertEqual(2, len(calls))
+        self._assert_files('SomePage', files)
+        for name in files:
+            self.assertFalse(os.path.lexists(self._target_path(name)))
+
+    def test_delete_late_file_failure_rolls_back_earlier_files(self):
+        files = self._wiki_files()
+        rename = os.rename
+        count = 0
+
+        def fail_second(src, dst):
+            nonlocal count
+            count += 1
+            if count == 2:
+                raise OSError('injected disk error')
+            return rename(src, dst)
+
+        with unittest.mock.patch('trac.attachment.os.rename', fail_second), \
+                self.assertRaises(TracError):
+            WikiPage(self.env, 'SomePage').delete()
+        self.assertEqual(2, count)
+        self._assert_files('SomePage', files)
+
+    def test_rollback_without_hard_links(self):
+        files = self._wiki_files()
+        with unittest.mock.patch('trac.attachment.os.link',
+                                 side_effect=OSError('unsupported')):
+            with self.assertRaises(ValueError):
+                with self.env.db_transaction:
+                    WikiPage(self.env, 'SomePage').rename('Changed')
+                    raise ValueError('outer transaction failed')
+        self._assert_files('SomePage', files)
+        for name in files:
+            self.assertFalse(os.path.lexists(self._target_path(name)))
+
+    def test_explicit_rollback_keeps_source_files(self):
+        files = self._wiki_files()
+        with self.env.db_transaction as db:
+            WikiPage(self.env, 'SomePage').delete()
+            db.rollback()
+        self._assert_files('SomePage', files)
+
+    def test_later_exception_does_not_undo_an_explicit_commit(self):
+        files = self._wiki_files()
+        with self.assertRaises(ValueError):
+            with self.env.db_transaction as db:
+                WikiPage(self.env, 'SomePage').rename('Changed')
+                db.commit()
+                raise ValueError('later operation failed')
+        self._assert_files('Changed', files)
+        self._assert_files('SomePage', {})
+
+    def test_caught_staging_failure_cannot_commit_record_change(self):
+        files = self._wiki_files()
+        with self.assertRaisesRegex(TracError, 'Cannot commit'):
+            with self.env.db_transaction:
+                with unittest.mock.patch('trac.attachment.os.rename',
+                                         side_effect=OSError('disk error')):
+                    with self.assertRaises(TracError):
+                        WikiPage(self.env, 'SomePage').delete()
+        self._assert_files('SomePage', files)
+
+    def test_lost_commit_response_keeps_recovery_and_committed_files(self):
+        files = self._wiki_files()
+        with self._interrupt_commit(True), self.assertRaises(OSError):
+            WikiPage(self.env, 'SomePage').rename('Changed')
+        self._assert_files('Changed', files)
+        self._assert_files('SomePage', {})
+        saved = {}
+        for root, dirs, names in os.walk(self.env.attachments_dir):
+            if 'metadata.json' in names:
+                with open(os.path.join(root, 'metadata.json'),
+                          encoding='utf-8') as f:
+                    metadata = json.load(f)
+                key = metadata['source']
+                self.assertEqual(['wiki', 'SomePage'], key[:2])
+                self.assertEqual(['wiki', 'Changed', key[2]],
+                                 metadata['target'])
+                with open(os.path.join(root, 'original'), 'rb') as f:
+                    saved[key[2]] = f.read()
+        self.assertEqual(files, saved)
 
     def test_new_attachment(self):
         attachment = Attachment(self.env, 'ticket', 42)

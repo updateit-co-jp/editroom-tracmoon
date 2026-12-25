@@ -749,6 +749,22 @@ Parent dir
 If you use a Trac parent env configuration and one of the plugins in one
 child does not work, none of the children will work.
 
+Recovering attachments after a failed move or deletion
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When the database outcome cannot be determined, Trac retains the original
+bytes and a readable ``metadata.json`` in a private ``.attachment-change-*``
+directory under the attachment storage. The log gives its path. This also
+allows an administrator to investigate an interruption between a filesystem
+change and database commit.
+
+Stop writers and back up both the database and the attachment storage before
+manual recovery. Compare the source and target named in the manifest with the
+current database records and export the affected attachments with
+``trac-admin attachment export``. Do not overwrite a newer file, assume that
+a lost commit acknowledgement means rollback, or delete an entire recovery
+directory until its contents are accounted for.
+
 .. _attachmentsnotmigrated:
 
 Attachments not migrated
