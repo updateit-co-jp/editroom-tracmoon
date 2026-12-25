@@ -60,15 +60,16 @@ Before upgrading an existing Trac environment, review the following changes:
   /path/to/htpasswd username``) and ensure the authentication dependencies
   passlib and bcrypt<4.1.0 are installed. This applies to Trac's own
   htpasswd verifier, not authentication delegated to a web server.
-* Form request bodies have separate limits: ``[trac]
-  max_urlencoded_body_size`` defaults to 8388608 bytes (8 MiB) and
-  ``[trac] max_multipart_body_size`` defaults to 134217728 bytes (128 MiB).
-  The latter is the entire multipart body including files and encoding
-  overhead, independent of the per-file ``[attachment] max_size``.
-  Requests exceeding a body limit receive HTTP 413. For installations
-  that intentionally allow larger uploads, review both relevant Trac
-  limits and any reverse-proxy limit, and set bounded values that account
-  for the total request size.
+* Form submissions have two size settings. ``[trac] max_urlencoded_body_size``
+  limits the complete URL-encoded body (default: 8388608 bytes, 8 MiB).
+  For multipart forms, the same setting limits only the combined bytes of
+  text fields spooled to disk by the parser. Text fields kept in memory
+  and uploaded files do not count toward that sum.
+  ``[trac] max_multipart_body_size`` limits the entire multipart body
+  (default: 134217728 bytes, 128 MiB), including all fields, files and
+  encoding overhead. Exceeding either setting returns HTTP 413.
+  For larger uploads, also check the per-file ``[attachment] max_size``
+  and the reverse-proxy limit.
 
 Test login, notification delivery and upload sizes in the migration
 rehearsal before restoring production access.
