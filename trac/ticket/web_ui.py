@@ -1870,8 +1870,8 @@ class TicketModule(Component):
             # Files left behind would block a retry, because SQLite assigns
             # the id of the rolled back ticket again.
             if committing:
-                if not Attachment.confirm_not_committed(self.env, transaction,
-                                                        saved):
+                if not Attachment.discard_uncommitted(self.env, transaction,
+                                                      saved):
                     raise
             elif operation_error is not None and e is not operation_error:
                 raise
@@ -1879,14 +1879,8 @@ class TicketModule(Component):
                 dirpath = Attachment._get_path(
                     self.env.attachments_dir, attachment.parent_realm,
                     attachment.parent_id, None)
-                if attachment.filename:
-                    try:
-                        os.unlink(attachment.path)
-                    except FileNotFoundError:
-                        pass
-                    except OSError:
-                        self.log.warning("Could not clean up attachment %s",
-                                         attachment.path, exc_info=True)
+                if attachment.filename and not committing:
+                    attachment.discard_file()
                 # Remove the directories only while they are empty.
                 for path in (dirpath, os.path.dirname(dirpath)):
                     try:
