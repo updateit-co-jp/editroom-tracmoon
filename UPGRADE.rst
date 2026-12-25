@@ -765,6 +765,13 @@ current database records and export the affected attachments with
 a lost commit acknowledgement means rollback, or delete an entire recovery
 directory until its contents are accounted for.
 
+Trac moves and deletes only attachments that are regular files. If an
+administrator replaced an individual attachment file with a symbolic link,
+moving or deleting that attachment, or renaming or deleting the resource it
+belongs to, fails with "Invalid attachment path" and changes nothing. Replace
+the link with a regular file that has the same name and content, then try
+again. Linking the whole attachment directory is not affected.
+
 .. _attachmentsnotmigrated:
 
 Attachments not migrated
