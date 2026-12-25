@@ -24,7 +24,7 @@ import re
 from trac.config import IntOption
 from trac.core import *
 from trac.db.api import get_column_names
-from trac.perm import IPermissionRequestor
+from trac.perm import IPermissionRequestor, PermissionCache
 from trac.resource import Resource, ResourceNotFound
 from trac.ticket.api import TicketSystem
 from trac.ticket.model import Report
@@ -589,6 +589,7 @@ class ReportModule(Component):
         chrome = Chrome(self.env)
         row_groups = []
         prev_group_value = None
+        row_resource = self._row_resource_getter(cols)
         for row_idx, result in enumerate(results):
             col_idx = 0
             cell_groups = []
@@ -618,7 +619,7 @@ class ReportModule(Component):
                         email_cells.append(cell)
                     cell_group.append(cell)
                 cell_groups.append(cell_group)
-            resource = self._row_resource(cols, result)
+            resource = row_resource(result)
             if resource.id is not None:
                 row['id'] = resource.id
             if email_cells:
@@ -701,21 +702,66 @@ class ReportModule(Component):
             return 'report_view.html', data, None
 
     @staticmethod
-    def _row_resource(cols, row):
-        realm = TicketSystem.realm
-        resource_id = parent_realm = parent_id = None
-        for col, value in zip(cols, row):
+    def _row_resource_getter(cols):
+        """Return a function which returns the resource of a report row.
+
+        If several columns specify the same property, the last one counts.
+        """
+        id_idx = realm_idx = parent_realm_idx = parent_id_idx = None
+        for idx, col in enumerate(cols):
+            name = col.strip('_')
             if col in ('ticket', 'id', '_id'):
-                resource_id = cell_value(value)
-            elif col.strip('_') == 'realm':
-                realm = cell_value(value)
-            elif col.strip('_') == 'parent_realm':
-                parent_realm = cell_value(value)
-            elif col.strip('_') == 'parent_id':
-                parent_id = cell_value(value)
-        parent = Resource(parent_realm, parent_id or '') \
-                 if parent_realm else None
-        return Resource(realm, resource_id, parent=parent)
+                id_idx = idx
+            elif name == 'realm':
+                realm_idx = idx
+            elif name == 'parent_realm':
+                parent_realm_idx = idx
+            elif name == 'parent_id':
+                parent_id_idx = idx
+
+        def value(row, idx):
+            return None if idx is None else cell_value(row[idx])
+
+        def row_resource(row):
+            realm = TicketSystem.realm if realm_idx is None else \
+                    value(row, realm_idx)
+            parent_realm = value(row, parent_realm_idx)
+            parent = Resource(parent_realm,
+                              value(row, parent_id_idx) or '') \
+                     if parent_realm else None
+            return Resource(realm, value(row, id_idx), parent=parent)
+
+        return row_resource
+
+    @classmethod
+    def _filter_authorized(cls, perm, cols, rows, paginated, limit, offset):
+        """Return the rows to show and the number of all visible rows.
+
+        Every row must be checked, as neither the number of hidden rows nor
+        their position may be disclosed. But the rows of the other pages
+        needn't be kept.
+        """
+        row_resource = cls._row_resource_getter(cols)
+        first = []
+        page = []
+        num_items = 0
+        for idx, row in enumerate(rows):
+            # Only rotate Trac's unmodified cache, never discard custom
+            # permission behavior installed on the request by a plugin.
+            if idx % 1000 == 0 and type(perm) is PermissionCache:
+                # Don't let the decisions on all of the rows pile up in the
+                # cache of the request.
+                perm = PermissionCache(perm.env, perm.username)
+            resource = row_resource(row)
+            if resource.realm.upper() + '_VIEW' in perm(resource):
+                if not paginated or num_items < limit:
+                    first.append(row)
+                if paginated and offset <= num_items < offset + limit:
+                    page.append(row)
+                num_items += 1
+        if paginated and num_items > limit:
+            return page, num_items
+        return first, num_items
 
     def execute_paginated_report(self, req, id, sql, args, limit=0, offset=0,
                                  authorized_only=False):
@@ -845,15 +891,8 @@ class ReportModule(Component):
             cols = get_column_names(cursor)
 
         if authorized_only:
-            visible_rows = []
-            for row in rows:
-                resource = self._row_resource(cols, row)
-                if resource.realm.upper() + '_VIEW' in req.perm(resource):
-                    visible_rows.append(row)
-            rows = visible_rows
-            num_items = len(rows)
-            if limit_offset is not None and num_items > limit:
-                rows = rows[offset:offset + limit]
+            rows, num_items = self._filter_authorized(
+                req.perm, cols, rows, limit_offset is not None, limit, offset)
 
         return cols, rows, num_items, missing_args, limit_offset
 
