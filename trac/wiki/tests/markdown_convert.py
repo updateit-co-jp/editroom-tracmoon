@@ -316,8 +316,8 @@ class MarkdownConvertTestCase(unittest.TestCase):
              "first\\\\\\\\second\n"),
             ("first\n<b>important</b>", "first **important**\n",
              "first\n**important**\n"),
-            ("List<String> example\nnext", "List example next\n",
-             "List example\nnext\n"),
+            ("List<String> example\nnext", "List<String> example next\n",
+             "List<String> example\nnext\n"),
             ("`List<String>`\n<b>next</b>", "`List<String>` **next**\n",
              "`List<String>`\n**next**\n"),
             ("first  \n<b>second</b>", "first\\\\\n**second**\n",
@@ -350,7 +350,8 @@ class MarkdownConvertTestCase(unittest.TestCase):
             self.to_wiki(text))
 
     def test_html_too_deeply_nested_is_reported(self):
-        self.assertUnsupported(self.to_wiki, '<div>' * 25 + 'x',
+        self.assertUnsupported(self.to_wiki,
+                               '<div>' * 25 + 'x' + '</div>' * 25,
                                'too many nested tags')
 
     def test_html_links_images_and_discarded_tags(self):
@@ -363,6 +364,119 @@ class MarkdownConvertTestCase(unittest.TestCase):
             "[https://example.org/ guide] label "
             "[[Image(photo.png, nolink, alt=Photo, title=Title)]]\n",
             self.to_wiki(text))
+
+    def test_text_that_looks_like_html_is_kept(self):
+        for text in ("ssh user@<hostname> -p <port>",
+                     "List<String> x = new ArrayList<Integer>();",
+                     "Map<String, List<T>> x",
+                     'File "<stdin>", line 1, in <module>',
+                     "a<b and c>d",
+                     "cp <source> <dest>",
+                     "<timeout>30</timeout>",
+                     "<MyButton onClick={go} /> x",
+                     "the <title> and <select> tags",
+                     "the <script> tag",
+                     "an <li> or </p>",
+                     "<?php echo 1; ?>",
+                     "<!DOCTYPE html>",
+                     "<![CDATA[x]]> y",
+                     "x <!-- y"):
+            with self.subTest(text=text):
+                self.assertEqual(text + "\n", self.to_wiki(text))
+                self.assertEqual(text + "\n",
+                                 self.to_wiki(self.to_md(text)))
+        self.assertEqual("= <title> tag =\n", self.to_wiki("# <title> tag"))
+        self.assertEqual("||= a =||\n|| <id> ||\n",
+                         self.to_wiki("| a |\n|---|\n| <id> |"))
+
+    def test_text_that_looks_like_html_is_kept_in_formatting(self):
+        for text in ("cp <source> <dest>", "read <input> next",
+                     "cp <input file> <output file>", "the <li> tag",
+                     "the <p> and <td> tags", "an <img> tag",
+                     "<Button /> or <Header/>", "<link rel> x",
+                     'the <input type="text"> field', "ssh <host>"):
+            for md, wiki in (("%s", "%s"), ("**%s**", "**%s**"),
+                             ("*%s*", "''%s''"), ("~~%s~~", "~~%s~~"),
+                             ("- a **%s**", " * a **%s**"),
+                             ("# x **%s**", "= x **%s** ="),
+                             ("<b>%s</b>", "**%s**"),
+                             ("<span>%s</span>", "%s")):
+                with self.subTest(text=text, markup=md):
+                    self.assertEqual(wiki % text + "\n",
+                                     self.to_wiki(md % text))
+
+    def test_html_tags_without_end_tag_in_their_context(self):
+        self.assertEqual(" * a\n * b\n",
+                         self.to_wiki("<ul><li>a<li>b</ul>"))
+        self.assertEqual("a\n\nb\n", self.to_wiki("<div><p>a<p>b</div>"))
+        self.assertEqual("x y\n", self.to_wiki(
+            "x <video><source src='a.webm'>y</video>"))
+        self.assertEqual("||= h =||\n|| c ||\n", self.to_wiki(
+            "<table><col><tr><th>h</th></tr><tr><td>c</td></tr></table>"))
+
+    def test_line_starting_with_literal_tag_is_a_paragraph(self):
+        self.assertEqual("<hostname> is **down**\n\nnext\n",
+                         self.to_wiki("<hostname>\nis **down**\n\nnext"))
+        self.assertEqual("<hostname>\nis **down**\n",
+                         self.to_wiki("<hostname>\nis **down**", True))
+
+    def test_literal_tag_inside_of_html(self):
+        self.assertEqual("**<host>** x\n", self.to_wiki("<b><host></b> x"))
+        self.assertEqual("<host> x\n", self.to_wiki("<div><host> x</div>"))
+
+    def test_literal_html_block_boundaries(self):
+        self.assertEqual("<hostname> cp <p> <value>\n",
+                         self.to_wiki("<hostname>\ncp <p> <value>"))
+        self.assertEqual("one\n\ntwo\n", self.to_wiki("<p>one<p>two"))
+        text = '<img data-caption="an alt=x hint">'
+        self.assertEqual(text + "\n", self.to_wiki(text))
+        self.assertEqual("**" + text + "**\n", self.to_wiki("**" + text + "**"))
+        self.assertUnsupported(self.to_wiki, "<pre>text\n</style>\n\nrest",
+                               'is not closed')
+
+    def test_unclosed_paragraph_after_html_block_element(self):
+        for md, wiki in (
+                ("<h1>T</h1>\n<p>one", "= T =\n\none\n"),
+                ("<h1>T</h1>\n<p>one\n<p>two", "= T =\n\none\n\ntwo\n"),
+                ("<h1>T</h1><p>one<p>two", "= T =\n\none\n\ntwo\n"),
+                ("<hr>\n<p>one", "----\n\none\n"),
+                ("<div>\n\na\n\n</div>\n<p>one", "a\n\none\n"),
+                ("<h1>T</h1>\nuse <p> here", "= T =\n\nuse <p> here\n"),
+                ("<h1>T</h1>\n<p>one\n</p>\nuse <p> here",
+                 "= T =\n\none\n\nuse <p> here\n"),
+                ("<p>one</p>\nuse <p> here", "one\n\nuse <p> here\n"),
+                ("<p>one</p>\n<p>two", "one\n\ntwo\n"),
+                ("<h1>T</h1>\n" + "<p>one\n" * 30,
+                 "= T =\n\n" + "\n".join(["one\n"] * 30)),
+                ("<hostname>\n<p> x", "<hostname> <p> x\n")):
+            with self.subTest(md=md):
+                self.assertEqual(wiki, self.to_wiki(md))
+
+    def test_html_image_which_is_not_supported_is_kept_as_text(self):
+        self.assertEqual("a photo one.png b\n",
+                         self.to_wiki('a <img src="photo one.png"> b'))
+        self.assertEqual("a x,y.png b\n",
+                         self.to_wiki('a <img src="x,y.png" alt=""> b'))
+        self.assertEqual("a Photo b\n",
+                         self.to_wiki('a <img src="x,y.png" alt="Photo"> b'))
+
+    def test_html_element_spanning_blocks(self):
+        self.assertEqual(
+            "Title\n\n**text**\n",
+            self.to_wiki("<details>\n<summary>Title</summary>\n\n"
+                         "**text**\n\n</details>"))
+
+    def test_html_comments_are_removed(self):
+        self.assertEqual("a b\n", self.to_wiki("a <!-- <x> --> b"))
+        self.assertEqual("text\n", self.to_wiki("<!-- a\n\nb -->\n\ntext"))
+
+    def test_unclosed_html_block_is_reported(self):
+        # The parser treats all of the following text as part of the block.
+        for text in ("<!-- note", "<script>", "<pre>", "<?php", "<![CDATA["):
+            with self.subTest(text=text):
+                self.assertUnsupported(self.to_wiki,
+                                       "before\n\n" + text + "\n\nafter",
+                                       'is not closed')
 
     def test_markdown_copied_with_html_remains_literal_in_code(self):
         text = "`<b>inline</b>`\n\n```\n<div>block</div>\n```"

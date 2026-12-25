@@ -7587,6 +7587,13 @@ msgstr ""
 msgid "Link labels must be plain text."
 msgstr ""
 
+#: trac/wiki/markdown_convert.py:690
+#, python-format
+msgid ""
+"The HTML that starts with \"%(text)s\" is not closed. Write it as code or "
+"close it."
+msgstr ""
+
 #: trac/wiki/markdown_convert.py:299
 msgid "Reference link definitions are not supported. Use an inline link instead."
 msgstr ""

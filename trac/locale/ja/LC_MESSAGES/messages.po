@@ -8061,6 +8061,13 @@ msgstr "リンク付き画像は変換できません。"
 msgid "Link labels must be plain text."
 msgstr "リンクのラベルには書式を指定できません。"
 
+#: trac/wiki/markdown_convert.py:690
+#, python-format
+msgid ""
+"The HTML that starts with \"%(text)s\" is not closed. Write it as code or "
+"close it."
+msgstr "「%(text)s」で始まる HTML が閉じられていません。コードとして書くか、閉じてください。"
+
 #: trac/wiki/markdown_convert.py:299
 msgid "Reference link definitions are not supported. Use an inline link instead."
 msgstr "参照リンクの定義は変換できません。インラインリンクを使ってください。"

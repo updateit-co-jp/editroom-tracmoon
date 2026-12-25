@@ -1590,6 +1590,16 @@ class MarkdownInputTestCase(unittest.TestCase):
         self.assertEqual("= Title =\n\n**bold** [ticket:1 l]\n",
                          Ticket(self.env, 1)['description'])
 
+    def test_create_with_markdown_keeps_text_like_tags(self):
+        req, data = self._create(
+            field_description="ssh <host>\n\n"
+                              "**cp <source> <dest>** and *<input> next*",
+            field_description_format='markdown')
+        self.assertIsNone(data)
+        self.assertEqual("ssh <host>\n\n"
+                         "**cp <source> <dest>** and ''<input> next''\n",
+                         Ticket(self.env, 1)['description'])
+
     def test_format_help_uses_existing_pages(self):
         req = MockRequest(self.env, locale=Mock(language='ja'))
         pages = self.module._get_format_help(req)
