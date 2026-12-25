@@ -442,6 +442,102 @@ class AttachmentTestCase(unittest.TestCase):
         with attachment.open() as stream:
             self.assertEqual(b'retry', stream.read())
 
+    def test_insert_failed_commit_removes_file_and_can_be_retried(self):
+        attachment = Attachment(self.env, 'ticket', 42)
+        with self._interrupt_commit(False), self.assertRaises(OSError):
+            attachment.insert('foo.txt', io.BytesIO(b'first'), 5)
+        self.assertIsNone(attachment.filename)
+        self.assertEqual([], os.listdir(attachment.path))
+        self.assertEqual([], list(Attachment.select(self.env, 'ticket', 42)))
+        attachment.insert('foo.txt', io.BytesIO(b'retry'), 5)
+        self.assertEqual('foo.txt', attachment.filename)
+        with attachment.open() as stream:
+            self.assertEqual(b'retry', stream.read())
+
+    def test_insert_lost_commit_response_keeps_stored_attachment(self):
+        attachment = Attachment(self.env, 'ticket', 42)
+        with self._interrupt_commit(True), \
+                unittest.mock.patch.object(attachment,
+                                           'notify_added') as notify:
+            with self.assertRaises(OSError):
+                attachment.insert('foo.txt', io.BytesIO(b'saved'), 5)
+            notify.assert_not_called()
+        saved, = Attachment.select(self.env, 'ticket', 42)
+        self.assertEqual('foo.txt', saved.filename)
+        with saved.open() as stream:
+            self.assertEqual(b'saved', stream.read())
+
+    def test_insert_lost_commit_response_keeps_later_attachment(self):
+        # The attachment is stored, but the response to the commit is lost.
+        # Before the cleanup, another request deletes it, and a third one
+        # creates the same name, either before the keys are reserved or
+        # (having only created its file yet) while they are.
+        end_transaction = Attachment._end_failed_transaction
+        discard_file = Attachment.discard_file
+
+        def delete():
+            Attachment(self.env, 'ticket', 42, 'foo.txt').delete()
+
+        def insert():
+            later = Attachment(self.env, 'ticket', 42)
+            later.insert('foo.txt', io.BytesIO(b'later upload'), 12)
+
+        def stored_before(transaction):
+            end_transaction(transaction)
+            delete()
+            insert()
+
+        def deleted_before(transaction):
+            end_transaction(transaction)
+            delete()
+
+        def created_meanwhile(attachment):
+            with open(attachment.path, 'xb') as f:
+                f.write(b'later upload')
+            discard_file(attachment)
+
+        with self.subTest('stored'):
+            attachment = Attachment(self.env, 'ticket', 42)
+            with self._interrupt_commit(True), \
+                    unittest.mock.patch.object(
+                        Attachment, '_end_failed_transaction',
+                        staticmethod(stored_before)), \
+                    self.assertRaises(OSError):
+                attachment.insert('foo.txt', io.BytesIO(b'first'), 5)
+            with Attachment(self.env, 'ticket', 42, 'foo.txt').open() as f:
+                self.assertEqual(b'later upload', f.read())
+            delete()
+        with self.subTest('created'):
+            attachment = Attachment(self.env, 'ticket', 42)
+            with self._interrupt_commit(True), \
+                    unittest.mock.patch.object(
+                        Attachment, '_end_failed_transaction',
+                        staticmethod(deleted_before)), \
+                    unittest.mock.patch.object(Attachment, 'discard_file',
+                                               created_meanwhile), \
+                    self.assertRaises(OSError):
+                attachment.insert('foo.txt', io.BytesIO(b'first'), 5)
+            name, = os.listdir(attachment.path)
+            with open(os.path.join(attachment.path, name), 'rb') as f:
+                self.assertEqual(b'later upload', f.read())
+
+    def test_insert_keeps_file_if_rollback_cannot_be_confirmed(self):
+        attachment = Attachment(self.env, 'ticket', 42)
+
+        @staticmethod
+        def unconfirmed(env, transaction, attachments):
+            Attachment._end_failed_transaction(transaction)
+            return False
+
+        with self._interrupt_commit(False), \
+                unittest.mock.patch.object(Attachment, 'discard_uncommitted',
+                                           unconfirmed):
+            with self.assertRaises(OSError):
+                attachment.insert('foo.txt', io.BytesIO(b'kept'), 4)
+        name, = os.listdir(attachment.path)
+        with open(os.path.join(attachment.path, name), 'rb') as stream:
+            self.assertEqual(b'kept', stream.read())
+
     def test_insert_exact_filename_collision_preserves_existing_file(self):
         first = Attachment(self.env, 'ticket', 42)
         first.insert('foo.txt', io.BytesIO(b'original'), 8)

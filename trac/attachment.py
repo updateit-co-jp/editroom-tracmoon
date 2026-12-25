@@ -988,8 +988,10 @@ class Attachment(object):
         if not os.access(dir, os.F_OK):
             os.makedirs(dir)
         path = None
+        inserted = False
+        transaction = self.env.db_transaction
         try:
-            with self.env.db_transaction as db:
+            with transaction as db:
                 filename, targetfile = self._create_unique_file(
                     dir, filename, exact_filename=exact_filename)
                 # Closing a buffered file can still fail. It must happen
@@ -1000,11 +1002,22 @@ class Attachment(object):
                        (self.parent_realm, self.parent_id, filename, self.size,
                         to_utimestamp(t), self.description, self.author))
                     shutil.copyfileobj(fileobj, targetfile)
+                self._file_stat = os.lstat(path)
                 self.filename = filename
                 self.env.log.info("New attachment: %s by %s", self.title,
                                   self.author)
+                inserted = True
         except Exception:
-            if path is not None:
+            # A failed commit is not proof of rollback. The record might have
+            # been stored, and must then keep its file.
+            if inserted:
+                if not self.discard_uncommitted(self.env, transaction,
+                                                [self]):
+                    self.env.log.error("Could not confirm that the "
+                                       "attachment %s was not stored. Its "
+                                       "file is kept at %s", self.title,
+                                       path, exc_info=True)
+            elif path is not None:
                 try:
                     os.unlink(path)
                 except OSError:
@@ -1221,14 +1234,20 @@ class Attachment(object):
                     transaction.db.close()
 
     @classmethod
-    def confirm_not_committed(cls, env, transaction, attachments):
-        """Return `True` only if the database confirms that none of the new
-        `attachments` was stored by the `transaction` whose commit failed.
+    def discard_uncommitted(cls, env, transaction, attachments):
+        """Remove the files of the new `attachments` only if the database
+        confirms that none of them is stored after the commit of their
+        `transaction` failed. Return whether that was confirmed.
 
-        Their files can then be removed. Finding no records isn't enough,
+        Finding no records isn't enough,
         since a commit whose response was lost might still be in progress on
         a database server. Inserting the same keys waits for it, and fails
         if it succeeded. The inserted records are always rolled back.
+
+        The files are removed while the keys are reserved. Another request
+        may nevertheless have stored and deleted the same names meanwhile,
+        and a new upload creates its file before it needs the key. So a file
+        is removed only if it is still the one written by `insert`.
         """
         if transaction.db is None:
             return False  # The outer transaction hasn't ended yet.
@@ -1240,6 +1259,8 @@ class Attachment(object):
                           VALUES (%s,%s,%s)
                           """, (attachment.parent_realm, attachment.parent_id,
                                 attachment.filename))
+                for attachment in attachments:
+                    attachment.discard_file()
                 # Nothing to commit, which could fail for the same reason.
                 db.rollback()
         except env.db_exc.IntegrityError:
@@ -1249,6 +1270,26 @@ class Attachment(object):
                           "attachments", exc_info=True)
             return False
         return True
+
+    def discard_file(self):
+        """Remove the file written by `insert`, unless it has been replaced
+        by the file of a later attachment."""
+        def identity(st):
+            # The inode number alone can be reused by a later file.
+            return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+        path = self.path
+        try:
+            if identity(os.lstat(path)) == identity(self._file_stat):
+                os.unlink(path)
+            else:
+                self.env.log.warning("Not removing %s, which belongs to a "
+                                     "later attachment", path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            self.env.log.warning("Could not clean up failed attachment %s",
+                                 path, exc_info=True)
 
     def notify_added(self):
         """Notify attachment listeners once the attachment is committed."""
