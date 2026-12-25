@@ -442,6 +442,48 @@ class AttachmentTestCase(unittest.TestCase):
         with attachment.open() as stream:
             self.assertEqual(b'retry', stream.read())
 
+    def test_insert_failed_commit_removes_file_and_can_be_retried(self):
+        attachment = Attachment(self.env, 'ticket', 42)
+        with self._interrupt_commit(False), self.assertRaises(OSError):
+            attachment.insert('foo.txt', io.BytesIO(b'first'), 5)
+        self.assertIsNone(attachment.filename)
+        self.assertEqual([], os.listdir(attachment.path))
+        self.assertEqual([], list(Attachment.select(self.env, 'ticket', 42)))
+        attachment.insert('foo.txt', io.BytesIO(b'retry'), 5)
+        self.assertEqual('foo.txt', attachment.filename)
+        with attachment.open() as stream:
+            self.assertEqual(b'retry', stream.read())
+
+    def test_insert_lost_commit_response_keeps_stored_attachment(self):
+        attachment = Attachment(self.env, 'ticket', 42)
+        with self._interrupt_commit(True), \
+                unittest.mock.patch.object(attachment,
+                                           'notify_added') as notify:
+            with self.assertRaises(OSError):
+                attachment.insert('foo.txt', io.BytesIO(b'saved'), 5)
+            notify.assert_not_called()
+        saved, = Attachment.select(self.env, 'ticket', 42)
+        self.assertEqual('foo.txt', saved.filename)
+        with saved.open() as stream:
+            self.assertEqual(b'saved', stream.read())
+
+    def test_insert_keeps_file_if_rollback_cannot_be_confirmed(self):
+        attachment = Attachment(self.env, 'ticket', 42)
+
+        @staticmethod
+        def unconfirmed(env, transaction, attachments):
+            Attachment._end_failed_transaction(transaction)
+            return False
+
+        with self._interrupt_commit(False), \
+                unittest.mock.patch.object(Attachment, 'confirm_not_committed',
+                                           unconfirmed):
+            with self.assertRaises(OSError):
+                attachment.insert('foo.txt', io.BytesIO(b'kept'), 4)
+        name, = os.listdir(attachment.path)
+        with open(os.path.join(attachment.path, name), 'rb') as stream:
+            self.assertEqual(b'kept', stream.read())
+
     def test_insert_exact_filename_collision_preserves_existing_file(self):
         first = Attachment(self.env, 'ticket', 42)
         first.insert('foo.txt', io.BytesIO(b'original'), 8)

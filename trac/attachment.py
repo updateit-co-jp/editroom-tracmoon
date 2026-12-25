@@ -988,8 +988,10 @@ class Attachment(object):
         if not os.access(dir, os.F_OK):
             os.makedirs(dir)
         path = None
+        inserted = False
+        transaction = self.env.db_transaction
         try:
-            with self.env.db_transaction as db:
+            with transaction as db:
                 filename, targetfile = self._create_unique_file(
                     dir, filename, exact_filename=exact_filename)
                 # Closing a buffered file can still fail. It must happen
@@ -1003,8 +1005,16 @@ class Attachment(object):
                 self.filename = filename
                 self.env.log.info("New attachment: %s by %s", self.title,
                                   self.author)
+                inserted = True
         except Exception:
-            if path is not None:
+            # A failed commit is not proof of rollback. The record might have
+            # been stored, and must then keep its file.
+            if inserted and not self.confirm_not_committed(
+                    self.env, transaction, [self]):
+                self.env.log.error("Could not confirm that the attachment %s "
+                                   "was not stored. Its file is kept at %s",
+                                   self.title, path, exc_info=True)
+            elif path is not None:
                 try:
                     os.unlink(path)
                 except OSError:
