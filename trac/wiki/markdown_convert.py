@@ -461,14 +461,19 @@ def _escape_literal_tags(sources, block=False):
         paragraph_block = block and _HTML_PARAGRAPH_START_RE.match(source)
         first = next((part for part in parts[start:end] if part[0].strip()),
                      None)
-        html_block = block and first and first[1] and first[2] and \
-                     first[1].lstrip('/') in _HTML_BLOCKS
+        html_block = paragraph_block or (block and first and first[1] and
+                                         first[2] and
+                                         first[1].lstrip('/') in _HTML_BLOCKS)
         out = []
         previous = ''
         for text, name, formatting in parts[start:end]:
             if html_block and name == 'p' and \
                     _HTML_LINE_START_RE.search(previous):
                 paragraph_block = True
+            elif name == '/p':
+                # A closed paragraph does not imply that a later inline
+                # placeholder is another HTML paragraph.
+                paragraph_block = False
             previous = text
             if name and not formatting:
                 formatting = (any(depths.get(parent)
@@ -519,7 +524,10 @@ class _HTMLFragment(HTMLParser):
         return node
 
     def handle_starttag(self, name, attrs):
-        if name == 'li':
+        if name == 'p':
+            # A new HTML paragraph implicitly closes the previous one.
+            self.handle_endtag('p')
+        elif name == 'li':
             # The end tag of an HTML list item is optional.
             for ancestor, *_rest in reversed(self._stack):
                 if ancestor in ('ul', 'ol'):

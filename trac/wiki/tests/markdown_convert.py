@@ -442,6 +442,12 @@ class MarkdownConvertTestCase(unittest.TestCase):
                 ("<hr>\n<p>one", "----\n\none\n"),
                 ("<div>\n\na\n\n</div>\n<p>one", "a\n\none\n"),
                 ("<h1>T</h1>\nuse <p> here", "= T =\n\nuse <p> here\n"),
+                ("<h1>T</h1>\n<p>one\n</p>\nuse <p> here",
+                 "= T =\n\none\n\nuse <p> here\n"),
+                ("<p>one</p>\nuse <p> here", "one\n\nuse <p> here\n"),
+                ("<p>one</p>\n<p>two", "one\n\ntwo\n"),
+                ("<h1>T</h1>\n" + "<p>one\n" * 30,
+                 "= T =\n\n" + "\n".join(["one\n"] * 30)),
                 ("<hostname>\n<p> x", "<hostname> <p> x\n")):
             with self.subTest(md=md):
                 self.assertEqual(wiki, self.to_wiki(md))
