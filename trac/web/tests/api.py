@@ -1148,18 +1148,12 @@ class FormBodyLimitTestCase(unittest.TestCase):
         body = self._multipart_body((b'attachment', b'ok.txt', b'1' * 90000))
         req, _stream = self._post(body, self._multipart_ctype(),
                                   content_length=str(len(body) + 50))
-        parse = web_api.multipart.parse_form_data
-        calls = []
-
-        def spy(*args, **kwargs):
-            calls.append(1)
-            return parse(*args, **kwargs)
-
-        with unittest.mock.patch.object(web_api.multipart,
-                                        'parse_form_data', spy):
+        with unittest.mock.patch.object(
+                web_api.multipart, 'MultipartParser',
+                wraps=web_api.multipart.MultipartParser) as parser:
             with self.assertRaises(HTTPBadRequest):
                 req.arg_list
-        self.assertEqual([], calls)
+        parser.assert_not_called()
 
     def test_structurally_broken_multipart_is_rejected_and_files_closed(self):
         # The body is fully received but the closing boundary is missing, and
@@ -1296,6 +1290,26 @@ class FormBodyLimitTestCase(unittest.TestCase):
                 self.assertEqual(('a.txt', 4), (filename, size))
                 self.assertEqual(b'file', fileobj.read())
 
+    def test_multipart_text_fields_keep_their_order(self):
+        long, short = 'x' * 70000, 'last'
+        for values in ((long, short), (short, long), (short, long, 'end'),
+                       (long, short, long)):
+            with self.subTest(sizes=[len(v) for v in values]):
+                body = self._multipart_text_body(
+                    *((b'step', v.encode()) for v in values))
+                req, _stream = self._post(body, self._multipart_ctype())
+                self.assertEqual(list(values), req.args.getlist('step'))
+                self.assertEqual(values[0], req.args.getfirst('step'))
+                self.assertEqual('a.txt', req.args.getfile('attachment')[0])
+
+    def test_multipart_without_boundary_is_rejected(self):
+        body = self._multipart_text_body((b'a', b'b'))
+        for ctype in ('multipart/form-data',
+                      self._multipart_ctype() + '; charset=unknown'):
+            req, _stream = self._post(body, ctype)
+            with self.assertRaises(HTTPBadRequest):
+                req.arg_list
+
     def test_multipart_large_text_field_is_validated(self):
         for value, exc in ((b'x' * 70000 + b'\x00', HTTPBadRequest),
                            (b'x' * 70000 + b'\xff', HTTPBadRequest)):
@@ -1325,17 +1339,15 @@ class FormBodyLimitTestCase(unittest.TestCase):
                                     (b'attachment', b'bad\x00.txt', b'two'))
         req, _stream = self._post(body, self._multipart_ctype())
         spooled_files = []
-        parse = web_api.multipart.parse_form_data
+        parser = web_api.multipart.MultipartParser
 
         def spy(*args, **kwargs):
-            forms, files = parse(*args, **kwargs)
-            spooled_files.extend(
-                item.file for item in files.getall('attachment')
-                if item.file is not None)
-            return forms, files
+            for part in parser(*args, **kwargs):
+                spooled_files.append(part.file)
+                yield part
 
         with unittest.mock.patch.object(web_api.multipart,
-                                        'parse_form_data', spy):
+                                        'MultipartParser', spy):
             with self.assertRaises(HTTPBadRequest):
                 req.arg_list
         self.assertEqual(2, len(spooled_files))

@@ -654,49 +654,48 @@ if multipart:
             # the parser never sees a short or failing stream.
             spool, length = _read_form_body(environ, max_multipart_size)
             try:
-                form_environ = dict(environ, **{
-                    'wsgi.input': spool, 'CONTENT_LENGTH': str(length)})
+                parts = []
                 try:
-                    # ignore_errors=False: a structurally invalid body is an
-                    # error, not a partial form to be processed
-                    forms, files = multipart.parse_form_data(
-                        form_environ, charset='utf-8', strict=False,
-                        ignore_errors=False)
+                    boundary = options.get('boundary')
+                    if not boundary:
+                        raise multipart.ParserError("Missing boundary")
+                    # A structurally invalid body is an error, not a partial
+                    # form to be processed. Don't use the parser's own
+                    # parse_form_data(), which returns text fields larger
+                    # than 64 KiB separately, as files without a name.
+                    for part in multipart.MultipartParser(
+                            spool, boundary, length,
+                            charset=options.get('charset', 'utf-8')):
+                        parts.append(part)
                 except multipart.MultipartError as e:
+                    for part in parts:
+                        part.close()
                     _release_unfinished_parts(e.__traceback__)
                     raise HTTPBadRequest(_("Invalid request arguments."))
-                items = [item for name in files
-                         for item in files.getall(name)]
+                texts = [part for part in parts if part.filename is None or
+                         not part.filename and part.is_buffered()]
+                files = [part for part in parts if part not in texts]
                 try:
-                    for name in forms:
-                        _raise_if_null_bytes(name)
-                        for value in forms.getall(name):
-                            _raise_if_null_bytes(value)
-                            yield name, value
-                    text_size = 0
-                    for name in files:
-                        _raise_if_null_bytes(name)
-                        for item in files.getall(name):
-                            if item.filename is None:
-                                # The parser returns a text field that is
-                                # too large for its memory buffer as a file
-                                # without a name.
-                                text_size += item.size
-                                if text_size > max_urlencoded_size:
-                                    raise HTTPRequestEntityTooLarge(
-                                        _("Form body exceeds the limit of "
-                                          "%(limit)s bytes.",
-                                          limit=max_urlencoded_size))
-                                value = item.value
-                                item.close()
-                                _raise_if_null_bytes(value)
-                                yield name, value
-                                continue
-                            _raise_if_null_bytes(item.filename)
-                            yield name, item
+                    large_size = sum(part.size for part in texts
+                                     if not part.is_buffered())
+                    if large_size > max_urlencoded_size:
+                        raise HTTPRequestEntityTooLarge(
+                            _("Form body exceeds the limit of %(limit)s "
+                              "bytes.", limit=max_urlencoded_size))
+                    # Keep the order of the fields with the same name
+                    for part in texts:
+                        value = part.value
+                        part.close()
+                        _raise_if_null_bytes(part.name)
+                        _raise_if_null_bytes(value)
+                        yield part.name, value
+                    for part in files:
+                        _raise_if_null_bytes(part.name)
+                        _raise_if_null_bytes(part.filename)
+                        yield part.name, part
                 except:
-                    for item in items:
-                        item.close()
+                    for part in parts:
+                        part.close()
                     raise
             finally:
                 spool.close()
