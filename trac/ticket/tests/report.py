@@ -542,6 +542,36 @@ SELECT p.value AS __color__,
                           side_effect=check_permission):
             self.assertRaises(HTTPBadRequest, self._process_request, req)
 
+    def test_report_filters_rows_across_pages(self):
+        sql = ('WITH RECURSIVE t(id) AS (SELECT 1 UNION ALL '
+               'SELECT id + 1 FROM t WHERE id < 2500) '
+               'SELECT id AS ticket, id AS num FROM t ORDER BY id')
+        checked = []
+
+        def check_permission(action, username, resource, perm):
+            self.assertEqual(('TICKET_VIEW', 'reader'), (action, username))
+            self.assertEqual(resource, perm._resource)
+            checked.append(int(resource.id))
+            return int(resource.id) % 3 != 0
+
+        visible = [n for n in range(1, 2501) if n % 3]
+        for limit, offset in ((100, 0), (100, 1600), (100, 700), (7, 3),
+                              (0, 0), (5000, 0)):
+            with self.subTest(limit=limit, offset=offset), \
+                    patch.object(PermissionSystem, 'check_permission',
+                                 side_effect=check_permission):
+                checked.clear()
+                req = MockRequest(self.env, authname='reader')
+                rows, num_items = self.report_module.execute_paginated_report(
+                    req, 1, sql, {}, limit, offset, authorized_only=True)[1:3]
+                expected = visible[offset:offset + limit] \
+                           if 0 < limit < len(visible) else visible
+                self.assertEqual(expected, [row[1] for row in rows])
+                self.assertEqual(len(visible), num_items)
+                self.assertEqual(list(range(1, 2501)), checked)
+                # The decisions on all rows aren't kept for the request
+                self.assertEqual({}, req.perm._cache)
+
     def test_value_error_from_get_var_args(self):
         req = MockRequest(self.env, path_info='/report/1')
         def get_var_args(req):
