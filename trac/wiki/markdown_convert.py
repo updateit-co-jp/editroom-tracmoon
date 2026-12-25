@@ -354,10 +354,18 @@ _HTML_ELEMENTS = _HTML_VOID | frozenset("""
     section select slot small span strike strong style sub summary sup svg
     table tbody td template textarea tfoot th thead time title tr tt u ul var
     video""".split())
-# Their end tags are optional inside of another element.
-_HTML_OPTIONAL_END = frozenset(('caption', 'colgroup', 'dd', 'dt', 'li',
-                                'optgroup', 'option', 'p', 'rp', 'rt',
-                                'tbody', 'td', 'tfoot', 'th', 'thead', 'tr'))
+# Tags that need no end tag are HTML only inside of these elements. Anywhere
+# else, even in emphasized text, "<source>" or "<li>" is a word.
+_HTML_CONTEXTS = {name: parents.split() for names, parents in (
+    ('li', 'ol ul menu'), ('dd dt', 'dl'), ('rp rt', 'ruby'),
+    ('caption col colgroup tbody td tfoot th thead tr', 'table'),
+    ('optgroup option', 'select datalist optgroup'),
+    ('p', 'article aside blockquote body dd details div footer header li '
+          'main section td th'),
+    ('area', 'map'), ('param', 'object'), ('source', 'audio picture video'),
+    ('track', 'audio video'), ('base link meta', 'head'))
+    for name in names.split()}
+_HTML_IMAGE_ATTR_RE = re.compile(r'(?:^|\s)(?:src|alt)\s*=', re.I)
 # Start of the HTML blocks which last until their end marker instead of a
 # blank line, i.e. until the end of the text if the marker is missing.
 _HTML_OPEN_BLOCK_RES = tuple(
@@ -372,8 +380,9 @@ def _escape_literal_tags(sources, block=False):
     """Escape everything in the HTML `sources` that merely looks like markup.
 
     `ssh <host>`, `List<String>` and `a <b and c> d` are read as inline HTML
-    by the Markdown parser. Only known elements which are complete are
-    formatting; any other tag is text, and must not vanish from it. The
+    by the Markdown parser. Only known elements which are complete, or whose
+    tag is valid at its place without an end tag, are formatting; any other
+    tag is text, and must not vanish from it. The
     sources are parts of the same document, so an element can start in one
     of them and end in another. Comments are removed.
     """
@@ -417,11 +426,8 @@ def _escape_literal_tags(sources, block=False):
                 continue
             part[1] = name
             if name in _HTML_VOID:
-                # "cp <source> <dest>" isn't about media elements.
-                part[2] = name in ('br', 'hr', 'wbr') or \
-                          bool(attrs.strip(' /\t\n'))
-            elif attrs.endswith('/'):
-                part[2] = True
+                part[2] = name in ('br', 'hr', 'wbr') or name == 'img' and \
+                          bool(_HTML_IMAGE_ATTR_RE.search(attrs))
             else:
                 opened.setdefault(name, []).append(part)
                 if name in ('script', 'style') and name not in no_raw_end:
@@ -436,17 +442,20 @@ def _escape_literal_tags(sources, block=False):
         ends.append(len(parts))
 
     result = []
-    start = depth = 0
+    start = 0
+    depths = dict.fromkeys(opened, 0)
     for end in ends:
         out = []
         for text, name, formatting in parts[start:end]:
             if name and not formatting:
-                formatting = (depth > 0 and
-                              name in _HTML_OPTIONAL_END | _HTML_VOID or
-                              block and name == 'p')
-            elif name and name not in _HTML_VOID and \
-                    not text.endswith('/>'):
-                depth += -1 if name.startswith('/') else 1
+                formatting = (any(depths.get(parent)
+                                  for parent in _HTML_CONTEXTS.get(name, ()))
+                              or block and name == 'p')
+            elif name and name not in _HTML_VOID:
+                if name.startswith('/'):
+                    depths[name[1:]] -= 1
+                else:
+                    depths[name] += 1
             out.append(text if formatting else
                        escape(text, quotes=False))
         result.append(''.join(out))

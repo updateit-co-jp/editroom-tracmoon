@@ -389,6 +389,31 @@ class MarkdownConvertTestCase(unittest.TestCase):
         self.assertEqual("||= a =||\n|| <id> ||\n",
                          self.to_wiki("| a |\n|---|\n| <id> |"))
 
+    def test_text_that_looks_like_html_is_kept_in_formatting(self):
+        for text in ("cp <source> <dest>", "read <input> next",
+                     "cp <input file> <output file>", "the <li> tag",
+                     "the <p> and <td> tags", "an <img> tag",
+                     "<Button /> or <Header/>", "<link rel> x",
+                     'the <input type="text"> field', "ssh <host>"):
+            for md, wiki in (("%s", "%s"), ("**%s**", "**%s**"),
+                             ("*%s*", "''%s''"), ("~~%s~~", "~~%s~~"),
+                             ("- a **%s**", " * a **%s**"),
+                             ("# x **%s**", "= x **%s** ="),
+                             ("<b>%s</b>", "**%s**"),
+                             ("<span>%s</span>", "%s")):
+                with self.subTest(text=text, markup=md):
+                    self.assertEqual(wiki % text + "\n",
+                                     self.to_wiki(md % text))
+
+    def test_html_tags_without_end_tag_in_their_context(self):
+        self.assertEqual(" * a\n * b\n",
+                         self.to_wiki("<ul><li>a<li>b</ul>"))
+        self.assertEqual("a\n\nb\n", self.to_wiki("<div><p>a<p>b</div>"))
+        self.assertEqual("x y\n", self.to_wiki(
+            "x <video><source src='a.webm'>y</video>"))
+        self.assertEqual("||= h =||\n|| c ||\n", self.to_wiki(
+            "<table><col><tr><th>h</th></tr><tr><td>c</td></tr></table>"))
+
     def test_line_starting_with_literal_tag_is_a_paragraph(self):
         self.assertEqual("<hostname> is **down**\n\nnext\n",
                          self.to_wiki("<hostname>\nis **down**\n\nnext"))
