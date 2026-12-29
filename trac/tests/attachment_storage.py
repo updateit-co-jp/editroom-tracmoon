@@ -26,6 +26,7 @@ from trac.attachment_storage import (
     row_state, stat_identity, storage_dir)
 from trac.config import ConfigurationError
 from trac.core import TracError
+from trac.db.api import DatabaseManager
 from trac.db.pool import PooledConnection
 from trac.env import Environment
 from trac.perm import PermissionError, PermissionSystem
@@ -337,6 +338,8 @@ class AttachmentStorageTestCase(unittest.TestCase):
         output = self._command('compress', '--dry-run')
         self.assertIn('CANDIDATE', output)
         self.assertIn('excluded', output)
+        self.assertIn('estimated_payload_savings=', output)
+        self.assertIn('measured_payload_savings=not measured', output)
         self.assertFalse(os.path.exists(storage_dir(self.env)))
         self.assertEqual(PAYLOAD, Path(a.path).read_bytes())
         self._command('compress', '--apply', '--limit', '1')
@@ -447,6 +450,34 @@ class AttachmentStorageTestCase(unittest.TestCase):
             (len(encoded),))
         with self.assertRaisesRegex(TracError, 'checksum mismatch'):
             self._fetch().open()
+
+    def test_schema_upgrade_leaves_legacy_bytes_and_record_unchanged(self):
+        path = os.path.join(self.env.path, 'old-schema')
+        old = Environment(path, create=True)
+        try:
+            page = WikiPage(old, 'Legacy')
+            page.text = 'fixture'
+            page.save('tester', '')
+            old.config.set('attachment', 'compression_enabled', 'false')
+            a = Attachment(old, 'wiki', 'Legacy')
+            a.insert('original.txt', io.BytesIO(PAYLOAD), len(PAYLOAD))
+            file_path = a.path
+            row = old.db_query("SELECT * FROM attachment")
+            old.db_transaction("DROP TABLE attachment_storage")
+            DatabaseManager(old).set_database_version(46)
+        finally:
+            old.shutdown()
+        new = Environment(path)
+        try:
+            self.assertTrue(new.needs_upgrade())
+            self.assertTrue(new.upgrade())
+            self.assertEqual(row, new.db_query("SELECT * FROM attachment"))
+            self.assertEqual([], new.db_query("SELECT * FROM attachment_storage"))
+            a = Attachment(new, 'wiki', 'Legacy', 'original.txt')
+            self.assertEqual(file_path, a.path)
+            self.assertEqual(PAYLOAD, Path(a.path).read_bytes())
+        finally:
+            new.shutdown()
 
     def test_fail_stop_reverse_and_hotcopy(self):
         path = os.path.join(self.env.path, 'persistent-fixture')

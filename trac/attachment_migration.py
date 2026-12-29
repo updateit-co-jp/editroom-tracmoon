@@ -11,8 +11,9 @@ from tempfile import mkstemp
 
 from trac.admin import AdminCommandError
 from trac.attachment_storage import (
-    AttachmentCompression, Stored, StorageTransition, compress_candidate,
-    decode, pending_journals, plain_hash, preserve_stat, reconcile,
+    AttachmentCompression, StorageTransition, compress_candidate,
+    decode, estimate_compressed_size, pending_journals, plain_hash,
+    preserve_stat, reconcile,
     remove_owned, row_state, set_record, skip_reason, stat_identity,
     storage_dir, sync_dir)
 from trac.core import TracError
@@ -151,7 +152,7 @@ def convert(env, reverse, args):
              "all writers must be stopped for --apply" %
              ('APPLY' if apply else 'DRY RUN', direction, policy[0], policy[1]))
     total = eligible = changed = skipped = errors = logical = physical = 0
-    peak = savings = 0
+    peak = savings = estimated_savings = 0
     with _maintenance_lock(env) if apply else nullcontext():
         if pending_journals(env):
             raise AdminCommandError("Attachment storage recovery is pending; "
@@ -189,9 +190,13 @@ def convert(env, reverse, args):
                 required = _temporary_bytes(a.size, reverse)
                 peak = max(peak, required)
                 if not apply:
+                    estimate = (a.size if reverse else
+                                estimate_compressed_size(a.path, a.storage_key,
+                                                         a.size, policy[1]))
+                    estimated_savings += old_id[2] - estimate
                     printout("CANDIDATE %r logical=%d stored=%d "
-                             "temporary<=%d bytes (estimate)" %
-                             (key, a.size, old_id[2], required))
+                             "estimated_stored=%d temporary<=%d bytes (estimate)" %
+                             (key, a.size, old_id[2], estimate, required))
                 else:
                     if required > shutil.disk_usage(env.attachments_dir).free:
                         raise TracError("Insufficient temporary storage capacity")
@@ -225,9 +230,12 @@ def convert(env, reverse, args):
                     break  # don't proceed past an unverified state
         printout("scanned=%d/%d eligible=%d converted=%d skipped=%d "
                  "errors=%d logical_bytes=%d stored_bytes=%d "
-                 "temporary_peak_estimate=%d measured_payload_savings=%s" %
+                 "temporary_peak_estimate=%d estimated_payload_savings=%s "
+                 "measured_payload_savings=%s" %
                  (total, len(keys), eligible, changed, skipped, errors,
-                  logical, physical, peak, savings if apply else 'not measured'))
+                  logical, physical, peak,
+                  'not estimated' if apply else estimated_savings,
+                  savings if apply else 'not measured'))
     if errors:
         raise AdminCommandError("Attachment conversion has errors; "
                                 "inspect the report and retained originals.")
@@ -258,5 +266,25 @@ def recover(env, args):
             if orphans:
                 printout("Unreferenced storage files (retained, inspect after "
                          "reconciling all manifests): %r" % sorted(orphans))
+        # A fail-stop before journaling a reverse conversion can leave a
+        # private raw stage alongside a still-valid compressed generation.
+        # Legacy replacement recovery dirs are also diagnostic only here.
+        for parent, dirs, files in os.walk(env.attachments_dir,
+                                           followlinks=False):
+            for name in list(dirs):
+                if name.startswith('.replace-') or \
+                        name.startswith('.attachment-change-'):
+                    printout("Retained recovery directory (inspect): %r" %
+                             os.path.relpath(os.path.join(parent, name),
+                                             env.attachments_dir))
+                    dirs.remove(name)
+                elif name == '.zstd-storage' or os.path.islink(
+                        os.path.join(parent, name)):
+                    dirs.remove(name)
+            for name in files:
+                if name.startswith('.zstd-reverse-'):
+                    printout("Retained reverse staging file (inspect): %r" %
+                             os.path.relpath(os.path.join(parent, name),
+                                             env.attachments_dir))
     if errors:
         raise AdminCommandError("Some recovery records need manual inspection.")

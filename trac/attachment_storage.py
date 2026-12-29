@@ -11,6 +11,7 @@ or magic bytes are used to guess the storage format.
 """
 from dataclasses import dataclass
 import hashlib
+import io
 import json
 import os
 import re
@@ -225,6 +226,50 @@ def preserve_stat(path, info):
     os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
 
 
+def _compression_options(zstd, level, size):
+    return {
+        zstd.CompressionParameter.compression_level: level,
+        zstd.CompressionParameter.window_log: min(
+            WINDOW_LOG, max(10, (size-1).bit_length()),
+            20 if level <= 3 else 23 if level <= 10 else
+            25 if level <= 19 else WINDOW_LOG),
+        zstd.CompressionParameter.checksum_flag: 1,
+    }
+
+
+def _metadata_overhead(key):
+    return 256 + sum(len(part.encode('utf-8')) for part in key)
+
+
+def estimate_compressed_size(source_path, key, size, level):
+    """Measure compression output in a counting sink, without writing data.
+
+    Includes a conservative DB metadata allowance in the acceptance check,
+    but cannot predict filesystem allocation or DB growth.
+    """
+    class Counter(io.RawIOBase):
+        count = 0
+
+        def writable(self):
+            return True
+
+        def write(self, buffer):
+            self.count += len(buffer)
+            return len(buffer)
+
+    zstd = require_zstd()
+    counter = Counter()
+    with checked_open(source_path) as source:
+        before = os.fstat(source.fileno())
+        with zstd.open(counter, 'wb', options=_compression_options(
+                zstd, level, size)) as writer:
+            copy_hash(source, size, writer)
+        if identity(os.lstat(source_path)) != identity(before):
+            raise TracError(_("Attachment changed during compression estimate"))
+    return (counter.count if counter.count + _metadata_overhead(key) < size
+            else size)
+
+
 def _write_generation(env, source_path, key, size, level):
     """Create a durable candidate, verify decompressed hash and size.
 
@@ -240,14 +285,7 @@ def _write_generation(env, source_path, key, size, level):
     try:
         with checked_open(source_path) as source:
             original = os.fstat(source.fileno())
-            options = {
-                zstd.CompressionParameter.compression_level: level,
-                zstd.CompressionParameter.window_log: min(
-                    WINDOW_LOG, max(10, (size-1).bit_length()),
-                    20 if level <= 3 else 23 if level <= 10 else
-                    25 if level <= 19 else WINDOW_LOG),
-                zstd.CompressionParameter.checksum_flag: 1,
-            }
+            options = _compression_options(zstd, level, size)
             with open(stage, 'xb') as fileobj:
                 with zstd.open(fileobj, 'wb', options=options) as writer:
                     digest = copy_hash(source, size, writer)
@@ -258,7 +296,7 @@ def _write_generation(env, source_path, key, size, level):
 
         compressed = os.stat(stage)
         # Include a conservative estimate for the extra DB row and index.
-        overhead = 256 + sum(len(part.encode('utf-8')) for part in key)
+        overhead = _metadata_overhead(key)
         if compressed.st_size + overhead >= size or \
                 getattr(original, 'st_blocks', 0) and \
                 compressed.st_blocks >= original.st_blocks:
