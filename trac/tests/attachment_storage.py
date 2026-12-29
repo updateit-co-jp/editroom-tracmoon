@@ -1,0 +1,515 @@
+# -*- coding: utf-8 -*-
+#
+# Copyright (c) 2026 update it, Inc. All rights reserved.
+# Licensed under the Modified BSD License (see COPYING).
+
+import builtins
+from contextlib import redirect_stdout
+import hashlib
+import io
+import os
+from pathlib import Path
+import random
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+import zipfile
+
+from compression import zstd
+
+from trac.admin.api import AdminCommandManager, AdminCommandError
+from trac.attachment import Attachment, AttachmentModule
+from trac.attachment_migration import _plain_candidate, convert, recover
+from trac.attachment_storage import (
+    AttachmentCompression, StorageTransition, pending_journals, plain_hash,
+    row_state, stat_identity, storage_dir)
+from trac.config import ConfigurationError
+from trac.core import TracError
+from trac.db.pool import PooledConnection
+from trac.env import Environment
+from trac.perm import PermissionError, PermissionSystem
+from trac.test import EnvironmentStub, MockRequest, makeSuite, mkdtemp
+from trac.web.api import RequestDone
+from trac.web.chrome import Chrome
+from trac.wiki.model import WikiPage
+
+
+PAYLOAD = b'Some compressible text line.\n' * 5000
+SHA = hashlib.sha256(PAYLOAD).hexdigest()
+
+
+class AttachmentStorageTestCase(unittest.TestCase):
+
+    def setUp(self):
+        self.env = EnvironmentStub(default_data=True, path=mkdtemp())
+        for name in ('Source', 'Destination'):
+            page = WikiPage(self.env, name)
+            page.text = 'page'
+            page.save('tester', 'fixture')
+
+    def tearDown(self):
+        self.env.reset_db_and_disk()
+
+    def _insert(self, filename='data.txt', content=PAYLOAD):
+        a = Attachment(self.env, 'wiki', 'Source')
+        a.description, a.author = 'description', 'tester'
+        a.insert(filename, io.BytesIO(content), len(content))
+        return a
+
+    def _fetch(self, filename='data.txt', parent='Source'):
+        return Attachment(self.env, 'wiki', parent, filename)
+
+    def _assert_payload(self, a, content=PAYLOAD):
+        self.assertEqual(len(content), a.size)
+        with a.open() as f:
+            self.assertEqual(content, f.read())
+
+    def _disable(self):
+        self.env.config.set('attachment', 'compression_enabled', 'false')
+
+    def _enable(self):
+        self.env.config.set('attachment', 'compression_enabled', 'true')
+
+    def _command(self, command, *args):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            AdminCommandManager(self.env).execute_command(
+                'attachment', command, *args)
+        return out.getvalue()
+
+    def _req(self, path, method='GET', headers=None, xsendfile=False):
+        req = MockRequest(self.env, path_info=path, method=method)
+        for k, v in (headers or {}).items():
+            req.environ['HTTP_' + k.upper().replace('-', '_')] = v
+        req.use_xsendfile = xsendfile
+        req.xsendfile_header = 'X-Sendfile'
+        return req
+
+    def _download(self, method='GET', headers=None, xsendfile=False):
+        req = self._req('/raw-attachment/wiki/Source/data.txt', method,
+                        headers, xsendfile)
+        module = AttachmentModule(self.env)
+        self.assertTrue(module.match_request(req))
+        with self.assertRaises(RequestDone):
+            module.process_request(req)
+        return req
+
+    def _commit_error(self, committed):
+        first = True
+
+        def fail(connection):
+            nonlocal first
+            if first:
+                first = False
+                if committed:
+                    connection.cnx.commit()
+                raise OSError('lost commit result')
+            return connection.cnx.commit()
+
+        return patch.object(PooledConnection, 'commit', fail, create=True)
+
+    def test_default_compression_explicit_metadata_and_open(self):
+        a = self._insert()
+        self.assertIsNotNone(a._stored)
+        self.assertFalse(os.path.exists(a.legacy_path))
+        self.assertLess(os.path.getsize(a.path), a.size)
+        self.assertEqual(SHA, a._stored.sha256)
+        self.assertEqual(a._stored, self._fetch()._stored)
+        self._assert_payload(self._fetch())
+        self.assertEqual([], pending_journals(self.env))
+
+    def test_disabled_and_configuration_changes(self):
+        a = self._insert()
+        original = a._stored
+        self._disable()
+        plain = self._insert('plain.txt')
+        self.assertIsNone(plain._stored)
+        self.assertEqual(PAYLOAD, Path(plain.path).read_bytes())
+        self.env.config.set('attachment', 'compression_level', '19')
+        self.assertEqual(original, self._fetch()._stored)
+        self._assert_payload(self._fetch())
+
+    def test_ignore_suffixes_and_real_zstd_original(self):
+        encoded = zstd.compress(random.Random(7).randbytes(30000))
+        with patch('trac.attachment_storage._write_generation',
+                   side_effect=AssertionError('must not compress')):
+            a = self._insert('ARCHIVE.tar.ZST', encoded)
+            self.assertIsNone(a._stored)
+            self._assert_payload(a, encoded)
+            self._insert('something.JPG')
+            self._insert('presentation.pptx')
+        self.env.config.set('attachment', 'compression_ignore_extensions',
+                            ' .TaR.gZ, .ZIP, .zip, ,')
+        a = self._insert('archive.TAR.GZ')
+        self.assertIsNone(a._stored)
+        a = self._insert('archive.zip.txt')
+        self.assertIsNotNone(a._stored)
+        self.env.config.set('attachment', 'compression_ignore_extensions', '')
+        a = self._insert('text.zip')
+        self.assertIsNotNone(a._stored)
+        self._assert_payload(self._fetch('ARCHIVE.tar.ZST'), encoded)
+
+    def test_incompressible_falls_back_without_generation(self):
+        content = random.Random(19).randbytes(100000)
+        a = self._insert(content=content)
+        self.assertIsNone(a._stored)
+        self._assert_payload(a, content)
+
+    def test_invalid_settings_and_size_mismatch_are_nonmutating(self):
+        for key, value in (('compression_enabled', 'nonsense'),
+                           ('compression_level', '0'),
+                           ('compression_level', '23'),
+                           ('compression_level', 'abc'),
+                           ('compression_ignore_extensions', '*.zip'),
+                           ('compression_ignore_extensions', '../x')):
+            with self.subTest(key=key, value=value):
+                self.env.config.set('attachment', key, value)
+                with self.assertRaises(ConfigurationError):
+                    self._insert()
+                self.env.config.remove('attachment', key)
+                self.assertEqual([], list(Attachment.select(
+                    self.env, 'wiki', 'Source')))
+        a = Attachment(self.env, 'wiki', 'Source')
+        with self.assertRaises(TracError):
+            a.insert('invalid.zip', io.BytesIO(b'123'), 4)
+        self.assertEqual([], list(Attachment.select(self.env, 'wiki', 'Source')))
+
+    def test_optional_zstd_missing_before_environment_mutation(self):
+        real_import = builtins.__import__
+
+        def no_zstd(name, *args, **kwargs):
+            if name == 'compression' and 'zstd' in (args[2] if len(args)>2 else
+                                                      kwargs.get('fromlist', ())):
+                raise ImportError('no zstd')
+            return real_import(name, *args, **kwargs)
+
+        path = os.path.join(self.env.path, 'does-not-exist')
+        with patch('builtins.__import__', side_effect=no_zstd):
+            with self.assertRaises(TracError):
+                Environment(path, create=True)
+        self.assertFalse(os.path.exists(path))
+
+    def test_raw_head_range_cache_and_xsendfile(self):
+        self._insert()
+        req = self._download(xsendfile=True)
+        self.assertEqual(PAYLOAD, req.response_sent.getvalue())
+        self.assertEqual(str(len(PAYLOAD)), req.headers_sent['Content-Length'])
+        self.assertNotIn('X-Sendfile', req.headers_sent)
+        self.assertEqual('attachment', req.headers_sent['Content-Disposition'])
+        head = self._download('HEAD', xsendfile=True)
+        self.assertEqual('', head.response_sent.getvalue().decode())
+        self.assertEqual(req.headers_sent['Content-Length'],
+                         head.headers_sent['Content-Length'])
+        self.assertEqual(req.headers_sent['Last-Modified'],
+                         head.headers_sent['Last-Modified'])
+        part = self._download(headers={'Range': 'bytes=5-19'}, xsendfile=True)
+        self.assertTrue(part.status_sent[0].startswith('206'))
+        self.assertEqual(PAYLOAD[5:20], part.response_sent.getvalue())
+        self.assertEqual('15', part.headers_sent['Content-Length'])
+        multi = self._download(headers={'Range': 'bytes=0-3,40-45'})
+        self.assertTrue(multi.status_sent[0].startswith('206'))
+        self.assertIn(PAYLOAD[40:46], multi.response_sent.getvalue())
+        self.assertEqual(len(multi.response_sent.getvalue()),
+                         int(multi.headers_sent['Content-Length']))
+        cache = self._download(headers={'If-Modified-Since':
+                                        req.headers_sent['Last-Modified']})
+        self.assertTrue(cache.status_sent[0].startswith('304'))
+        not_modified = self._download(headers={'If-None-Match':
+                                               req.headers_sent['ETag']})
+        self.assertTrue(not_modified.status_sent[0].startswith('304'))
+
+    def test_preview_zip_export_and_permissions_of_migrated_attachment(self):
+        self._disable()
+        self._insert()
+        self._enable()
+        self._command('compress', '--apply')
+        module = AttachmentModule(self.env)
+        req = self._req('/attachment/wiki/Source/data.txt')
+        self.assertTrue(module.match_request(req))
+        template, data = module.process_request(req)
+        html = Chrome(self.env).render_template(req, template, data,
+                                                {'fragment': True})
+        self.assertIn(b'Some compressible text line.', html)
+        req = self._req('/zip-attachment/wiki/Source/')
+        self.assertTrue(module.match_request(req))
+        with self.assertRaises(RequestDone):
+            module.process_request(req)
+        with zipfile.ZipFile(req.response_sent) as z:
+            self.assertEqual(PAYLOAD, z.read('data.txt'))
+        destination = os.path.join(self.env.path, 'export.txt')
+        self._command('export', 'wiki:Source', 'data.txt', destination)
+        self.assertEqual(PAYLOAD, Path(destination).read_bytes())
+        PermissionSystem(self.env).revoke_permission('anonymous', 'WIKI_VIEW')
+        denied = MockRequest(self.env,
+                             path_info='/raw-attachment/wiki/Source/data.txt',
+                             authname='anonymous')
+        self.assertTrue(module.match_request(denied))
+        with self.assertRaises(PermissionError):
+            module.process_request(denied)
+
+    def test_corrupt_compressed_payload_never_sent_as_success(self):
+        a = self._insert()
+        path = Path(a.path)
+        data = path.read_bytes()
+        path.write_bytes(data[:len(data) // 2])
+        req = self._req('/raw-attachment/wiki/Source/data.txt')
+        module = AttachmentModule(self.env)
+        module.match_request(req)
+        with self.assertRaises(TracError):
+            module.process_request(req)
+        self.assertEqual([], req.status_sent)
+
+    def test_replace_formats_and_move_delete(self):
+        a = self._insert()
+        old_path = a.path
+        self._disable()
+        b = Attachment(self.env, 'wiki', 'Source')
+        b.filename = a.filename
+        b.description, b.author = 'new description', 'new author'
+        b._replace(a, io.BytesIO(PAYLOAD), len(PAYLOAD))
+        self.assertFalse(os.path.exists(old_path))
+        plain = self._fetch()
+        self.assertIsNone(plain._stored)
+        self._assert_payload(plain)
+        self._enable()
+        c = Attachment(self.env, 'wiki', 'Source')
+        c.filename = a.filename
+        c.description, c.author = 'compressed again', 'new author'
+        c._replace(plain, io.BytesIO(PAYLOAD), len(PAYLOAD))
+        c = self._fetch()
+        self.assertIsNotNone(c._stored)
+        self.assertFalse(os.path.exists(c.legacy_path))
+        generation = c.path
+        with self.assertRaises(ValueError):
+            with self.env.db_transaction:
+                c.move('wiki', 'Destination', 'new.txt')
+                raise ValueError('rollback')
+        self._assert_payload(self._fetch())
+        self._fetch().move('wiki', 'Destination', 'new.txt')
+        moved = self._fetch('new.txt', 'Destination')
+        self.assertEqual(generation, moved.path)
+        self._assert_payload(moved)
+        with self.assertRaises(ValueError):
+            with self.env.db_transaction:
+                moved.delete()
+                raise ValueError('rollback')
+        self._assert_payload(self._fetch('new.txt', 'Destination'))
+        self._fetch('new.txt', 'Destination').delete()
+        self.assertFalse(os.path.exists(generation))
+
+    def test_insert_then_move_in_same_transaction(self):
+        with self.env.db_transaction:
+            a = self._insert()
+            a.move('wiki', 'Destination', 'renamed.txt')
+        moved = self._fetch('renamed.txt', 'Destination')
+        self._assert_payload(moved)
+        self.assertEqual([], pending_journals(self.env))
+        self.assertFalse(os.path.exists(Attachment._get_path(
+            self.env.attachments_dir, 'wiki', 'Source', 'data.txt')))
+
+    def test_commit_result_lost_then_move_preserves_live_generation(self):
+        with self._commit_error(True), self.assertRaises(OSError):
+            self._insert()
+        a = self._fetch()
+        self._assert_payload(a)
+        self.assertTrue(pending_journals(self.env))
+        a.move('wiki', 'Destination', 'moved.txt')
+        self._command('recover', '--dry-run')
+        self._command('recover', '--apply')
+        self._assert_payload(self._fetch('moved.txt', 'Destination'))
+        self.assertEqual([], pending_journals(self.env))
+
+    def test_migration_dry_run_limited_resume_reverse_and_metadata(self):
+        self._disable()
+        a = self._insert()
+        b = self._insert('another.txt')
+        excluded = self._insert('archive.zip')
+        before = self.env.db_query("SELECT * FROM attachment ORDER BY filename")
+        self._enable()
+        output = self._command('compress', '--dry-run')
+        self.assertIn('CANDIDATE', output)
+        self.assertIn('excluded', output)
+        self.assertFalse(os.path.exists(storage_dir(self.env)))
+        self.assertEqual(PAYLOAD, Path(a.path).read_bytes())
+        self._command('compress', '--apply', '--limit', '1')
+        self._command('compress', '--apply', '--limit', '1')
+        self._command('compress', '--apply')
+        self.assertEqual(before, self.env.db_query(
+            "SELECT * FROM attachment ORDER BY filename"))
+        for name in (a.filename,b.filename):
+            self._assert_payload(self._fetch(name))
+            self.assertIsNotNone(self._fetch(name)._stored)
+        self.assertEqual(PAYLOAD, Path(excluded.path).read_bytes())
+        self._command('decompress', '--apply')
+        for name in (a.filename, b.filename, excluded.filename):
+            a2 = self._fetch(name)
+            self.assertIsNone(a2._stored)
+            self.assertEqual(PAYLOAD, Path(a2.path).read_bytes())
+        self.assertEqual([], pending_journals(self.env))
+
+    def test_migration_rejects_existing_db_size_mismatch(self):
+        self._disable()
+        a = self._insert()
+        self._enable()
+        Path(a.path).write_bytes(b'x')
+        before = self.env.db_query("SELECT * FROM attachment")
+        for option in ('--dry-run', '--apply'):
+            with self.assertRaises(AdminCommandError):
+                self._command('compress', option)
+            self.assertEqual(before, self.env.db_query("SELECT * FROM attachment"))
+            self.assertEqual(b'x', Path(a.path).read_bytes())
+
+    def test_reverse_interruption_before_db_switch_is_recoverable(self):
+        a = self._insert()
+        before = a._storage_state()
+        stage, identity = _plain_candidate(a)
+        after = [*before[:2], None, None, None]
+        change = StorageTransition(self.env, a.storage_key, before, after,
+                                   a.path, a.legacy_path, pending_new=stage)
+        self.assertTrue(pending_journals(self.env))
+        change.publish_pending(offline=True)  # crash before DB pointer switch
+        self.assertEqual(PAYLOAD, Path(a.legacy_path).read_bytes())
+        with self.assertRaises(AdminCommandError):
+            self._command('decompress', '--apply')
+        self._command('recover', '--dry-run')
+        self.assertTrue(os.path.exists(a.legacy_path))
+        self._command('recover', '--apply')
+        self.assertFalse(os.path.exists(a.legacy_path))
+        self._assert_payload(self._fetch())
+        self._command('decompress', '--apply')
+        self.assertEqual(PAYLOAD, Path(self._fetch().path).read_bytes())
+
+    def test_rollback_failure_retains_generation_and_blocks_commit(self):
+        with self.assertRaises(TracError):
+            with self.env.db_transaction as db:
+                a = self._insert()
+                fail_once = True
+
+                def fail_rollback(connection):
+                    nonlocal fail_once
+                    if fail_once:
+                        fail_once = False
+                        raise OSError('rollback response lost')
+                    return connection.cnx.rollback()
+
+                with patch.object(PooledConnection, 'rollback',
+                                  fail_rollback, create=True):
+                    with self.assertRaises(OSError):
+                        db.rollback()
+                self.assertTrue(os.path.exists(a.path))
+                self.assertTrue(os.path.exists(a.legacy_path))
+                self.assertTrue(pending_journals(self.env))
+                # A caught rollback error must not allow automatic commit.
+        self.assertEqual([], list(Attachment.select(self.env, 'wiki', 'Source')))
+        self._command('recover', '--apply')
+        self.assertFalse(os.path.exists(a.path))
+        self.assertFalse(os.path.exists(a.legacy_path))
+
+    def test_migration_rejects_redirected_parent(self):
+        self._disable()
+        a = self._insert()
+        self._enable()
+        parent = os.path.dirname(a.path)
+        outside = os.path.join(self.env.path, 'external-fixture')
+        os.rename(parent, outside)
+        try:
+            try:
+                os.symlink(outside, parent, target_is_directory=True)
+            except OSError:
+                self.skipTest('directory symlink unsupported')
+            before = self.env.db_query("SELECT * FROM attachment")
+            with self.assertRaises(AdminCommandError):
+                self._command('compress', '--apply')
+            self.assertEqual(before, self.env.db_query("SELECT * FROM attachment"))
+            self.assertEqual(PAYLOAD, Path(outside, os.path.basename(a.path)).read_bytes())
+        finally:
+            if os.path.islink(parent):
+                os.unlink(parent)
+            os.rename(outside, parent)
+
+    def test_same_length_different_content_fails_checksum(self):
+        a = self._insert()
+        changed = b'z' + PAYLOAD[1:]
+        encoded = zstd.compress(changed)
+        Path(a.path).write_bytes(encoded)
+        # Even if the stored compressed-size metadata agrees, the logical
+        # SHA-256 must match the original attachment.
+        self.env.db_transaction(
+            "UPDATE attachment_storage SET stored_size=%s",
+            (len(encoded),))
+        with self.assertRaisesRegex(TracError, 'checksum mismatch'):
+            self._fetch().open()
+
+    def test_fail_stop_reverse_and_hotcopy(self):
+        path = os.path.join(self.env.path, 'persistent-fixture')
+        persistent = Environment(path, create=True)
+        try:
+            page = WikiPage(persistent, 'TestPage')
+            page.text = 'fixture'
+            page.save('tester', '')
+            a = Attachment(persistent, 'wiki', 'TestPage')
+            a.insert('data.txt', io.BytesIO(PAYLOAD), len(PAYLOAD))
+            self.assertIsNotNone(a._stored)
+            backup = os.path.join(self.env.path, 'copied-fixture')
+            with redirect_stdout(io.StringIO()):
+                AdminCommandManager(persistent).execute_command('hotcopy', backup)
+            restored = Environment(backup)
+            try:
+                with Attachment(restored, 'wiki', 'TestPage', 'data.txt').open() as f:
+                    self.assertEqual(PAYLOAD, f.read())
+            finally:
+                restored.shutdown()
+        finally:
+            persistent.shutdown()
+        code = """
+import os,sys
+from trac.env import Environment
+from trac.attachment import Attachment
+from trac.attachment_storage import StorageTransition
+from trac.attachment_migration import _plain_candidate
+env=Environment(sys.argv[1])
+a=Attachment(env,'wiki','TestPage','data.txt')
+stage, identity = _plain_candidate(a)
+before=a._storage_state()
+change=StorageTransition(env,a.storage_key,before,[*before[:2],None,None,None],
+                         a.path,a.legacy_path,pending_new=stage)
+change.publish_pending(offline=True)
+os._exit(23)
+"""
+        result = subprocess.run([sys.executable, '-c', code, path],
+                                capture_output=True, timeout=30)
+        self.assertEqual(23, result.returncode, result.stderr)
+        reopened = Environment(path)
+        try:
+            a = Attachment(reopened, 'wiki', 'TestPage', 'data.txt')
+            self.assertTrue(os.path.exists(a.legacy_path))
+            with a.open() as f:
+                self.assertEqual(PAYLOAD, f.read())
+            with redirect_stdout(io.StringIO()):
+                recover(reopened, ('--dry-run',))
+                recover(reopened, ('--apply',))
+                convert(reopened, True, ('--apply',))
+            a = Attachment(reopened, 'wiki', 'TestPage', 'data.txt')
+            self.assertIsNone(a._stored)
+            self.assertEqual(PAYLOAD, Path(a.path).read_bytes())
+        finally:
+            reopened.shutdown()
+
+    def test_same_size_migration_hash_mismatch_keeps_original(self):
+        self._disable()
+        a = self._insert()
+        self._enable()
+        before = row_state(self.env, a.storage_key)
+        # File bytes are altered after compression but before validation.
+        with patch('trac.attachment_storage.decode',
+                   side_effect=TracError('checksum mismatch')):
+            with self.assertRaises(AdminCommandError):
+                self._command('compress', '--apply')
+        self.assertEqual(before, row_state(self.env, a.storage_key))
+        self.assertEqual(SHA, plain_hash(a.path,a.size))
+        self.assertEqual([], pending_journals(self.env))
+
+
+def test_suite():
+    return makeSuite(AttachmentStorageTestCase)

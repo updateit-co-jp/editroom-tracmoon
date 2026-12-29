@@ -32,6 +32,10 @@ import stat
 
 from trac.admin import AdminCommandError, IAdminCommandProvider, PrefixList, \
                        console_datetime_format, get_dir_list
+from trac.attachment_storage import (
+    AttachmentCompression, Stored, StorageTransition, compress_candidate,
+    opened_payload, preserve_stat, remove_owned, remove_unreferenced, row_state,
+    set_record, stat_identity, sync_dir)
 from trac.config import BoolOption, IntOption
 from trac.core import *
 from trac.mimeview import *
@@ -41,7 +45,8 @@ from trac.search import search_to_sql, shorten_result
 from trac.util import content_disposition, create_zipinfo, file_or_std, \
                       get_reporter_id, normalize_filename
 from trac.util.datefmt import datetime_now, format_datetime, \
-                              from_utimestamp, to_datetime, to_utimestamp, utc
+                              from_utimestamp, http_date, localtz, \
+                              to_datetime, to_utimestamp, utc
 from trac.util.html import tag
 from trac.util.text import exception_to_unicode, path_to_unicode, \
                            pretty_size, print_table, unicode_unquote
@@ -638,6 +643,8 @@ class AttachmentModule(Component):
                 if 'charset=' not in mime_type:
                     charset = mimeview.get_charset(str_data, mime_type)
                     mime_type = mime_type + '; charset=' + charset
+                if attachment._stored is not None:
+                    attachment._send_verified(req, fd, mime_type)
                 req.send_file(attachment.path, mime_type)
 
             # add ''Plain Text'' alternate link if needed
@@ -855,6 +862,10 @@ class _AttachmentFileChange:
             os.unlink(self.destination)
 
 
+class _UncertainStorageReplacement(TracError):
+    """A replacement must retain recovery data until explicitly reconciled."""
+
+
 class Attachment(object):
     """Represents an attachment (new or existing)."""
 
@@ -878,6 +889,7 @@ class Attachment(object):
             self.filename = filename
 
         self.env = env
+        self._stored = None
         if self.filename:
             self._fetch(self.filename)
         else:
@@ -890,7 +902,10 @@ class Attachment(object):
     def __repr__(self):
         return '<%s %r>' % (self.__class__.__name__, self.filename)
 
-    def _from_database(self, filename, description, size, time, author):
+    def _from_database(self, filename, description, size, time, author,
+                       generation=None, sha256=None, stored_size=None):
+        self._stored = (Stored(generation, sha256, stored_size)
+                        if generation is not None else None)
         self.filename = filename
         self.description = description
         self.size = int(size) if size else 0
@@ -899,9 +914,12 @@ class Attachment(object):
 
     def _fetch(self, filename):
         for row in self.env.db_query("""
-                SELECT filename, description, size, time, author
-                FROM attachment WHERE type=%s AND id=%s AND filename=%s
-                ORDER BY time
+                SELECT a.filename, a.description, a.size, a.time, a.author,
+                       s.generation, s.sha256, s.stored_size
+                FROM attachment a LEFT JOIN attachment_storage s
+                  ON a.type=s.type AND a.id=s.id AND a.filename=s.filename
+                WHERE a.type=%s AND a.id=%s AND a.filename=%s
+                ORDER BY a.time
                 """, (self.parent_realm, str(self.parent_id), filename)):
             self._from_database(*row)
             break
@@ -944,9 +962,23 @@ class Attachment(object):
         return hash + match.group(0) if match else hash
 
     @property
-    def path(self):
+    def legacy_path(self):
         return self._get_path(self.env.attachments_dir, self.parent_realm,
                               self.parent_id, self.filename)
+
+    @property
+    def path(self):
+        """Physical storage path. Use open() for original attachment bytes."""
+        return (self._stored.path(self.env) if self._stored is not None
+                else self.legacy_path)
+
+    @property
+    def storage_key(self):
+        return self.parent_realm, self.parent_id, self.filename
+
+    def _storage_state(self):
+        return [to_utimestamp(self.date), self.size,
+                *(self._stored.values() if self._stored else (None,) * 3)]
 
     @property
     def title(self):
@@ -970,7 +1002,14 @@ class Attachment(object):
                     raise TracError(_("The attachment changed. Reload and "
                                       "try again."))
             try:
-                _AttachmentFileChange(self).stage(db)
+                if self._stored is not None:
+                    change = StorageTransition(self.env, self.storage_key,
+                                               self._storage_state(), None,
+                                               self.path, None)
+                    db.on_completion(change.finish, after_rollback=True)
+                    set_record(db, self.storage_key, None)
+                else:
+                    _AttachmentFileChange(self).stage(db)
             except Exception as e:
                 db.require_rollback()
                 if not isinstance(e, OSError):
@@ -998,8 +1037,11 @@ class Attachment(object):
                exact_filename=False):
         """Create a new Attachment record and save the file content.
         """
+        policy = AttachmentCompression(self.env).policy()
         self.size = int(size) if size else 0
         self.filename = None
+        self._stored = None
+        self._insert_candidate = None
         if t is None:
             t = datetime_now(utc)
         elif not isinstance(t, datetime):  # Compatibility with 0.11
@@ -1036,8 +1078,43 @@ class Attachment(object):
                        (self.parent_realm, self.parent_id, filename, self.size,
                         to_utimestamp(t), self.description, self.author))
                     shutil.copyfileobj(fileobj, targetfile)
+                    targetfile.flush()
+                    if os.fstat(targetfile.fileno()).st_size != self.size:
+                        db.require_rollback()
+                        raise TracError(_("Attachment upload size has changed."))
+                    os.fsync(targetfile.fileno())
                 self._file_stat = os.lstat(path)
+                self._insert_path = path
                 self.filename = filename
+                try:
+                    candidate, reason = compress_candidate(
+                        self.env, path, self.storage_key, self.size, policy)
+                except BaseException:
+                    db.require_rollback()
+                    raise
+                if candidate is not None:
+                    try:
+                        # Keep the raw upload durable as recovery evidence.
+                        sync_dir(os.path.dirname(path))
+                        change = StorageTransition(
+                            self.env, self.storage_key, None,
+                            [to_utimestamp(self.date), self.size,
+                             *candidate.values()], path,
+                            candidate.path(self.env), inserted=True)
+                    except BaseException:
+                        remove_owned(candidate.path(self.env),
+                                     stat_identity(candidate.path(self.env)))
+                        db.require_rollback()
+                        raise
+                    db.on_completion(change.finish, after_rollback=True)
+                    self._insert_candidate = (candidate.path(self.env),
+                                              change.new_identity)
+                    self._stored = candidate
+                    try:
+                        set_record(db, self.storage_key, candidate)
+                    except BaseException:
+                        db.require_rollback()
+                        raise
                 self.env.log.info("New attachment: %s by %s", self.title,
                                   self.author)
                 inserted = True
@@ -1058,6 +1135,7 @@ class Attachment(object):
                     self.env.log.warning("Could not clean up failed attachment %s",
                                          path, exc_info=True)
             self.filename = None
+            self._stored = None
             raise
 
         if notify:
@@ -1080,6 +1158,7 @@ class Attachment(object):
         if not self._is_valid_path(path):
             raise TracError(_("Invalid attachment path"))
 
+        policy = AttachmentCompression(self.env).policy()
         self.size = int(size)
         self.date = datetime_now(utc)
         if self.date == original.date:
@@ -1103,6 +1182,40 @@ class Attachment(object):
             if os.path.getsize(staged) != self.size:
                 raise TracError(_("Attachment upload size has changed."))
 
+            candidate, reason = compress_candidate(
+                self.env, staged, self.storage_key, self.size, policy)
+            if candidate is not None or original._stored is not None:
+                self._replace_storage(original, staged, candidate)
+            else:
+                self._replace_plain(original, staged, backup, recovery)
+                # Replacement succeeded; the helper has already made the
+                # record/file switch using the legacy recovery rules.
+        except Exception as e:
+            if isinstance(e, _UncertainStorageReplacement):
+                keep_recovery = True
+                raise TracError(_("Could not confirm replacement of the "
+                                  "attachment. Contact the administrator "
+                                  "before retrying.")) from e
+            if isinstance(e, TracError):
+                raise
+            self.env.log.error("Could not replace attachment %s", self.title,
+                               exc_info=True)
+            raise TracError(_("Could not replace attachment")) from e
+        finally:
+            if recovery and not keep_recovery:
+                try:
+                    shutil.rmtree(recovery)
+                except OSError:
+                    self.env.log.warning("Could not clean up attachment "
+                                         "replacement directory %s", recovery,
+                                         exc_info=True)
+
+        self._notify_replaced(original)
+
+    def _replace_plain(self, original, staged, backup, recovery):
+        keep_recovery = False
+        path = self.path
+        try:
             transaction = self.env.db_transaction
             with transaction as db:
                 # Only the outer transaction commits. Do not remove recovery
@@ -1188,23 +1301,88 @@ class Attachment(object):
                                    "an uncertain outcome for %s. Recovery "
                                    "data retained at %s", self.title, recovery,
                                    exc_info=True)
-                raise TracError(_("Could not confirm replacement of the "
-                                  "attachment. Contact the administrator "
-                                  "before retrying.")) from e
+                raise _UncertainStorageReplacement('uncertain replacement') from e
             if isinstance(e, TracError):
                 raise
             self.env.log.error("Could not replace attachment %s", self.title,
                                exc_info=True)
             raise TracError(_("Could not replace attachment")) from e
-        finally:
-            if recovery and not keep_recovery:
-                try:
-                    shutil.rmtree(recovery)
-                except OSError:
-                    self.env.log.warning("Could not clean up attachment "
-                                         "replacement directory %s", recovery,
-                                         exc_info=True)
 
+
+    def _replace_storage(self, original, staged, candidate):
+        """Switch a generation without overwriting the old representation."""
+        new_path = candidate.path(self.env) if candidate else self.legacy_path
+        new_identity = stat_identity(new_path) if candidate else None
+        change = None
+        try:
+            transaction = self.env.db_transaction
+            with transaction as db:
+                if transaction.db is None:
+                    raise TracError(_("Cannot replace attachment inside "
+                                      "another database transaction."))
+                with closing(db.cursor()) as cursor:
+                    cursor.execute("""
+                        UPDATE attachment
+                        SET description=%s, size=%s, time=%s, author=%s
+                        WHERE type=%s AND id=%s AND filename=%s
+                          AND COALESCE(time, 0)=%s
+                        """, (self.description, self.size,
+                              to_utimestamp(self.date), self.author,
+                              *self.storage_key, to_utimestamp(original.date)))
+                    if cursor.rowcount != 1:
+                        raise TracError(_("The attachment changed while uploading. "
+                                          "Reload and try again."))
+                current = row_state(self.env, self.storage_key)
+                if current[2:] != original._storage_state()[2:]:
+                    raise TracError(_("The attachment storage changed"))
+                old_identity = stat_identity(original.path)
+                if candidate is None:
+                    # The old compressed generation is still readable.
+                    # Install plain bytes only at a free legacy name.
+                    if old_identity is not None:
+                        old_info = os.lstat(original.path)
+                        new_info = os.stat(staged)
+                        with open(staged, 'r+b') as f:
+                            preserve_stat(staged, old_info)
+                            os.utime(staged, ns=(new_info.st_atime_ns,
+                                                new_info.st_mtime_ns))
+                            os.fsync(f.fileno())
+                    # Write the durable journal before publishing the
+                    # staged plaintext at its final legacy name.
+                elif old_identity is not None:
+                    # Keep original permissions/owner when replacing; the
+                    # timestamp should reflect the new upload.
+                    old_info = os.lstat(original.path)
+                    info = os.stat(new_path)
+                    with open(new_path, 'r+b') as f:
+                        if hasattr(os, 'chown') and (info.st_uid, info.st_gid) != \
+                                (old_info.st_uid, old_info.st_gid):
+                            os.chown(new_path, old_info.st_uid, old_info.st_gid)
+                        os.chmod(new_path, stat.S_IMODE(old_info.st_mode))
+                        os.fsync(f.fileno())
+                    new_identity = stat_identity(new_path)
+                change = StorageTransition(
+                    self.env, self.storage_key, original._storage_state(),
+                    [to_utimestamp(self.date), self.size,
+                     *(candidate.values() if candidate else (None,) * 3)],
+                    original.path, new_path,
+                    pending_new=staged if candidate is None else None)
+                db.on_completion(change.finish, after_rollback=True)
+                if candidate is None:
+                    change.publish_pending()
+                set_record(db, self.storage_key, candidate)
+            self._stored = candidate
+        except Exception as e:
+            if change is None:
+                if new_identity is not None:
+                    remove_owned(new_path, new_identity)
+            elif os.path.exists(change.journal):
+                raise _UncertainStorageReplacement('uncertain replacement') from e
+            if isinstance(e, TracError):
+                raise
+            raise TracError(_("Could not replace attachment")) from e
+
+    def _notify_replaced(self, original):
         self.env.log.info("Attachment replaced: %s by %s",
                           self.title, self.author)
         # Preserve the two existing listener events, but emit only for a
@@ -1312,7 +1490,7 @@ class Attachment(object):
             # The inode number alone can be reused by a later file.
             return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
 
-        path = self.path
+        path = getattr(self, '_insert_path', self.path)
         try:
             if identity(os.lstat(path)) == identity(self._file_stat):
                 os.unlink(path)
@@ -1324,6 +1502,9 @@ class Attachment(object):
         except OSError:
             self.env.log.warning("Could not clean up failed attachment %s",
                                  path, exc_info=True)
+        candidate = getattr(self, '_insert_candidate', None)
+        if candidate:
+            remove_unreferenced(self.env, *candidate)
 
     def notify_added(self):
         """Notify attachment listeners once the attachment is committed."""
@@ -1339,8 +1520,11 @@ class Attachment(object):
                  `time` and `author`.
         """
         for row in env.db_query("""
-                SELECT filename, description, size, time, author
-                FROM attachment WHERE type=%s AND id=%s ORDER BY time
+                SELECT a.filename, a.description, a.size, a.time, a.author,
+                       s.generation, s.sha256, s.stored_size
+                FROM attachment a LEFT JOIN attachment_storage s
+                  ON a.type=s.type AND a.id=s.id AND a.filename=s.filename
+                WHERE a.type=%s AND a.id=%s ORDER BY a.time
                 """, (parent_realm, str(parent_id))):
             attachment = Attachment(env, parent_realm, parent_id)
             attachment._from_database(*row)
@@ -1354,13 +1538,13 @@ class Attachment(object):
         with env.db_transaction as db:
             try:
                 for attachment in cls.select(env, parent_realm, parent_id):
-                    attachment_dir = os.path.dirname(attachment.path)
+                    attachment_dir = os.path.dirname(attachment.legacy_path)
                     attachment.delete()
             except Exception:
                 if attachment_dir is not None:
                     db.require_rollback()
                 raise
-        if attachment_dir:
+        if attachment_dir and os.path.isdir(attachment_dir):
             try:
                 os.rmdir(attachment_dir)
             except OSError as e:
@@ -1376,13 +1560,13 @@ class Attachment(object):
         with env.db_transaction as db:
             try:
                 for attachment in list(cls.select(env, parent_realm, parent_id)):
-                    attachment_dir = os.path.dirname(attachment.path)
+                    attachment_dir = os.path.dirname(attachment.legacy_path)
                     attachment._move(new_realm, new_id)
             except Exception:
                 if attachment_dir is not None:
                     db.require_rollback()
                 raise
-        if attachment_dir:
+        if attachment_dir and os.path.isdir(attachment_dir):
             try:
                 os.rmdir(attachment_dir)
             except OSError as e:
@@ -1391,6 +1575,8 @@ class Attachment(object):
                               exception_to_unicode(e, traceback=True))
 
     def open(self):
+        if self._stored is not None:
+            return opened_payload(self.env, self._stored, self.size)
         path = self.path
         self.env.log.debug('Trying to open attachment at %s', path)
         try:
@@ -1399,6 +1585,99 @@ class Attachment(object):
             raise ResourceNotFound(_("Attachment '%(filename)s' not found",
                                      filename=self.filename))
         return fd
+
+    def _send_verified(self, req, stream, mimetype):
+        """Serve verified original bytes without passing a compressed path
+        to X-Sendfile. The context owning stream closes it on RequestDone.
+        """
+        last_modified = http_date(datetime.fromtimestamp(
+            os.stat(self.path).st_mtime, localtz))
+        if last_modified == req.get_header('If-Modified-Since'):
+            req.send_response(304)
+            req.send_header('Content-Length', 0)
+            req.end_headers()
+            raise RequestDone
+
+        def chunks(start, length):
+            stream.seek(start)
+            while length:
+                data = stream.read(min(length, 128 * 1024))
+                if not data:
+                    raise TracError(_("Unexpected end of attachment"))
+                length -= len(data)
+                yield data
+
+        # X-Sendfile frontends may have served ranges for plain attachments.
+        # Serve the same logical byte ranges here, without giving the
+        # frontend either the compressed or a transient decoded path.
+        ranges = []
+        range_header = req.get_header('Range')
+        if_range = req.get_header('If-Range')
+        if req.method == 'GET' and range_header and \
+                (not if_range or if_range == last_modified):
+            match = re.fullmatch(r'bytes=([0-9,-]+)', range_header)
+            if match:
+                specs = match.group(1).split(',')
+                # Ignore pathological or malformed range sets.
+                if len(specs) <= 16 and all(
+                        re.fullmatch(r'[0-9]{0,19}-[0-9]{0,19}', r)
+                        and r != '-' for r in specs):
+                    for spec in specs:
+                        start, end = spec.split('-')
+                        if start:
+                            start = int(start)
+                            end = int(end) if end else self.size - 1
+                            end = min(end, self.size - 1)
+                        else:
+                            start, end = max(0, self.size - int(end)), \
+                                         self.size - 1
+                        if 0 <= start <= end:
+                            ranges.append((start, end))
+                    if not ranges:
+                        req.send_response(416)
+                        req.send_header('Content-Range',
+                                        'bytes */%d' % self.size)
+                        req.send_header('Content-Length', 0)
+                        req.end_headers()
+                        raise RequestDone
+
+        req.send_header('Last-Modified', last_modified)
+        req.send_header('Accept-Ranges', 'bytes')
+
+        if len(ranges) > 1:
+            boundary = 'trac-' + hashlib.sha256(
+                os.urandom(32)).hexdigest()
+            parts = []
+            for start, end in ranges:
+                header = ('--%s\r\nContent-Type: %s\r\n'
+                          'Content-Range: bytes %d-%d/%d\r\n\r\n'
+                          % (boundary, mimetype, start, end, self.size))
+                parts.append((start, end, header.encode('ascii')))
+            trailer = ('--%s--\r\n' % boundary).encode('ascii')
+            length = sum(len(h) + end - start + 3
+                         for start, end, h in parts) + len(trailer)
+            req.send_response(206)
+            req.send_header('Content-Type',
+                            'multipart/byteranges; boundary=' + boundary)
+            req.send_header('Content-Length', length)
+            req.end_headers()
+            for start, end, header in parts:
+                req.write(header)
+                req.write(chunks(start, end-start+1))
+                req.write(b'\r\n')
+            req.write(trailer)
+        else:
+            req.send_response(206 if ranges else 200)
+            start, end = ranges[0] if ranges else (0, self.size - 1)
+            if ranges:
+                req.send_header('Content-Range', 'bytes %d-%d/%d' %
+                                (start, end, self.size))
+            req.send_header('Content-Type', mimetype)
+            req.send_header('Content-Length', end-start+1)
+            req.end_headers()
+            if req.method != 'HEAD':
+                req.write(chunks(start, end-start+1))
+        raise RequestDone
 
     def _move(self, new_realm=None, new_id=None, new_filename=None,
               new_parent_must_exist=False):
@@ -1456,9 +1735,16 @@ class Attachment(object):
                     raise TracError(_("The attachment changed. Reload and "
                                       "try again."))
             try:
-                os.makedirs(os.path.dirname(new_path), exist_ok=True)
-                _AttachmentFileChange(self, (new_realm, new_id,
-                                            new_filename)).stage(db)
+                if self._stored is not None:
+                    db("""UPDATE attachment_storage
+                          SET type=%s, id=%s, filename=%s
+                          WHERE type=%s AND id=%s AND filename=%s
+                          """, (new_realm, new_id, new_filename,
+                                *self.storage_key))
+                else:
+                    os.makedirs(os.path.dirname(new_path), exist_ok=True)
+                    _AttachmentFileChange(self, (new_realm, new_id,
+                                                new_filename)).stage(db)
             except Exception as e:
                 db.require_rollback()
                 if not isinstance(e, OSError):
@@ -1512,6 +1798,12 @@ class Attachment(object):
         candidates = ((filename,) if exact_filename else
                       self.filename_candidates(filename))
         for candidate in candidates:
+            # Compressed attachments need not occupy the legacy file path.
+            if self.env.db_query("""
+                    SELECT 1 FROM attachment
+                    WHERE type=%s AND id=%s AND filename=%s
+                    """, (self.parent_realm, self.parent_id, candidate)):
+                continue
             path = os.path.join(dir, self._get_hashed_filename(candidate))
             try:
                 return candidate, os.fdopen(os.open(path, flags, 0o666), 'wb')
@@ -1619,6 +1911,35 @@ class AttachmentAdmin(Component):
                destination is specified, the attachment is output to stdout.
                """,
                self._complete_export, self._do_export)
+        yield ('attachment compress', '--dry-run|--apply [--limit N]',
+               """Compress existing attachments
+
+               Stop all environment writers before --apply.
+               Dry-run does not modify attachments.
+               """, None, self._do_compress)
+        yield ('attachment decompress', '--dry-run|--apply [--limit N]',
+               """Convert compressed attachments to plain storage
+
+               Stop all writers before --apply.
+               """, None, self._do_decompress)
+        yield ('attachment recover', '--dry-run|--apply',
+               """Reconcile interrupted attachment storage switches
+
+               Stop all environment writers before --apply.
+               Unknown states are retained.
+               """, None, self._do_recover)
+
+    def _do_compress(self, *args):
+        from trac.attachment_migration import convert
+        convert(self.env, False, args)
+
+    def _do_decompress(self, *args):
+        from trac.attachment_migration import convert
+        convert(self.env, True, args)
+
+    def _do_recover(self, *args):
+        from trac.attachment_migration import recover
+        recover(self.env, args)
 
     def get_realm_list(self):
         rs = ResourceSystem(self.env)

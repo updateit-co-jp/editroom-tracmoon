@@ -1,0 +1,588 @@
+# -*- coding: utf-8 -*-
+#
+# Copyright (c) 2026 update it, Inc. All rights reserved.
+# Licensed under the Modified BSD License (see COPYING).
+
+"""Private, immutable generations for compressed attachment payloads.
+
+The attachment row and public name remain unchanged. A companion DB row
+selects an explicitly identified zstd generation; no file contents, extension
+or magic bytes are used to guess the storage format.
+"""
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+from tempfile import TemporaryFile
+from uuid import uuid4
+
+from trac.config import BoolOption, ConfigurationError, IntOption, ListOption
+from trac.core import Component, TracError
+from trac.util.translation import _
+
+CHUNK = 128 * 1024
+# Cap both encoder window and decoder window; the user's level is a preset,
+# not a request for an unbounded memory allocation.
+WINDOW_LOG = 27
+DEFAULT_IGNORE = (
+    '.zst,.zstd,.zip,.gz,.gzip,.tgz,.bz2,.tbz,.tbz2,.xz,.txz,.tzst,'
+    '.7z,.rar,.lz4,.lzma,.br,.z,.svgz,.jar,.war,.apk,.epub,.docx,.docm,'
+    '.xlsx,.xlsm,.pptx,.pptm,.odt,.ods,.odp,.jpg,.jpeg,.png,.gif,.webp,'
+    '.avif,.heic,.heif,.mp3,.aac,.m4a,.ogg,.opus,.flac,.mp4,.m4v,.mov,'
+    '.webm,.mkv')
+_TOKEN = re.compile(r'[0-9a-f]{32}\Z')
+_DIGEST = re.compile(r'[0-9a-f]{64}\Z')
+_EXTENSION = re.compile(r'(?:\.[a-z0-9]+)+\Z')
+
+
+def require_zstd():
+    try:
+        from compression import zstd
+    except ImportError as exc:
+        raise TracError(_("Python 3.14 or later with compression.zstd "
+                          "is required. Install a CPython build with zstd "
+                          "support.")) from exc
+    return zstd
+
+
+class AttachmentCompression(Component):
+    compression_enabled = BoolOption('attachment', 'compression_enabled',
+                                      'true',
+        """Compress new attachment payloads using Zstandard when smaller.
+        Disabling this option does not affect reading existing attachments.""")
+    compression_level = IntOption('attachment', 'compression_level', 1,
+        """Zstandard compression level (1–22, subject to runtime support).
+        A higher level can require more CPU time and memory.""")
+    compression_ignore_extensions = ListOption(
+        'attachment', 'compression_ignore_extensions', DEFAULT_IGNORE.split(','),
+        doc="""Comma-separated, case-insensitive filename suffixes to skip
+        when compressing attachments, including multipart suffixes.""")
+
+    def policy(self):
+        zstd = require_zstd()
+        raw = self.config.get('attachment', 'compression_enabled').strip().lower()
+        # BoolOption alone silently treats unrecognised strings as False.
+        if raw not in ('true', 'false', 'yes', 'no', 'on', 'off',
+                       'enabled', 'disabled', '1', '0'):
+            raise ConfigurationError(_("[attachment] compression_enabled "
+                                       "must be a boolean"))
+        enabled = raw in ('true', 'yes', 'on', 'enabled', '1')
+        level = self.compression_level
+        lo, hi = zstd.CompressionParameter.compression_level.bounds()
+        if not max(1, lo) <= level <= min(22, hi):
+            raise ConfigurationError(_("[attachment] compression_level "
+                                       "must be between %(lo)s and %(hi)s",
+                                       lo=max(1, lo), hi=min(22, hi)))
+        extensions = tuple(sorted(set(ext.lower() for ext in
+                                      self.compression_ignore_extensions)))
+        for ext in extensions:
+            if not _EXTENSION.fullmatch(ext):
+                raise ConfigurationError(_("[attachment] "
+                                           "compression_ignore_extensions: "
+                                           "invalid suffix %(suffix)s",
+                                           suffix=ext))
+        return enabled, level, extensions
+
+
+def skip_reason(policy, filename, size):
+    enabled, level, extensions = policy
+    if not enabled:
+        return 'disabled'
+    if filename.lower().endswith(extensions):
+        return 'excluded'
+    # Compression cannot justify the physical overhead for these tiny
+    # attachments. Larger files must still pass the measured size gate.
+    if size < 256:
+        return 'too small'
+    return None
+
+
+@dataclass(frozen=True)
+class Stored:
+    generation: str
+    sha256: str
+    stored_size: int
+
+    def __post_init__(self):
+        if not _TOKEN.fullmatch(self.generation or '') or \
+                not _DIGEST.fullmatch(self.sha256 or '') or \
+                not isinstance(self.stored_size, int) or self.stored_size < 0:
+            raise TracError(_("Invalid attachment storage metadata"))
+
+    def path(self, env):
+        return os.path.join(storage_dir(env), self.generation + '.zst')
+
+    def values(self):
+        return self.generation, self.sha256, self.stored_size
+
+
+def storage_dir(env, create=False):
+    path = os.path.join(env.attachments_dir, '.zstd-storage')
+    if create:
+        os.makedirs(path, mode=0o700, exist_ok=True)
+    if os.path.lexists(path) and not stat.S_ISDIR(os.lstat(path).st_mode):
+        raise TracError(_("Invalid attachment storage directory"))
+    return path
+
+
+def identity(st):
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def sync_dir(path):
+    # Windows does not support fsync on directories through os.open.
+    if os.name != 'nt':
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def checked_open(path):
+    if os.path.normcase(os.path.realpath(os.path.dirname(path))) != \
+            os.path.normcase(os.path.abspath(os.path.dirname(path))):
+        raise TracError(_("Attachment path is redirected"))
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode):
+        raise TracError(_("Attachment storage is not a regular file"))
+    fd = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) |
+                 getattr(os, 'O_NOFOLLOW', 0))
+    f = os.fdopen(fd, 'rb')
+    if identity(os.fstat(f.fileno())) != identity(info):
+        f.close()
+        raise TracError(_("Attachment storage changed while opening"))
+    return f
+
+
+def copy_hash(stream, expected, output=None):
+    """Read at most the expected logical size plus one byte."""
+    digest = hashlib.sha256()
+    size = 0
+    while True:
+        data = stream.read(min(CHUNK, expected - size + 1))
+        if not data:
+            break
+        size += len(data)
+        if size > expected:
+            raise TracError(_("Attachment content exceeds its recorded size"))
+        digest.update(data)
+        if output is not None:
+            output.write(data)
+    if size != expected:
+        raise TracError(_("Attachment content size differs from its record"))
+    return digest.hexdigest()
+
+
+def plain_hash(path, size):
+    with checked_open(path) as stream:
+        return copy_hash(stream, size)
+
+
+def decode(env, record, size, output=None):
+    """Read and verify the complete logical payload, optionally copying it."""
+    zstd = require_zstd()
+    with checked_open(record.path(env)) as source:
+        if os.fstat(source.fileno()).st_size != record.stored_size:
+            raise TracError(_("Compressed attachment size does not match "
+                              "its storage metadata"))
+        options = {zstd.DecompressionParameter.window_log_max: WINDOW_LOG}
+        try:
+            with zstd.open(source, 'rb', options=options) as reader:
+                digest = copy_hash(reader, size, output)
+        except (OSError, EOFError, zstd.ZstdError) as exc:
+            raise TracError(_("Could not decompress attachment")) from exc
+    if digest != record.sha256:
+        raise TracError(_("Attachment content checksum mismatch"))
+    return digest
+
+
+def opened_payload(env, record, size):
+    # A verified, seekable file supports MIME sniffing, preview, ZIP and
+    # CLI callers. Keep scratch bytes on the attachment filesystem, not
+    # in RAM. TemporaryFile is private and closes even on exceptions.
+    stream = TemporaryFile(prefix='read-', dir=storage_dir(env))
+    try:
+        decode(env, record, size, stream)
+        stream.seek(0)
+        return stream
+    except BaseException:
+        stream.close()
+        raise
+
+
+def preserve_stat(path, info):
+    if hasattr(os, 'chown'):
+        current = os.stat(path)
+        if (current.st_uid, current.st_gid) != (info.st_uid, info.st_gid):
+            os.chown(path, info.st_uid, info.st_gid)
+    os.chmod(path, stat.S_IMODE(info.st_mode))
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+
+def _write_generation(env, source_path, key, size, level):
+    """Create a durable candidate, verify decompressed hash and size.
+
+    Return None if the candidate saves no space. The source is untouched.
+    """
+    zstd = require_zstd()
+    directory = storage_dir(env, create=True)
+    sync_dir(env.attachments_dir)
+    token = uuid4().hex
+    stage = os.path.join(directory, token + '.tmp')
+    target = os.path.join(directory, token + '.zst')
+    installed = False
+    try:
+        with checked_open(source_path) as source:
+            original = os.fstat(source.fileno())
+            options = {
+                zstd.CompressionParameter.compression_level: level,
+                zstd.CompressionParameter.window_log: min(
+                    WINDOW_LOG, max(10, (size-1).bit_length()),
+                    20 if level <= 3 else 23 if level <= 10 else
+                    25 if level <= 19 else WINDOW_LOG),
+                zstd.CompressionParameter.checksum_flag: 1,
+            }
+            with open(stage, 'xb') as fileobj:
+                with zstd.open(fileobj, 'wb', options=options) as writer:
+                    digest = copy_hash(source, size, writer)
+                fileobj.flush()
+                os.fsync(fileobj.fileno())
+            if identity(os.lstat(source_path)) != identity(original):
+                raise TracError(_("Attachment changed during compression"))
+
+        compressed = os.stat(stage)
+        # Include a conservative estimate for the extra DB row and index.
+        overhead = 256 + sum(len(part.encode('utf-8')) for part in key)
+        if compressed.st_size + overhead >= size or \
+                getattr(original, 'st_blocks', 0) and \
+                compressed.st_blocks >= original.st_blocks:
+            return None
+        with open(stage, 'r+b') as fileobj:
+            preserve_stat(stage, original)
+            os.fsync(fileobj.fileno())
+        # UUID namespace and exclusive staging; never overwrite old payload.
+        if os.path.lexists(target):
+            raise TracError(_("Attachment storage generation already exists"))
+        os.rename(stage, target)
+        installed = True
+        sync_dir(directory)
+        record = Stored(token, digest, compressed.st_size)
+        decode(env, record, size)
+        return record
+    except BaseException:
+        # No DB reference has been installed. This path was created solely
+        # for this attempt; the original remains intact.
+        if installed:
+            os.unlink(target)
+            sync_dir(directory)
+        raise
+    finally:
+        if os.path.exists(stage):
+            os.unlink(stage)
+
+
+def compress_candidate(env, source_path, key, size, policy):
+    reason = skip_reason(policy, key[2], size)
+    if reason:
+        return None, reason
+    record = _write_generation(env, source_path, key, size, policy[1])
+    return record, None if record else 'no size reduction'
+
+
+def remove_owned(path, expected):
+    """Remove only the exact file we observed, never an unrelated replacement."""
+    if expected is None:
+        return
+    if os.path.normcase(os.path.realpath(os.path.dirname(path))) != \
+            os.path.normcase(os.path.abspath(os.path.dirname(path))):
+        raise TracError(_("Attachment recovery path is redirected"))
+    try:
+        observed = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(observed.st_mode) or identity(observed) != tuple(expected):
+        raise TracError(_("Attachment recovery path changed: %(path)s",
+                          path=path))
+    os.unlink(path)
+    sync_dir(os.path.dirname(path))
+
+
+def check_unreferenced(env, path):
+    if os.path.dirname(path) == storage_dir(env) and path.endswith('.zst'):
+        token = os.path.basename(path)[:-4]
+        if env.db_query("SELECT 1 FROM attachment_storage WHERE generation=%s",
+                        (token,)):
+            raise TracError(_("Attachment generation is still referenced"))
+
+
+def remove_unreferenced(env, path, expected):
+    check_unreferenced(env, path)
+    remove_owned(path, expected)
+
+
+def stat_identity(path):
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        raise TracError(_("Attachment storage is not a regular file"))
+    return identity(st)
+
+
+def row_state(env, key):
+    rows = env.db_query("""
+        SELECT COALESCE(a.time, 0), COALESCE(a.size, 0),
+               s.generation, s.sha256, s.stored_size
+        FROM attachment a LEFT JOIN attachment_storage s
+          ON a.type=s.type AND a.id=s.id AND a.filename=s.filename
+        WHERE a.type=%s AND a.id=%s AND a.filename=%s
+        """, key)
+    return list(rows[0]) if rows else None
+
+
+def generation_has_state(env, state):
+    """A move can change the key while retaining the same generation."""
+    if state is None or state[2] is None:
+        return False
+    rows = env.db_query("""
+        SELECT COALESCE(a.time, 0), COALESCE(a.size, 0),
+               s.generation, s.sha256, s.stored_size
+        FROM attachment_storage s JOIN attachment a
+          ON a.type=s.type AND a.id=s.id AND a.filename=s.filename
+        WHERE s.generation=%s
+        """, (state[2],))
+    return len(rows) == 1 and list(rows[0]) == state
+
+
+def set_record(db, key, record):
+    where = " WHERE type=%s AND id=%s AND filename=%s"
+    db("DELETE FROM attachment_storage" + where, key)
+    if record is not None:
+        db("""INSERT INTO attachment_storage
+              (type,id,filename,generation,sha256,stored_size)
+              VALUES (%s,%s,%s,%s,%s,%s)""", (*key, *record.values()))
+
+
+class StorageTransition:
+    """Durable description of a pointer switch.
+
+    Both byte representations remain until the transaction outcome is known.
+    An interrupted/ambiguous switch can be reconciled offline, by comparing
+    the durable DB row with the recorded before/after states.
+    """
+    def __init__(self, env, key, old_state, new_state, old_path, new_path,
+                 *, inserted=False, pending_new=None):
+        self.env = env
+        self.key = tuple(key)
+        self.old_state = old_state
+        self.new_state = new_state
+        self.old_path = old_path
+        self.new_path = new_path
+        self.pending_new = pending_new
+        self.old_identity = stat_identity(old_path) if old_path else None
+        if pending_new is not None and os.path.lexists(new_path):
+            raise TracError(_("Legacy attachment path already exists; "
+                              "inspect the recovery records"))
+        self.new_identity = stat_identity(pending_new or new_path) \
+            if new_path else None
+        if new_path and self.new_identity is None:
+            raise TracError(_("New attachment generation is missing"))
+        self.inserted = inserted
+        # Record the logical checksum of any plaintext representation.
+        # Compressed representations already carry it in the DB state.
+        old_digest = (old_state[3] if old_state and old_state[2] else
+                      _digest_state(env, old_path, old_state)
+                      if old_state is not None and self.old_identity is not None
+                      else None)
+        new_digest = (_digest_state(env, pending_new or new_path, new_state)
+                      if new_state is not None else None)
+        directory = storage_dir(env, create=True)
+        self.journal = os.path.join(directory, uuid4().hex + '.json')
+        payload = dict(key=self.key, before=old_state, after=new_state,
+                       old_path=os.path.relpath(old_path, env.attachments_dir)
+                           if old_path else None,
+                       new_path=os.path.relpath(new_path, env.attachments_dir)
+                           if new_path else None,
+                       old_identity=self.old_identity,
+                       new_identity=self.new_identity, inserted=inserted,
+                       old_digest=old_digest, new_digest=new_digest,
+                       pending_new=os.path.relpath(pending_new, env.attachments_dir)
+                           if pending_new else None)
+        self.payload = payload
+        # Publish only a complete, durable journal; a crash while writing
+        # its temporary name cannot be mistaken for a valid transition.
+        temporary = self.journal + '.tmp'
+        try:
+            with open(temporary, 'x', encoding='utf-8') as journal:
+                json.dump(payload, journal, ensure_ascii=False)
+                journal.flush()
+                os.fsync(journal.fileno())
+            os.rename(temporary, self.journal)
+            sync_dir(directory)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+
+    def publish_pending(self, *, offline=False):
+        """Publish verified staged plain bytes without losing an old file."""
+        if self.pending_new is None:
+            return
+        if os.path.lexists(self.new_path):
+            raise TracError(_("Legacy attachment path already exists"))
+        if stat_identity(self.pending_new) != self.new_identity:
+            raise TracError(_("Staged attachment changed"))
+        try:
+            os.link(self.pending_new, self.new_path)
+        except FileExistsError:
+            raise
+        except OSError:
+            # Windows rename refuses to replace a destination. On POSIX,
+            # the offline maintenance lock + stopped writers are required
+            # for the no-hardlink case; never overwrite in the online path.
+            if os.name != 'nt' and not offline:
+                raise TracError(_("Cannot atomically install plain attachment "
+                                  "on this filesystem while online"))
+            if os.path.lexists(self.new_path):
+                raise TracError(_("Legacy attachment path already exists"))
+            os.rename(self.pending_new, self.new_path)
+        else:
+            os.unlink(self.pending_new)
+        sync_dir(os.path.dirname(self.new_path))
+        if stat_identity(self.new_path) != self.new_identity:
+            raise TracError(_("Installed plain attachment changed"))
+
+    def _remove_journal(self):
+        os.unlink(self.journal)
+        sync_dir(os.path.dirname(self.journal))
+
+    def finish(self, outcome):
+        if outcome == 'committed':
+            # A callback may run after a later DB mutation; do not guess
+            # from the exception or the mere existence of either file.
+            if row_state(self.env, self.key) != self.new_state and not \
+                    generation_has_state(self.env, self.new_state):
+                self.env.log.warning("Attachment storage recovery retained at %s",
+                                     self.journal)
+                return
+            if self.new_state is not None:
+                if _digest_state(self.env, self.new_path, self.new_state) != \
+                        self.payload['new_digest']:
+                    raise TracError(_("Attachment changed after commit"))
+            if self.old_path:
+                remove_unreferenced(self.env, self.old_path, self.old_identity)
+            self._remove_journal()
+        elif outcome == 'rollback':
+            # The DB has confirmed rollback; do not discard a generation
+            # still referenced by any attachment key.
+            if self.new_path:
+                remove_unreferenced(self.env, self.new_path, self.new_identity)
+            if self.pending_new:
+                remove_owned(self.pending_new, self.new_identity)
+            if self.inserted and self.old_path:
+                remove_owned(self.old_path, self.old_identity)
+            self._remove_journal()
+        else:
+            self.env.log.warning("Uncertain attachment storage transaction; "
+                                 "recovery retained at %s", self.journal)
+
+
+def _digest_state(env, path, state):
+    if state is None:
+        return None
+    if state[2] is not None:
+        return decode(env, Stored(*state[2:]), state[1])
+    return plain_hash(path, state[1])
+
+
+def pending_journals(env):
+    directory = storage_dir(env)
+    if not os.path.isdir(directory):
+        return []
+    return [os.path.join(directory, name) for name in sorted(os.listdir(directory))
+            if re.fullmatch(r'[0-9a-f]{32}\.json', name)]
+
+
+def reconcile(env, journal, apply=False):
+    """Explicit offline recovery; never guess when a later mutation occurred."""
+    from trac.attachment import Attachment
+    with checked_open(journal) as f:
+        if os.fstat(f.fileno()).st_size > 1024 * 1024:
+            raise TracError(_("Invalid attachment recovery record"))
+        data = json.load(f)
+    key = tuple(data['key'])
+    if len(key) != 3 or not all(isinstance(part, str) for part in key):
+        raise TracError(_("Invalid attachment recovery identifier"))
+    legacy = Attachment._get_path(env.attachments_dir, *key)
+    if os.path.commonpath([env.attachments_dir, legacy]) != env.attachments_dir:
+        raise TracError(_("Invalid recovery path"))
+    before, after = data['before'], data['after']
+
+    def get_path(relative, state):
+        if relative is None:
+            if state is not None:
+                raise TracError(_("Missing attachment recovery path"))
+            return None
+        expected = (Stored(*state[2:]).path(env)
+                    if state is not None and state[2] is not None else legacy)
+        if os.path.relpath(expected, env.attachments_dir) != relative:
+            raise TracError(_("Invalid attachment recovery path"))
+        # Reject symlinked parent directories, not just the final component.
+        if os.path.realpath(os.path.dirname(expected)) != \
+                os.path.abspath(os.path.dirname(expected)):
+            raise TracError(_("Attachment recovery path is redirected"))
+        return expected
+
+    old = get_path(data['old_path'], before)
+    new = get_path(data['new_path'], after)
+    stage = None
+    if data.get('pending_new'):
+        stage = os.path.normpath(os.path.join(env.attachments_dir,
+                                            data['pending_new']))
+        parent = os.path.dirname(legacy)
+        directory, name = os.path.split(stage)
+        if not ((directory == parent and name.startswith('.zstd-reverse-')) or
+                (os.path.dirname(directory) == parent and
+                 os.path.basename(directory).startswith('.replace-') and
+                 name == 'new')):
+            raise TracError(_("Invalid staged attachment recovery path"))
+        if os.path.normcase(os.path.realpath(directory)) != \
+                os.path.normcase(os.path.abspath(directory)):
+            raise TracError(_("Staged attachment recovery path redirected"))
+    current = row_state(env, key)
+    if current == after or generation_has_state(env, after):
+        if after is not None and _digest_state(env, new, after) != \
+                data['new_digest']:
+            raise TracError(_("Current attachment checksum mismatch"))
+        removals = [(old, data['old_identity'])]
+        outcome = 'committed'
+    elif current == before:
+        if before is not None and _digest_state(env, old, before) != \
+                data['old_digest']:
+            raise TracError(_("Original attachment checksum mismatch"))
+        removals = [(new, data['new_identity'])]
+        if data['inserted']:
+            removals.append((old, data['old_identity']))
+        outcome = 'rolled back'
+    else:
+        raise TracError(_("Attachment recovery state is ambiguous; "
+                          "all files retained"))
+    if stage:
+        removals.append((stage, data['new_identity']))
+    for path, expected in removals:
+        if path and expected is not None:
+            check_unreferenced(env, path)
+            actual = stat_identity(path)
+            if actual is not None and actual != tuple(expected):
+                raise TracError(_("Attachment recovery path changed"))
+    if apply:
+        for path, expected in removals:
+            if path:
+                remove_unreferenced(env, path, expected)
+        os.unlink(journal)
+        sync_dir(os.path.dirname(journal))
+    return key, outcome

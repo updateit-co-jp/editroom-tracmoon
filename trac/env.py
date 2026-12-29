@@ -258,6 +258,10 @@ class Environment(Component, ComponentManager):
                              populated with default data and Wiki pages
                              when created.
         """
+        # zstd support is optional in CPython builds. Fail before creating
+        # or modifying an environment when the required codec is unavailable.
+        from trac.attachment_storage import require_zstd
+        require_zstd()
         ComponentManager.__init__(self)
 
         self.path = os.path.normpath(os.path.normcase(path))

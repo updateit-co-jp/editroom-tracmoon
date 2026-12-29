@@ -79,17 +79,21 @@ class _TransactionConnection(ConnectionWrapper):
     def __getattr__(self, name):
         return getattr(self._wrapped, name)
 
-    def on_completion(self, callback):
-        self._callbacks.append(callback)
+    def on_completion(self, callback, *, after_rollback=False):
+        # Legacy file moves restore their original names before rollback,
+        # while row locks are held. Immutable generation cleanup must wait
+        # until rollback itself has succeeded.
+        self._callbacks.append((callback, after_rollback))
 
     def require_rollback(self):
         self._rollback_only = True
 
-    def _finish(self, outcome):
-        callbacks, self._callbacks = self._callbacks, []
+    def _finish(self, outcome, callbacks=None):
+        if callbacks is None:
+            callbacks, self._callbacks = self._callbacks, []
         failures = []
-        for callback in (callbacks if outcome == 'committed'
-                         else reversed(callbacks)):
+        for callback, after_rollback in (callbacks if outcome == 'committed'
+                            else reversed(callbacks)):
             try:
                 callback(outcome)
             except Exception as e:
@@ -103,12 +107,23 @@ class _TransactionConnection(ConnectionWrapper):
                 "details.")) from ExceptionGroup("Rollback finalizers", failures)
 
     def rollback(self):
-        # Undo file changes while the transaction still holds its row locks.
+        # Undo legacy file moves while the transaction still holds row
+        # locks, but do not discard immutable payloads before DB rollback.
+        callbacks, self._callbacks = self._callbacks, []
+        pre = [entry for entry in callbacks if not entry[1]]
+        post = [entry for entry in callbacks if entry[1]]
         try:
-            self._finish('rollback')
+            self._finish('rollback', pre)
         finally:
-            self._rollback_only = False
-            self._wrapped.rollback()
+            try:
+                self._wrapped.rollback()
+            except BaseException:
+                self._rollback_only = True
+                self._finish('unverified', post)
+                raise
+            else:
+                self._rollback_only = False
+                self._finish('rollback', post)
 
     def commit(self):
         if self._rollback_only:
