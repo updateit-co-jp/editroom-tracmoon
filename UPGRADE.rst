@@ -240,6 +240,13 @@ Before updating Python or the database, stop all writers, take a consistent
 backup of the database and files and test restoring it separately. For an
 older Trac binary, restore the matching pre-upgrade database and files
 together; disabling new compression does not make the older binary compatible.
+Use ``trac-admin ENV attachment compress --dry-run`` to inspect migration
+candidates and ``--apply`` to convert them, or use ``attachment decompress``
+with the same options to revert storage format. Both accept ``--limit N``.
+If a storage transition is interrupted, inspect it with
+``attachment recover --dry-run``, followed by ``--apply`` only when all
+environment writers are stopped. This only reconciles verified recovery records;
+unreferenced files and ambiguous states are kept for inspection.
 See the `upgrade guide <https://updateit-co-jp.github.io/editroom-tracmoon/upgrade.html>`__
 for the administrative migration and recovery procedure.
 
