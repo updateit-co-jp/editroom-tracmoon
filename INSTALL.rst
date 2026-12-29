@@ -40,8 +40,13 @@ Mandatory Dependencies
 
 To install Trac, the following software packages must be installed:
 
-- `Python <https://www.python.org/>`__, version >= 3.13 (3.14 or later
-  recommended)
+- `Python <https://www.python.org/>`__, version >= 3.14, built with the standard-library
+  ``compression.zstd`` module. Test the service interpreter before installing::
+
+     /path/to/venv/bin/python -I -c "from compression import zstd; assert zstd.decompress(zstd.compress(b'trac')) == b'trac'"
+
+  If this fails, use a Python build with libzstd support. Installing a
+  third-party zstd package does not add the standard-library module.
 - `setuptools <https://pypi.org/project/setuptools>`__, version >= 67.0
 - `packaging <https://pypi.org/project/packaging/>`__, version >= 24.2
 - `Jinja2 <https://pypi.org/project/Jinja2>`__, version >= 3.0
@@ -298,7 +303,7 @@ Installing with uv
 ~~~~~~~~~~~~~~~~~~
 
 `uv <https://docs.astral.sh/uv/>`__ can create the virtual environment
-and install the wheel. Use Python 3.14 or later (3.13 is the minimum):
+and install the wheel. Use Python 3.14 or later with zstd support:
 
 .. container:: wiki-code
 

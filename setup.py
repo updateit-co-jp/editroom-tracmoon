@@ -19,7 +19,7 @@ import sys
 from setuptools import setup
 
 
-min_python = (3, 13)
+min_python = (3, 14)
 if sys.version_info < min_python:
     print("Trac requires Python %d.%d or later" % min_python)
     sys.exit(1)

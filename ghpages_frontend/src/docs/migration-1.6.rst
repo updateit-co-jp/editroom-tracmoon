@@ -232,6 +232,7 @@ Trac は Subversion のリポジトリを直接読むためです。
    uv python install 3.14
    uv python find 3.14 --managed-python
    uv venv --no-project --python 3.14 --managed-python .venv
+   .venv/bin/python -I -c "from compression import zstd; assert zstd.decompress(zstd.compress(b'trac')) == b'trac'"
    uv pip install --python .venv/bin/python /home/trac/udi-custom-trac/"trac-X.Y.Z-py3-none-any.whl[markdown]" Babel passlib
    uv pip check --python .venv/bin/python
    uv run --no-project trac-admin --version
@@ -484,6 +485,44 @@ OS ユーザーが異なる場合は、OS 管理者が新環境側の所有者�
 - リポジトリのキャッシュ再同期が必要な場合は、パスと読み取り権限を確認してから
   ``uv run --no-project trac-admin "$REH/projects/<project>" repository resync <リポジトリ名>`` を実行します。
   リビジョン数が多いと時間がかかります。
+
+移行先プロジェクトの添付保存
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+設定対象は各プロジェクトの ``conf/trac.ini`` の既存の ``[attachment]`` セクションです。
+この例は既定値です。リリースノートで添付圧縮の対応版か確認してから使用してください。
+
+.. code-block:: ini
+
+   [attachment]
+   compression_enabled = true
+   compression_level = 1
+   compression_ignore_extensions = .zst,.zstd,.zip,.gz,.gzip,.tgz,.bz2,.tbz,.tbz2,.xz,.txz,.tzst,.7z,.rar,.lz4,.lzma,.br,.z,.svgz,.jar,.war,.apk,.epub,.docx,.docm,.xlsx,.xlsm,.pptx,.pptm,.odt,.ods,.odp,.jpg,.jpeg,.png,.gif,.webp,.avif,.heic,.heif,.mp3,.aac,.m4a,.ogg,.opus,.flac,.mp4,.m4v,.mov,.webm,.mkv
+
+未設定でも有効です。新規添付・同名置換を未圧縮にするには ``compression_enabled = false`` とします。
+無効にしても圧縮済みの添付は読めます。レベルは圧縮率の百分率ではなく整数です。
+``1`` から ``22`` までの整数を指定します。通常は ``1`` を使い、高くする前に保存時間とメモリを測定してください。
+除外リストを指定すると既定リストを置き換えます。カンマ区切り・大文字小文字を区別しない末尾一致で、
+例として ``.gz`` は ``archive.tar.GZ`` にも一致します。明示的な空値は「拡張子による除外なし」です。
+除外対象は元の内容を保存し、除外外でも容量が減らない添付は未圧縮のままです。
+設定を保存してサービスを再起動しても、過去の添付を自動で変換したり、設定したレベルで圧縮し直したりはしません。
+
+本家 Trac 1.6.x のファイルを直接圧縮してはいけません。Python 3.14 以上で上記の zstd 検査に
+成功した環境を使い、手順 4 で復元・upgrade した**コピー先**に対してのみ実行します。
+複数環境がある場合は、それぞれの ``conf/trac.ini`` と DB 接続先を確認してください。
+まず書込みが止まったリハーサル用の 1 環境を選びます。
+
+.. code-block:: sh
+
+   admin=/home/trac/udi-custom-trac/.venv/bin/trac-admin
+   env=/var/trac-rehearsal/projects/project1
+   "$admin" "$env" attachment compress --dry-run
+
+`添付の設定と既存添付の移行 <upgrade.html#attachment-migration>`__ に従い、同時点の DB と files の
+バックアップ、復元試験、必要容量とスキップ理由を確認してから ``--apply`` に進みます。
+中断・エラー時は原本と復旧情報を保持し、内容ハッシュ・サイズ・件数が確認できるまで書込みを再開しません。
+本番コピーは手順 6 で取り直すため、移行する場合はその時点のコピーについても同じ確認を行います。
+切戻し時は手順 7 のとおり、移行元の旧 DB と files を組で使用します。
 
 旧開発版で移行済みの環境で Markdown ヘルプだけを補う場合
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

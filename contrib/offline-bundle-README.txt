@@ -5,7 +5,9 @@ This bundle holds the Trac wheel and every runtime dependency wheel, pinned to
 the versions in the project's uv.lock.  Installing from it needs no package
 index (PyPI), so the dependency versions are identical on every machine.
 
-Target: Linux with standard CPython 3.14 (not 3.14t).
+Target: Linux with standard CPython 3.14 (not 3.14t), built with libzstd
+support for the standard-library compression.zstd module. Python and its
+optional modules are not supplied by the dependency wheels.
 The full bundle supports glibc 2.17 or newer on x86_64 and glibc 2.28 or
 newer on aarch64. musl-based distributions are not supported.
 
@@ -30,6 +32,7 @@ offline; neither is bundled. Use an absolute interpreter path for
     unzip trac-bundle-<version>-linux-cp314.zip
     cd trac-bundle-<version>
     uv venv --offline --no-python-downloads --python 3.14 /opt/trac/venv
+    /opt/trac/venv/bin/python -I -c "from compression import zstd; assert zstd.decompress(zstd.compress(b'trac')) == b'trac'"
     uv pip install --offline --no-cache --no-index --find-links ./wheels \
         --python /opt/trac/venv \
         "trac[babel,pygments,markdown,rest,textile,mysql,psycopg2-binary]" \

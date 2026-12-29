@@ -1,6 +1,21 @@
 Release Notes for trac moon 1.8
 ===============================
 
+Attachment storage (new in this source revision)
+-------------------------------------------------
+
+The release that introduces attachment compression requires Python 3.14 or
+later with the standard-library ``compression.zstd`` module. New attachments
+are eligible for lossless zstd storage by default. Existing attachments remain
+readable; neither upgrading nor changing ``[attachment]`` options rewrites
+them. To opt out for subsequent writes, set ``compression_enabled = false``.
+Before updating Python or the database, stop all writers, take a consistent
+backup of the database and files and test restoring it separately. For an
+older Trac binary, restore the matching pre-upgrade database and files
+together; disabling new compression does not make the older binary compatible.
+See the `upgrade guide <https://updateit-co-jp.github.io/editroom-tracmoon/upgrade.html>`__
+for the administrative migration and recovery procedure.
+
 Upgrade notice for tracd Digest authentication
 ----------------------------------------------
 

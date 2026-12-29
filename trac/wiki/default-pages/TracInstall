@@ -16,7 +16,7 @@ These are generic instructions for installing and setting up Trac. While you may
 
 To install Trac, the following software packages must be installed:
 
- * [https://www.python.org/ Python], version >= 3.13 (3.14 or later recommended)
+ * [https://www.python.org/ Python], version >= 3.14 with the standard-library `compression.zstd` module
  * [https://pypi.org/project/setuptools setuptools], version >= 67.0
  * [https://pypi.org/project/packaging packaging], version >= 24.2
  * [https://pypi.org/project/Jinja2 Jinja2], version >= 3.0
@@ -135,7 +135,7 @@ python -m pip install "/path/to/trac-1.8.0-py3-none-any.whl[babel,rest,pygments,
 
 === Installing with uv #Usinguv
 
-[https://docs.astral.sh/uv/ uv] can create the virtual environment and install the wheel. Use Python 3.14 or later (3.13 is the minimum):
+[https://docs.astral.sh/uv/ uv] can create the virtual environment and install the wheel. Use Python 3.14 or later with zstd support:
 
 {{{#!sh
 uv venv --python 3.14 /path/to/venv

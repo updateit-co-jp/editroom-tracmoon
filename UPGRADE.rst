@@ -228,12 +228,27 @@ changes:
 Test login, notification delivery and upload sizes in the migration
 rehearsal before restoring production access.
 
-.. _to1.8:
-
-Upgrading to Trac 1.8 from Python 3.12 or earlier
+Attachment storage (new in this source revision)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Trac 1.8 requires Python 3.13 or later (3.14 or later recommended). If
+The release that introduces attachment compression requires Python 3.14 or
+later with the standard-library ``compression.zstd`` module. New attachments
+are eligible for lossless zstd storage by default. Existing attachments remain
+readable; neither upgrading nor changing ``[attachment]`` options rewrites
+them. To opt out for subsequent writes, set ``compression_enabled = false``.
+Before updating Python or the database, stop all writers, take a consistent
+backup of the database and files and test restoring it separately. For an
+older Trac binary, restore the matching pre-upgrade database and files
+together; disabling new compression does not make the older binary compatible.
+See the `upgrade guide <https://updateit-co-jp.github.io/editroom-tracmoon/upgrade.html>`__
+for the administrative migration and recovery procedure.
+
+.. _to1.8:
+
+Upgrading to Trac 1.8 from Python 3.13 or earlier
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+This version requires Python 3.14 or later with zstd support. If
 the server runs an older Python, the virtual environment must be
 replaced. The existing Trac environment itself does not need to be
 recreated.
@@ -247,8 +262,9 @@ Stop the web server, then back up the environment directory and the
 database before continuing.
 
 .. _a2.createanewvirtualenvironmentwithpython3.13orlater:
+.. _a2.createanewvirtualenvironmentwithpython3.14orlater:
 
-2. Create a new virtual environment with Python 3.13 or later
+2. Create a new virtual environment with Python 3.14 or later
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
 
 With uv:
@@ -262,7 +278,7 @@ With uv:
          uv venv --python 3.14 /path/to/new-venv
          uv pip install --python /path/to/new-venv/bin/python /path/to/trac-1.8.0-py3-none-any.whl
 
-With pip, use a Python 3.13 or later interpreter:
+With pip, use a Python 3.14 or later interpreter:
 
 .. container:: wiki-code
 

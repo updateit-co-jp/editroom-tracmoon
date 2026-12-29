@@ -25,7 +25,7 @@
 
 ## ビルド・テスト・ローカル開発
 
-- ローカル開発・テストは uv が導入済みの環境を前提とする。対応は Python 3.13 以上で、`.python-version` で推奨の 3.14 を指定している。初回は `uv sync --no-install-project` → `make PYTHON="uv run --no-sync python" compile` → `uv sync` の順で実行し、Trac 本体のインストール前に翻訳をコンパイルする。
+- ローカル開発・テストは uv が導入済みの環境を前提とする。対応は標準の `compression.zstd` を備えた Python 3.14 以上。`.python-version` で 3.14 を指定している。初回は `uv sync --no-install-project` → `make PYTHON="uv run --no-sync python" compile` → `uv sync` の順で実行し、Trac 本体のインストール前に翻訳をコンパイルする。
 - 開発用環境は `uv run trac-admin ./temp/test-env initenv` で作成し、`make PYTHON="uv run python" server env=./temp/test-env port=8000` でローカルサーバーを起動する。
 - AI はタスクに必要なテストを実行できる。単体テストは `make PYTHON="uv run python" unit-test`、個別実行の例は `make PYTHON="uv run python" test=trac/ticket/tests/model.py`。ブラウザテストは `make PYTHON="uv run --group functional python" functional-test` を使い、両方を実行する場合はターゲットを `test` にする。
 - wheel のビルドは GitHub Actions が担当する。wheel の生成とインストールを含む `contrib/uv-smoke.sh` も GitHub Actions で実行する。

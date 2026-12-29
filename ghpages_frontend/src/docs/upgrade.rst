@@ -13,7 +13,7 @@ uv で運用している Trac を配布 wheel で更新する手順です。
   更新先の wheel とリリースノートを取得します。戻すときに備えて旧 wheel と依存パッケージも確保します。
 - `UPGRADE.rst（英語の原文） <https://github.com/updateit-co-jp/editroom-tracmoon/blob/main/UPGRADE.rst>`__ の
   ``pip`` の手順は、このフォークの運用対象外です。この手順書の ``uv pip`` と ``uv run --no-project`` を使ってください。
-- Trac 1.8 系には Python 3.13 以上が必要です。この手順では uv 管理の Python 3.14 を使います。
+- 添付圧縮を含む版には標準の ``compression.zstd`` が利用できる Python 3.14 以上が必要です。Python 3.13 の仮想環境は引き継げません。この手順では uv 管理の Python 3.14 を使います。
   更新時に Python も切り替える場合は、事前に別の作業ディレクトリに Python 3.14 の仮想環境を
   用意し、新しい wheel と必要な依存パッケージを入れてください。
 - プラグイン、データベースドライバー、Subversion の Python バインディングを使っている場合は、
@@ -74,7 +74,7 @@ PostgreSQL や MySQL を使っている場合はデータベースの復元手�
 
 ``[markdown]`` は、チケットの Markdown 編集に必要な ``markdown-it-py`` を一緒に入れるオプションです。
 以前の wheel を ``[markdown]`` なしで入れていた環境でも、これを付けて更新すると Markdown モードが有効になります。
-``trac.ini`` の変更は不要です。
+Markdown 自体は ``trac.ini`` の変更を必要としません。添付の新規保存は既定で圧縮が有効になるため、下の添付設定も確認します。
 地域名のタイムゾーンに必要な pytz は Trac wheel の必須依存となりました。
 旧版で pytz が未導入の場合でも、上記の更新コマンドで自動的に導入されます。
 
@@ -88,6 +88,7 @@ Python も切り替える場合は、上で用意した新しい作業ディレ�
 
 .. code-block::
 
+   .venv/bin/python -I -c "from compression import zstd; assert zstd.decompress(zstd.compress(b'trac')) == b'trac'"
    uv pip check --python .venv/bin/python
    uv run --no-project tracd --version
    uv run --no-project python -c "from trac.util.datefmt import get_timezone; assert get_timezone('Asia/Tokyo') is not None"
@@ -105,6 +106,74 @@ Python も切り替える場合は、上で用意した新しい作業ディレ�
 ``uv run --no-project trac-admin "$PWD/project" wiki upgrade`` を実行します。
 Markdown の書き方を説明する ``MarkdownFormatting`` ページは、このコマンドで既存のプロジェクトに追加されます。
 ``upgrade`` が失敗した場合は、サービスを停止したままエラーを確認します。
+
+.. _attachment-migration:
+
+添付の設定と既存添付の移行
+---------------------------------------
+
+設定対象は各プロジェクトの ``conf/trac.ini`` の既存の ``[attachment]`` セクションです。
+この例は既定値です。リリースノートで添付圧縮の対応版か確認してから使用してください。
+
+.. code-block:: ini
+
+   [attachment]
+   compression_enabled = true
+   compression_level = 1
+   compression_ignore_extensions = .zst,.zstd,.zip,.gz,.gzip,.tgz,.bz2,.tbz,.tbz2,.xz,.txz,.tzst,.7z,.rar,.lz4,.lzma,.br,.z,.svgz,.jar,.war,.apk,.epub,.docx,.docm,.xlsx,.xlsm,.pptx,.pptm,.odt,.ods,.odp,.jpg,.jpeg,.png,.gif,.webp,.avif,.heic,.heif,.mp3,.aac,.m4a,.ogg,.opus,.flac,.mp4,.m4v,.mov,.webm,.mkv
+
+未設定でも有効です。新規添付・同名置換を未圧縮にするには ``compression_enabled = false`` とします。
+無効にしても圧縮済みの添付は読めます。レベルは圧縮率の百分率ではなく整数です。
+``1`` から ``22`` までの整数を指定します。通常は ``1`` を使い、高くする前に保存時間とメモリを測定してください。
+除外リストを指定すると既定リストを置き換えます。カンマ区切り・大文字小文字を区別しない末尾一致で、
+例として ``.gz`` は ``archive.tar.GZ`` にも一致します。明示的な空値は「拡張子による除外なし」です。
+除外対象は元の内容を保存し、除外外でも容量が減らない添付は未圧縮のままです。
+設定変更だけでは過去の添付を変換したり圧縮し直したりしません。
+圧縮済み添付のダウンロードでは、X-Sendfile を使わず、展開済みの一時ファイルから内容を返します。
+一時ディレクトリには、同時にダウンロードする添付の展開後サイズに応じた空き容量が必要です。
+
+既存添付をそのまま使う場合、下記の変換は不要です。添付の登録内容は従来どおりで、保存済みの
+ファイルだけを圧縮してサーバーの使用量を減らしたい場合に、管理者が明示的に変換します。
+
+1. 対象環境と同じ版の Python・Trac を使用します。本番と切り離したコピーへ DB と files の同じ時点のバックアップを
+   復元し、読み出せることを確認します。まずそのコピーを対象に手順を試してください。既存本番の
+   Web／WSGI、連携ジョブ、添付を変更する全 CLI は変換中に起動しないようにします。
+2. 対象を一つに絞って、書込みを停止したまま新版の管理コマンドを使います。以下のパスは実際の対象に置き換えてください。
+
+   .. code-block:: sh
+
+      admin=/home/trac/udi-custom-trac/.venv/bin/trac-admin
+      env=/absolute/path/to/project
+      "$admin" "$env" help attachment compress
+      "$admin" "$env" attachment compress --dry-run
+
+   コマンドが見つからない版で続行しないでください。対象件数・論理サイズ・現在の保存サイズ、
+   スキップ理由と作業用領域の見積もりを確認します。実際の削減量は変換後の保存サイズで確認します。
+   復旧用の原本、一時ファイル、バックアップの容量も確保してください。
+3. 結果とバックアップを確認してから、同じ対象・設定で変換します。
+
+   .. code-block:: sh
+
+      "$admin" "$env" attachment compress --apply
+      "$admin" "$env" attachment compress --dry-run
+
+   少量ずつ試す場合は ``--limit 10`` などで件数を制限します。
+   成功件数とエラーの有無を確認し、検証した添付が未処理に戻っていないことを確認します。
+   移行では原本と完全展開した内容の SHA-256 と論理サイズを照合します。照合できるのは
+   移行直前の現物との一致で、元のアップロード時にさかのぼって正しさを証明するものではありません。
+   念のため代表例を CLI でエクスポートし、移行前に取得した内容・サイズとも照合してください。
+   サイズ不一致、原本欠落、ディスク不足、保存や照合の失敗があれば、サービスを止めたままログと
+   復旧用ファイルを保全します。問題が解決し、整合が確認できてから dry-run と同じ操作で再開します。
+4. 既に変換済みの添付を旧保存形式へ戻す場合も、まずバックアップを検証し、書込みを止めて実行します。
+
+   .. code-block:: sh
+
+      "$admin" "$env" attachment decompress --dry-run
+      "$admin" "$env" attachment decompress --apply
+
+   ``compression_enabled = false`` は復元手順ではありません。旧 Trac・旧 Python に戻すには、
+   旧版用の仮想環境と、更新前の DB（旧スキーマ）と files を一組で復元してください。
+   更新後に追加・変更されたデータがあれば、切戻し前にその一式も別途保存し、差分を扱う方針を決めます。
 
 再起動と確認
 ------------------------

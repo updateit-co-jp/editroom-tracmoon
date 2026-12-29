@@ -90,6 +90,7 @@ jobs:
         "$bin/trac-admin" "$RUNNER_TEMP/trac-smoke-env" initenv "Wheel smoke test" sqlite:db/trac.db
         "$bin/tracd" --version
         "$bin/python" -I "$GITHUB_WORKSPACE/contrib/check-named-timezone.py"
+        "$bin/python" -I "$GITHUB_WORKSPACE/contrib/check-attachment-storage.py"
         echo "version=$version" >> "$GITHUB_OUTPUT"
 
     - name: Build and check the offline bundle
@@ -123,6 +124,7 @@ jobs:
         bin="$RUNNER_TEMP/trac-bundle-venv/bin"
         "$bin/python" -c "import babel, pytz, pygments, markdown_it, docutils, textile, pymysql, psycopg2"
         "$bin/python" -I "$GITHUB_WORKSPACE/contrib/check-named-timezone.py"
+        "$bin/python" -I "$GITHUB_WORKSPACE/contrib/check-attachment-storage.py"
         "$bin/python" - "$RUNNER_TEMP/bundle-check/htpasswd" <<'PY'
         from pathlib import Path
         import sys
