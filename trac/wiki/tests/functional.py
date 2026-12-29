@@ -18,6 +18,7 @@ import os
 import re
 import unittest
 import urllib.parse
+import zipfile
 
 from io import BytesIO
 
@@ -242,6 +243,30 @@ class TestWikiAddAttachment(FunctionalTestCaseSetup):
         tc.find(re.escape(filename))
         tc.find(r'Download all attachments as:\s+<a rel="nofollow" '
                 r'href="/zip-attachment/wiki/%s/">.zip</a>' % name)
+
+
+class TestWikiCompressedAttachment(FunctionalTestCaseSetup):
+    def runTest(self):
+        """Browser upload and download preserve the original compressed bytes."""
+        name = self._tester.create_wiki_page()
+        text = 'A compressible attachment line.\n' * 3000
+        payload = text.encode('utf-8')
+        filename = self._tester.attach_file_to_wiki(
+            name, data=text, filename='compressed.txt')
+        env = self._testenv.get_trac_environment()
+        attachment = Attachment(env, 'wiki', name, filename)
+        self.assertLess(os.path.getsize(attachment.path), len(payload))
+        self.assertIsNotNone(attachment._stored)
+        self._tester.go_to_url('/attachment/wiki/%s/%s' % (name, filename))
+        tc.find('A compressible attachment line')
+        status, body = b.download('/raw-attachment/wiki/%s/%s' %
+                                  (name, filename))
+        self.assertEqual(200, status)
+        self.assertEqual(payload, body)
+        status, body = b.download('/zip-attachment/wiki/%s/' % name)
+        self.assertEqual(200, status)
+        with zipfile.ZipFile(BytesIO(body)) as archive:
+            self.assertEqual(payload, archive.read(filename))
 
 
 _plugin_py = """\
@@ -735,6 +760,7 @@ def functionalSuite(suite=None):
     suite.addTest(TestWikiDelete())
     suite.addTest(TestWikiCancelAttachment())
     suite.addTest(TestWikiAddAttachment())
+    suite.addTest(TestWikiCompressedAttachment())
     suite.addTest(TestWikiPageManipulator())
     suite.addTest(TestWikiHistory())
     suite.addTest(TestWikiEditComment())

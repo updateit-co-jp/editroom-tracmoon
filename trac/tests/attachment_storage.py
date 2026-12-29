@@ -259,6 +259,13 @@ class AttachmentStorageTestCase(unittest.TestCase):
         with self.assertRaises(TracError):
             module.process_request(req)
         self.assertEqual([], req.status_sent)
+        # A ZIP list must also fail before sending HTTP 200.
+        self._insert('healthy.txt', content=b'healthy')
+        zip_request = self._req('/zip-attachment/wiki/Source/')
+        module.match_request(zip_request)
+        with self.assertRaises(TracError):
+            module.process_request(zip_request)
+        self.assertEqual([], zip_request.status_sent)
 
     def test_replace_formats_and_move_delete(self):
         a = self._insert()

@@ -554,13 +554,22 @@ class AttachmentModule(Component):
                               num=pretty_size(self.max_zip_size)),
                             _("Download failed"))
 
-        req.send_response(200)
-        req.send_header('Content-Type', 'application/zip')
-        filename = 'attachments-%s-%s.zip' % \
-                   (parent.realm, re.sub(r'[/\\:]', '-', str(parent.id)))
-        req.send_header('Content-Disposition',
-                        content_disposition('inline', filename))
-        req.end_headers()
+        # With compressed data, integrity errors must be reported *before*
+        # sending a successful response. Keep the existing incremental ZIP
+        # path for lists containing only legacy uncompressed attachments.
+        verified_zip = any(a._stored is not None for a in attachments)
+
+        def send_headers():
+            req.send_response(200)
+            req.send_header('Content-Type', 'application/zip')
+            filename = 'attachments-%s-%s.zip' % \
+                       (parent.realm, re.sub(r'[/\\:]', '-', str(parent.id)))
+            req.send_header('Content-Disposition',
+                            content_disposition('inline', filename))
+            req.end_headers()
+
+        if not verified_zip:
+            send_headers()
 
         def write_partial(fileobj, start):
             end = fileobj.tell()
@@ -591,7 +600,10 @@ class AttachmentModule(Component):
                         zipinfo.file_size = os.fstat(fd.fileno()).st_size
                         with zipfile.open(zipinfo, 'w') as entry:
                             shutil.copyfileobj(fd, entry)
-                    pos = write_partial(fileobj, pos)
+                    if not verified_zip:
+                        pos = write_partial(fileobj, pos)
+            if verified_zip:
+                send_headers()
             write_partial(fileobj, pos)
         raise RequestDone
 
@@ -1591,7 +1603,7 @@ class Attachment(object):
         to X-Sendfile. The context owning stream closes it on RequestDone.
         """
         last_modified = http_date(datetime.fromtimestamp(
-            os.stat(self.path).st_mtime, localtz))
+            stream.attachment_mtime, localtz))
         if last_modified == req.get_header('If-Modified-Since'):
             req.send_response(304)
             req.send_header('Content-Length', 0)

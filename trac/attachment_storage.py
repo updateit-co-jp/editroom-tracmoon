@@ -182,11 +182,12 @@ def plain_hash(path, size):
         return copy_hash(stream, size)
 
 
-def decode(env, record, size, output=None):
+def decode(env, record, size, output=None, *, with_mtime=False):
     """Read and verify the complete logical payload, optionally copying it."""
     zstd = require_zstd()
     with checked_open(record.path(env)) as source:
-        if os.fstat(source.fileno()).st_size != record.stored_size:
+        source_stat = os.fstat(source.fileno())
+        if source_stat.st_size != record.stored_size:
             raise TracError(_("Compressed attachment size does not match "
                               "its storage metadata"))
         options = {zstd.DecompressionParameter.window_log_max: WINDOW_LOG}
@@ -197,7 +198,7 @@ def decode(env, record, size, output=None):
             raise TracError(_("Could not decompress attachment")) from exc
     if digest != record.sha256:
         raise TracError(_("Attachment content checksum mismatch"))
-    return digest
+    return (digest, source_stat.st_mtime) if with_mtime else digest
 
 
 def opened_payload(env, record, size):
@@ -206,7 +207,8 @@ def opened_payload(env, record, size):
     # in RAM. TemporaryFile is private and closes even on exceptions.
     stream = TemporaryFile(prefix='read-', dir=storage_dir(env))
     try:
-        decode(env, record, size, stream)
+        _, stream.attachment_mtime = decode(env, record, size, stream,
+                                           with_mtime=True)
         stream.seek(0)
         return stream
     except BaseException:
