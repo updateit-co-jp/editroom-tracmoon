@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import random
+import shutil
 import stat
 import struct
 import subprocess
@@ -1717,6 +1718,45 @@ os._exit(23)
         finally:
             env.shutdown()
 
+    @unittest.skipIf(os.name == 'nt', 'symbolic links')
+    def test_hotcopy_external_db_dump_stays_in_backup(self):
+        base = Path(self.env.path)
+        for backend in ('postgres', 'mysql'):
+            for kind in ('directory', 'file'):
+                with self.subTest(backend=backend, kind=kind):
+                    name = backend + '-' + kind
+                    source, dest = base / name, base / (name + '-backup')
+                    live = Environment(str(source), create=True)
+                    outside = base / (name + '-outside')
+                    outside.mkdir()
+                    filename = backend + '-db-backup.sql'
+                    try:
+                        with live.db_transaction:
+                            live.config.set('trac', 'database',
+                                            backend + ':///fixture')
+                            if kind == 'directory':
+                                (source / 'db').rename(source / 'old-db')
+                                (source / 'db').symlink_to(outside)
+                            else:
+                                (source / 'db' / filename).symlink_to(
+                                    outside / filename)
+                            errors = io.StringIO()
+                            with patch.object(live, 'backup') as backup, \
+                                    redirect_stdout(io.StringIO()), \
+                                    redirect_stderr(errors):
+                                rc = AdminCommandManager(live).execute_command(
+                                    'hotcopy', str(dest))
+                            backup.assert_called_once()
+                            target = Path(backup.call_args.args[0])
+                            self.assertTrue(target.resolve()
+                                            .is_relative_to(dest))
+                            self.assertFalse(target.is_symlink())
+                            self.assertEqual(filename, target.name)
+                            self.assertIn(str(target), errors.getvalue())
+                            self.assertEqual(1, rc)
+                    finally:
+                        live.shutdown()
+
     def test_hotcopy_keeps_database_when_one_attachment_tree_fails(self):
         base = Path(self.env.path)
         env = Environment(str(base / 'live'), create=True)
@@ -1734,6 +1774,34 @@ os._exit(23)
                 result = self._assert_partial_hotcopy(env, base / 'backup',
                                                       str(blocked))
             self.assertEqual(1, result.count('cannot list directory'))
+        finally:
+            env.shutdown()
+
+    @unittest.skipIf(os.name == 'nt', 'symbolic links')
+    def test_hotcopy_reports_external_link_even_after_copy_error(self):
+        base = Path(self.env.path)
+        env = Environment(str(base / 'live'), create=True)
+        try:
+            dest = base / 'backup'
+            external = base / 'outside'
+            external.mkdir()
+            tree = Path(env.attachments_dir)
+            tree.mkdir(parents=True)
+            (tree / 'external').symlink_to(external)
+            bad = Path(env.path) / 'htdocs' / 'bad-file'
+            bad.write_bytes(b'not readable')
+            copy2 = shutil.copy2
+
+            def fail_one_file(src, dst):
+                if os.fsdecode(src) == str(bad):
+                    raise OSError(errno.EACCES, 'cannot copy file')
+                return copy2(src, dst)
+
+            with patch('shutil.copy2', fail_one_file):
+                result = self._assert_partial_hotcopy(env, dest,
+                                                      'cannot copy file')
+            self.assertIn(str(dest / 'files' / 'attachments' / 'external'),
+                          result)
         finally:
             env.shutdown()
 

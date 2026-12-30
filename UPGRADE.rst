@@ -304,8 +304,11 @@ still attempts the requested database backup, and exits non-zero. Do not use
 this partial copy as a complete backup. On Windows, directory junctions
 are listed and omitted without copying their targets. Back up those targets
 separately; hotcopy returns non-zero if it had to omit any.
-For a complete backup, stop all
-writers and take a coordinated backup of the database, the environment
+If the usual PostgreSQL/MySQL dump filename is a link or would point outside
+the copy, hotcopy writes the SQL dump to a new private directory under the
+destination, prints that path, and exits non-zero. Use the reported file,
+not the old linked location, when restoring the database.
+For a complete backup, stop all writers and take a coordinated backup of the database, the environment
 and the actual attachment tree, including hidden files and recovery
 journals. Restore them to separate storage and repoint links to the restored
 files before opening the copy or running recovery. Non-cyclic relative links
