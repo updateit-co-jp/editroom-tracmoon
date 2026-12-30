@@ -1388,6 +1388,10 @@ class EnvironmentAdmin(Component):
             if dumped.parent != stage or dumped.is_symlink() or not \
                     dumped.is_file():
                 raise AdminCommandError(_("Unexpected database dump output."))
+            # pg_dump and mysqldump may create a world-readable file under
+            # a typical umask. Keep the dump private when it leaves stage.
+            if os.name != 'nt':
+                dumped.chmod(0o600)
             keep = True
             target = root / 'db' / dumped.name
             try:

@@ -307,7 +307,8 @@ separately; hotcopy returns non-zero if it had to omit any.
 If the usual PostgreSQL/MySQL dump filename is a link or would point outside
 the copy, hotcopy writes the SQL dump to a new private directory under the
 destination, prints that path, and exits non-zero. Use the reported file,
-not the old linked location, when restoring the database.
+not the old linked location, when restoring the database. PostgreSQL and
+MySQL dump files are readable and writable only by the owner on POSIX.
 For a complete backup, stop all writers and take a coordinated backup of the database, the environment
 and the actual attachment tree, including hidden files and recovery
 journals. Restore them to separate storage and repoint links to the restored

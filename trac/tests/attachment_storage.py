@@ -336,8 +336,10 @@ class AttachmentStorageTestCase(unittest.TestCase):
                     name = scheme + '-db-backup.sql'
                     if scheme == 'postgres':
                         name += '.gz'
-                    self.assertEqual(b'dump', (Path(dest) / 'db' / name)
-                                     .read_bytes())
+                    dbfile = Path(dest) / 'db' / name
+                    self.assertEqual(b'dump', dbfile.read_bytes())
+                    if os.name != 'nt':
+                        self.assertEqual(0o600, stat.S_IMODE(dbfile.stat().st_mode))
                     self.assertEqual([], list(Path(dest).glob('hotcopy-db-*')))
         finally:
             live.shutdown()
