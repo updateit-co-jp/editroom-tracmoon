@@ -26,7 +26,7 @@ import setuptools
 import shutil
 import sys
 import time
-from configparser import RawConfigParser
+from configparser import Error as ConfigParserError, RawConfigParser
 from pathlib import Path
 from subprocess import PIPE, Popen
 from tempfile import mkdtemp
@@ -1416,25 +1416,20 @@ class EnvironmentAdmin(Component):
                     raise AdminCommandError(_(
                         "SQLite backup path is outside the destination."))
                 self.env.backup(target)
-                # A consistent snapshot isn't enough if the unchanged
-                # configuration would still open the source database.
-                # Apply the connector's original path to the copy (not
-                # the already resolved path returned by get_connector).
-                configured = parse_connection_uri(connection_uri)[1]['path']
-                copy_path = os.path.realpath(os.path.join(dest, configured))
-                if os.path.isabs(configured) or os.path.normcase(copy_path) != \
-                        os.path.normcase(os.path.realpath(target)):
-                    retval = 1
-                    printerr(_("SQLite snapshot saved at %(path)s. Before "
-                               "opening the copy, set [trac] database in its "
-                               "own local configuration to this snapshot using "
-                               "an environment-relative path; keep the URI "
-                               "options. The copied setting can open the "
-                               "source database.", path=target))
             elif prefix != 'sqlite' and not no_db:
                 printout(_("Backing up database ..."))
                 if not self._hotcopy_database_dump(dest, prefix):
                     retval = 1
+
+        # Read the copied configuration only after releasing the live DB lock.
+        if sqlite_path and not self._hotcopy_uses_sqlite_snapshot(dest, target):
+            retval = 1
+            printerr(_("SQLite snapshot saved at %(path)s. Before "
+                       "opening the copy, set [trac] database in its "
+                       "own local configuration to this snapshot using "
+                       "an environment-relative path; keep the URI "
+                       "options. The copied setting can open the "
+                       "source database.", path=target))
 
         # An independent problem elsewhere in the copy must not suppress
         # the instructions for these links. No live database lock is held.
@@ -1469,6 +1464,29 @@ class EnvironmentAdmin(Component):
 
         printout(_("Hotcopy done."))
         return 1 if journal_error is not None else retval
+
+    @staticmethod
+    def _hotcopy_uses_sqlite_snapshot(dest, target):
+        # Relative [inherit] paths can resolve to a different configuration
+        # after copying. Read the effective setting *there*. Never open the
+        # copied Environment or connect to the configured database to test it.
+        try:
+            conf = os.path.realpath(os.path.join(dest, 'conf'))
+            config = Configuration(os.path.join(conf, 'trac.ini'))
+            if not config.exists:
+                return False
+            uri = config.get('trac', 'database')
+            if not uri.startswith('sqlite:'):
+                return False
+            configured = parse_connection_uri(uri)[1]['path']
+            return (configured != ':memory:' and not os.path.isabs(configured)
+                    and os.path.normcase(os.path.realpath(
+                        os.path.join(dest, configured))) ==
+                    os.path.normcase(os.path.realpath(target)))
+        except (ConfigParserError, OSError, RecursionError, TracError, ValueError):
+            # A broken or cyclic copied configuration isn't usable. Keep the
+            # snapshot and don't print parser errors (they can contain secrets).
+            return False
 
     def _hotcopy_database_dump(self, dest, prefix):
         # A connector may append a suffix (PostgreSQL writes .sql.gz).

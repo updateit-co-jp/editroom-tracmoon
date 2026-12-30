@@ -1416,6 +1416,52 @@ os._exit(23)
                 finally:
                     env.shutdown()
 
+    def test_hotcopy_checks_database_in_copied_inherited_config(self):
+        import sqlite3
+        root = Path(self.env.path)
+        live, restore = root / 'live', root / 'restore'
+        live.mkdir()
+        restore.mkdir()
+        src = live / 'project'
+        uri = 'sqlite:db/site.db?journal_mode=wal'
+        env = Environment(str(src), create=True,
+                          options=[('trac', 'database', uri)])
+        try:
+            env.config.remove('trac', 'database')
+            env.config.set('inherit', 'file', '../../shared.ini')
+            (live / 'shared.ini').write_text('[trac]\ndatabase = ' + uri)
+            env.config.save()
+            env.config.parse_if_needed(force=True)
+            cases = [('original', 'sqlite:' + (src / 'db/site.db').as_posix()),
+                     ('other', 'sqlite:db/elsewhere.db'), ('default', None),
+                     ('backend', 'postgres://user:secret@example.test/db'),
+                     ('invalid', 'sqlite:'), ('malformed', ''), ('same', uri)]
+            for label, restored_uri in cases:
+                with self.subTest(label=label):
+                    parent = restore / 'shared.ini'
+                    if restored_uri is None:
+                        parent.unlink(missing_ok=True)
+                    elif label == 'malformed':
+                        parent.write_text('not an ini file: secret')
+                    else:
+                        parent.write_text('[trac]\ndatabase = ' + restored_uri)
+                    dst = restore / label
+                    stderr = io.StringIO()
+                    with redirect_stderr(stderr), redirect_stdout(io.StringIO()):
+                        rc = AdminCommandManager(env).execute_command(
+                            'hotcopy', str(dst))
+                    self.assertEqual(0 if label == 'same' else 1, rc)
+                    if rc:
+                        self.assertIn('[trac] database', stderr.getvalue())
+                    self.assertNotIn('secret', stderr.getvalue())
+                    with closing(sqlite3.connect(
+                            (dst / 'db/site.db').as_uri() + '?mode=ro',
+                            uri=True)) as db:
+                        self.assertGreater(db.execute(
+                            'SELECT count(*) FROM wiki').fetchone()[0], 0)
+        finally:
+            env.shutdown()
+
     def test_hotcopy_sqlite_junction_alias_omits_live_database(self):
         import sqlite3
         base = Path(self.env.path)
