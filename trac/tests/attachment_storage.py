@@ -270,6 +270,29 @@ class AttachmentStorageTestCase(unittest.TestCase):
             module.process_request(zip_request)
         self.assertEqual([], zip_request.status_sent)
 
+    def test_zip_list_fails_before_headers_for_missing_compressed_entry(self):
+        self._insert('healthy.txt', content=b'plain')
+        missing = self._insert('missing.txt')
+        self.assertIsNotNone(missing._stored)
+        os.unlink(missing.path)
+        self._assert_missing_zip_rejected()
+
+    def test_mixed_zip_fails_before_headers_for_missing_plain_entry(self):
+        self._insert('healthy.txt')
+        missing = self._insert('missing.txt', content=b'plain')
+        self.assertIsNone(missing._stored)
+        os.unlink(missing.path)
+        self._assert_missing_zip_rejected()
+
+    def _assert_missing_zip_rejected(self):
+        req = self._req('/zip-attachment/wiki/Source/')
+        module = AttachmentModule(self.env)
+        self.assertTrue(module.match_request(req))
+        with self.assertRaises(ResourceNotFound):
+            module.process_request(req)
+        self.assertEqual([], req.status_sent)
+        self.assertEqual(b'', req.response_sent.getvalue())
+
     def test_replace_formats_and_move_delete(self):
         a = self._insert()
         old_path = a.path

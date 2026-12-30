@@ -595,6 +595,10 @@ class AttachmentModule(Component):
                         try:
                             source = attachment.open()
                         except ResourceNotFound:
+                            # A verified ZIP must contain every listed entry.
+                            # Legacy-only streams have already sent headers.
+                            if verified_zip:
+                                raise
                             continue
                     with source as fd:
                         zipinfo.file_size = os.fstat(fd.fileno()).st_size
