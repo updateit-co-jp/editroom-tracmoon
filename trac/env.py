@@ -1175,10 +1175,10 @@ class EnvironmentAdmin(Component):
         # or a recovery journal. It may appear or disappear while we copy.
         from trac.attachment_storage import UPLOAD_PREFIX
         attachroot = os.fsencode(self.env.attachments_dir)
-        prefix = os.fsencode(UPLOAD_PREFIX)
+        upload_prefix = os.fsencode(UPLOAD_PREFIX)
 
         def skip_upload(path):
-            if not os.path.basename(path).startswith(prefix):
+            if not os.path.basename(path).startswith(upload_prefix):
                 return False
             parent = os.path.dirname(path)
             if not is_path_below(parent, attachroot):

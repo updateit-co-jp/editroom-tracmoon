@@ -197,6 +197,24 @@ class AttachmentStorageTestCase(unittest.TestCase):
         finally:
             clone.shutdown()
 
+    def test_hotcopy_external_db_uses_backend_name_for_dump(self):
+        # Use an existing SQLite transaction for the lock. Exercise the
+        # actual hotcopy path and observe the dump request without either
+        # external server or credentials in the default unit suite.
+        live = Environment(os.path.join(self.env.path, 'live'), create=True)
+        try:
+            cmd = AdminCommandManager(live)
+            with live.db_transaction, patch.object(live, 'backup') as backup, \
+                    redirect_stdout(io.StringIO()):
+                for scheme in ('postgres', 'mysql'):
+                    live.config.set('trac', 'database', scheme + ':///fixture')
+                    dest = os.path.join(self.env.path, scheme)
+                    cmd.execute_command('hotcopy', dest)
+                    backup.assert_called_with(os.path.join(
+                        dest, 'db', scheme + '-db-backup.sql'))
+        finally:
+            live.shutdown()
+
     def test_parent_deleted_during_upload_preparation(self):
         env = self.env
         class Source(io.BytesIO):

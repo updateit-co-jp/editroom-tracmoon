@@ -346,7 +346,10 @@ API 連携など、対象環境に書き込む経路を止めます。
 
 旧環境の OS ユーザーで、手順 1 の変数を設定したシェルから次を実行します。
 ``hotcopy`` の行き先には、まだ存在しないディレクトリを指定してください。
-稼働中の SQLite や Subversion を、整合した状態でコピーする方法です。
+MySQL/InnoDB ではダンプが ``hotcopy`` のロックを待つことがあるため、下の ``hotcopy`` コマンドの末尾に
+``--no-database`` を付けてファイルを取得します。DB は下記の ``mysqldump`` 例で別途取得し、
+両方の完了まで全書込みとスキーマ変更を停止します。
+
 
 .. code-block:: sh
 
@@ -386,7 +389,7 @@ MySQL での取得・復元例です。移行先に元の文字セットと照�
 
 .. code-block:: sh
 
-   mysqldump -h old-db -u trac -p --single-transaction trac_old > "$backup_dir/project.mysql.sql"
+   mysqldump -h old-db -u trac -p --single-transaction --skip-lock-tables trac_old > "$backup_dir/project.mysql.sql"
    mysql -h new-db -u trac -p trac_new < /path/to/project.mysql.sql
 
 各コマンドの終了ステータスと出力を確認します。利用中の DB のバージョンに対応した手順は

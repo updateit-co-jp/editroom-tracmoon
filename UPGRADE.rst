@@ -54,6 +54,13 @@ backup of the environment using the
 `hotcopy <https://trac.edgewall.org/wiki/TracBackup>`__ command before
 beginning. You may also wish to create a full backup of your server.
 
+On MySQL/InnoDB, the default dump can wait for the database lock held by
+``hotcopy`` itself. With all writers and DDL stopped, use
+``trac-admin ENV hotcopy DEST --no-database`` for the files and take a
+separate ``mysqldump --single-transaction --skip-lock-tables`` during the
+same pause. Restore both into an isolated copy and verify attachments before
+proceeding. Neither the files-only copy nor an incomplete dump is a backup.
+
 .. _updatethetraccode:
 
 3. Update Trac and dependencies
