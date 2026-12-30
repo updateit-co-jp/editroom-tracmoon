@@ -304,6 +304,8 @@ def estimate_compressed_size(source_path, key, size, level):
     counter = Counter()
     with checked_open(source_path) as source:
         before = os.fstat(source.fileno())
+        if getattr(before, 'st_blocks', None) == 0:
+            return size  # A sparse/inline file occupies no data blocks.
         with zstd.open(counter, 'wb', options=_compression_options(
                 zstd, level, size)) as writer:
             copy_hash(source, size, writer)
@@ -341,7 +343,7 @@ def _write_generation(env, source_path, key, size, level):
         # Include a conservative estimate for the extra DB row and index.
         overhead = _metadata_overhead(key)
         if compressed.st_size + overhead >= size or \
-                getattr(original, 'st_blocks', 0) and \
+                getattr(original, 'st_blocks', None) is not None and \
                 compressed.st_blocks >= original.st_blocks:
             return None
         with open(stage, 'r+b') as fileobj:

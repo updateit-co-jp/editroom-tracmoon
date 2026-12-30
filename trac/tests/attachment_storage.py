@@ -793,6 +793,22 @@ os._exit(23)
         self.assertEqual(acl, os.getxattr(original.path, 'system.posix_acl_access'))
         self.assertEqual([], pending_journals(self.env))
 
+    def test_compress_preserves_zero_allocated_sparse_file(self):
+        self._disable()
+        a = self._insert(content=b'\0' * len(PAYLOAD))
+        with open(a.path, 'wb') as stream:
+            stream.truncate(a.size)
+        if getattr(os.stat(a.path), 'st_blocks', None) != 0:
+            self.skipTest('Filesystem does not expose zero allocated blocks')
+        self._enable()
+        for mode in ('--dry-run', '--apply'):
+            output = self._command('compress', mode)
+            self.assertIn('no size reduction', output)
+            self.assertNotIn('CANDIDATE', output)
+        self.assertIsNone(self._fetch()._stored)
+        self.assertEqual(0, os.stat(a.path).st_blocks)
+        self._assert_payload(self._fetch(), b'\0' * len(PAYLOAD))
+
     def test_dry_run_skips_incompressible_attachment(self):
         self._disable()
         self._insert('random.bin', random.Random(1).randbytes(50000))
