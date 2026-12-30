@@ -2253,7 +2253,8 @@ os._exit(23)
                              {name: z.read(name) for name in z.namelist()})
 
     def test_upload_without_access_to_private_storage(self):
-        # E.g. trac-admin has created the directory as another user.
+        # E.g. trac-admin has created the directory as another user. Don't
+        # silently store the attachment uncompressed.
         from trac import attachment_storage
         temporary_directory = attachment_storage.TemporaryDirectory
 
@@ -2262,15 +2263,21 @@ os._exit(23)
                 raise builtins.PermissionError(errno.EACCES, 'denied', dir)
             return temporary_directory(dir=dir, **kwargs)
 
+        self._insert()
+        changed = PAYLOAD + b'new'
         with patch.object(attachment_storage, 'TemporaryDirectory', deny):
-            a = self._insert()
-            self.assertIsNone(a._stored)
-            self._assert_payload(self._fetch())
-            changed = PAYLOAD + b'new'
-            self._fetch()._replace(self._fetch(), io.BytesIO(changed),
-                                   len(changed))
-        self.assertIsNone(self._fetch()._stored)
-        self._assert_payload(self._fetch(), changed)
+            with self.assertRaisesRegex(TracError, 'no access') as cm:
+                self._insert('new.txt')
+            self.assertNotIn(self.env.path, str(cm.exception))
+            with self.assertRaisesRegex(TracError, 'no access'):
+                self._fetch()._replace(self._fetch(), io.BytesIO(changed),
+                                       len(changed))
+        self._assert_payload(self._fetch())
+        with self.assertRaises(ResourceNotFound):
+            self._fetch('new.txt')
+        self.assertEqual([], [name for _, _, files in
+                              os.walk(self.env.attachments_dir)
+                              for name in files if not name.endswith('.zst')])
 
     def test_failed_cleanup_does_not_fail_committed_upload(self):
         unlink, rmdir = os.unlink, os.rmdir

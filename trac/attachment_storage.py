@@ -25,6 +25,7 @@ from uuid import uuid4
 
 from trac.config import BoolOption, ConfigurationError, IntOption, ListOption
 from trac.core import Component, TracError
+from trac.util import getuser
 from trac.util.translation import _
 
 CHUNK = 128 * 1024
@@ -519,20 +520,24 @@ def prepared_upload(env, directory, key, fileobj, size, policy):
             os.fsync(stream.fileno())
         record = staged = verified = None
         if not skip_reason(policy, key[2], size) and not is_redirected(directory):
-            # Don't refuse the upload if the private storage can't be used,
-            # e.g. since another user has created it with trac-admin. The
-            # attachment can be stored uncompressed.
-            folder = None
             try:
                 folder = scratch(storage_dir(env, create=True))
             except PermissionError as e:
-                env.log.warning("Storing the attachment %r uncompressed: %s",
-                                key, e)
+                # Never fall back to plain storage: this is a defect of the
+                # installation, which would silently disable compression.
+                env.log.error("The user %s requires read and write "
+                              "permissions to the attachment storage "
+                              "directory %s", getuser(), storage_dir(env),
+                              exc_info=True)
+                raise TracError(_("The attachment can't be stored, because "
+                                  "Trac has no access to its attachment "
+                                  "storage. Contact the administrator.")) \
+                    from e
             try:
-                if folder:
-                    record = _write_generation(env, raw, key, size, policy[1],
-                                               folder)
+                record = _write_generation(env, raw, key, size, policy[1],
+                                           folder)
             except AttachmentAccessError as e:
+                # Don't refuse the upload. It can be stored uncompressed.
                 env.log.warning("Storing the attachment %r uncompressed: %s",
                                 key, e)
             if record:
