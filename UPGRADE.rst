@@ -52,7 +52,10 @@ Although a database backup will be implicitly created by default when
 upgrading the environment, it is always a good idea to perform a full
 backup of the environment using the
 `hotcopy <https://trac.edgewall.org/wiki/TracBackup>`__ command before
-beginning. You may also wish to create a full backup of your server.
+beginning. Choose a new destination outside the source environment, including
+when its parent is reached through a link. An older hotcopy can otherwise
+recursively copy its own output. You may also wish to create a full backup
+of your server.
 
 On MySQL/InnoDB, the default dump can wait for the database lock held by
 ``hotcopy`` itself. With all writers and DDL stopped, use

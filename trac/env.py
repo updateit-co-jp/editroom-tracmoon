@@ -1238,6 +1238,15 @@ class EnvironmentAdmin(Component):
             raise TracError(_("hotcopy can't overwrite existing '%(dest)s'",
                               dest=path_to_unicode(dest)))
 
+        # A destination under an existing child directory would be visited
+        # by copytree as part of the source, while holding the DB writer lock.
+        # Resolve links before starting the transaction or creating files.
+        if is_path_below(os.path.realpath(dest),
+                         os.path.realpath(self.env.path)):
+            raise AdminCommandError(_(
+                "The hotcopy destination must be outside the source "
+                "environment."))
+
         printout(_("Hotcopying %(src)s to %(dst)s ...",
                    src=path_to_unicode(self.env.path),
                    dst=path_to_unicode(dest)))

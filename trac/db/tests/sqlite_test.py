@@ -204,6 +204,35 @@ class SQLiteAdminTestCase(TracAdminTestCaseBase):
                     self.assertEqual([] if no_db else ['trac.db'],
                                      os.listdir(os.path.join(dest, 'db')))
 
+    def _assert_nested_hotcopy_rejected(self, dest, options):
+        # Guard against copying the copy if the check is ever removed.
+        with patch('trac.env.copytree') as copy:
+            rv, output = self.execute('hotcopy "%s"%s' % (dest, options))
+        self.assertNotEqual(0, rv, output)
+        self.assertIn('outside the source environment', output)
+        copy.assert_not_called()
+        self.assertFalse(os.path.lexists(dest))
+
+    def test_hotcopy_rejects_nested_destination_before_copy(self):
+        parent = os.path.join(self.env.path, 'backups')
+        os.mkdir(parent)
+        # Holding a separate writer ensures the rejection is before the
+        # hotcopy lock; this environment uses a zero SQLite busy timeout.
+        with closing(sqlite.connect(self.path)) as writer:
+            writer.execute('BEGIN IMMEDIATE')
+            for options in ('', ' --no-database'):
+                with self.subTest(options=options):
+                    self._assert_nested_hotcopy_rejected(
+                        os.path.join(parent, 'today'), options)
+
+    @unittest.skipIf(os.name == 'nt', 'Requires symbolic links')
+    def test_hotcopy_rejects_destination_linked_into_source(self):
+        with TemporaryDirectory() as tmp:
+            link = os.path.join(tmp, 'link')
+            os.symlink(self.env.path, link)
+            self._assert_nested_hotcopy_rejected(
+                os.path.join(link, 'db', 'backup'), '')
+
     def test_hotcopy_rejects_external_database(self):
         self.env.shutdown()
         with TemporaryDirectory() as tmp:
