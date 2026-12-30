@@ -20,6 +20,7 @@
 from contextlib import closing, nullcontext
 from datetime import datetime
 from tempfile import TemporaryFile, mkdtemp
+from uuid import uuid4
 from zipfile import ZipFile, ZIP_DEFLATED
 import errno
 import filecmp
@@ -34,8 +35,8 @@ from trac.admin import AdminCommandError, IAdminCommandProvider, PrefixList, \
                        console_datetime_format, get_dir_list
 from trac.attachment_storage import (
     AttachmentAccessError, AttachmentCompression, Stored, StorageTransition,
-    candidate_fits, copy_hash, exchange_files, identity,
-    opened_payload, prepared_upload, preserve_access, remove_owned, row_state,
+    candidate_fits, copy_sized, exchange_files, identity,
+    opened_payload, prepared_upload, preserve_access, row_state,
     set_record, stat_identity, sync_dir)
 from trac.config import BoolOption, IntOption
 from trac.core import *
@@ -598,7 +599,7 @@ class AttachmentModule(Component):
                                     raise TracError(_(
                                         "Attachment content size differs "
                                         "from its record"))
-                                copy_hash(fd, actual_size, entry)
+                                copy_sized(fd, actual_size, entry)
                             else:
                                 shutil.copyfileobj(fd, entry)
             req.send_response(200)
@@ -934,6 +935,10 @@ class _AttachmentFileChange:
             os.unlink(self.destination)
 
 
+class _AttachmentNameUnavailable(TracError):
+    """No reservation was made; the caller can still use its transaction."""
+
+
 class _UncertainStorageReplacement(TracError):
     """A replacement must retain recovery data until explicitly reconciled."""
 
@@ -1134,7 +1139,7 @@ class Attachment(object):
 
         dir = self.path
         os.makedirs(dir, exist_ok=True)
-        path = candidate_path = verified = change = None
+        path = change = None
         registered = inserted = False
         transaction = self.env.db_transaction
         key = self.parent_realm, self.parent_id, filename
@@ -1151,37 +1156,39 @@ class Attachment(object):
                     raise ResourceNotFound(
                         _("%(parent)s doesn't exist, can't create attachment",
                           parent=get_resource_name(self.env, parent_resource)))
-                filename, targetfile = self._create_unique_file(
-                    dir, filename, exact_filename=exact_filename)
-                with targetfile:
-                    path = os.path.join(dir, self._get_hashed_filename(filename))
-                self.filename = filename
                 try:
-                    db("INSERT INTO attachment VALUES (%s,%s,%s,%s,%s,%s,%s)",
-                       (self.parent_realm, self.parent_id, filename, self.size,
-                        to_utimestamp(t), self.description, self.author))
-                    os.replace(raw, path)  # our exclusive reservation
-                    self._file_stat = os.lstat(path)
-                    self._insert_path = path
-                    if candidate_fits(candidate, self.storage_key, self.size,
-                                      policy):
+                    filename, targetfile = self._create_unique_file(
+                        dir, filename, exact_filename=exact_filename, db=db,
+                        candidate=candidate, policy=policy)
+                    self.filename = filename
+                    if targetfile is None:
+                        # The unique DB key reserves this name. Do not put
+                        # uncommitted plaintext at the public legacy path.
+                        # A crash before the journal is durable must leave
+                        # only private scratch (excluded from hotcopy).
                         target = candidate.path(self.env)
-                        if os.path.lexists(target):
-                            raise TracError(_("Attachment generation already exists"))
-                        os.rename(staged, target)
-                        candidate_path = target
-                        sync_dir(os.path.dirname(target))
-                        sync_dir(dir)
+                        self._insert_path = None
                         change = StorageTransition(
                             self.env, self.storage_key, None,
                             [to_utimestamp(t), self.size, *candidate.values()],
-                            path, target, inserted=True, verified_new=verified)
+                            None, target, inserted=True, verified_new=verified,
+                            unpublished=staged)
                         db.on_completion(change.finish, after_rollback=True)
                         registered = True
                         self._insert_change = change
+                        change.publish_generation(staged)
                         self._stored = candidate
+                    else:
+                        with targetfile:
+                            path = self.legacy_path
+                        os.replace(raw, path)  # our exclusive reservation
+                        self._file_stat = os.lstat(path)
+                        self._insert_path = path
                     # Also clear stale pointers when publishing plain bytes.
                     set_record(db, self.storage_key, self._stored)
+                except _AttachmentNameUnavailable:
+                    # All attempted reservations have already been undone.
+                    raise
                 except BaseException:
                     db.require_rollback()
                     raise
@@ -1204,8 +1211,6 @@ class Attachment(object):
                 if not registered:
                     change.finish('rollback')
             elif path is not None:
-                if candidate_path:
-                    remove_owned(candidate_path, verified)
                 try:
                     os.unlink(path)
                 except OSError:
@@ -1263,7 +1268,7 @@ class Attachment(object):
                 raw, candidate, frame, verified = upload
                 if candidate is not None or original._stored is not None:
                     self._replace_storage(original, raw, candidate, frame,
-                                          verified, start_recovery)
+                                          verified)
                 else:
                     self._replace_plain(original, raw, start_recovery)
         except Exception as e:
@@ -1419,11 +1424,10 @@ class Attachment(object):
                                exc_info=True)
             raise TracError(_("Could not replace attachment")) from e
 
-    def _replace_storage(self, original, raw, candidate, frame, verified,
-                         start_recovery):
+    def _replace_storage(self, original, raw, candidate, frame, verified):
         """Switch a generation without overwriting the old representation."""
         new_path = candidate.path(self.env) if candidate else self.legacy_path
-        new_identity = None
+        staged = frame if candidate is not None else raw
         change = None
         before = original._storage_state()
         after = [to_utimestamp(self.date), self.size,
@@ -1431,7 +1435,7 @@ class Attachment(object):
         try:
             prepared = StorageTransition.prepare(
                 self.env, before, after, original.path,
-                frame if candidate is not None else raw, verified_new=verified)
+                staged, verified_new=verified)
             transaction = self.env.db_transaction
             with transaction as db:
                 if transaction.db is None:
@@ -1452,17 +1456,6 @@ class Attachment(object):
                 current = row_state(self.env, self.storage_key)
                 if current[2:] != original._storage_state()[2:]:
                     raise TracError(_("The attachment storage changed"))
-                if candidate is not None:
-                    if os.path.lexists(new_path):
-                        raise TracError(_("Attachment generation already exists"))
-                    os.rename(frame, new_path)
-                    new_identity = verified
-                    sync_dir(os.path.dirname(new_path))
-                    staged = new_path
-                else:
-                    # The journal must name a recoverable stage, never
-                    # unpublished scratch which hotcopy deliberately skips.
-                    staged = start_recovery(raw)[1]
                 if stat_identity(original.path) != prepared[0] or \
                         stat_identity(staged) != prepared[1]:
                     raise TracError(_("Attachment changed during replacement"))
@@ -1475,17 +1468,16 @@ class Attachment(object):
                 change = StorageTransition(
                     self.env, self.storage_key, before, after,
                     original.path, new_path, prepared=prepared,
-                    pending_new=staged if candidate is None else None)
+                    unpublished=staged)
                 db.on_completion(change.finish, after_rollback=True)
                 if candidate is None:
-                    change.publish_pending()
+                    change.publish_pending(source=staged)
+                else:
+                    change.publish_generation(staged)
                 set_record(db, self.storage_key, candidate)
             self._stored = candidate
         except Exception as e:
-            if change is None:
-                if new_identity is not None:
-                    remove_owned(new_path, new_identity)
-            elif os.path.exists(change.journal):
+            if change is not None and os.path.exists(change.journal):
                 raise _UncertainStorageReplacement('uncertain replacement') from e
             if isinstance(e, TracError):
                 raise
@@ -1600,6 +1592,10 @@ class Attachment(object):
             return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
 
         path = getattr(self, '_insert_path', self.path)
+        if path is None:
+            # A compressed insertion published only the journalled frame.
+            self._insert_change.discard_insertion()
+            return
         try:
             if identity(os.lstat(path)) == identity(self._file_stat):
                 os.unlink(path)
@@ -1693,9 +1689,6 @@ class Attachment(object):
                 return open(path, 'rb')
             except FileNotFoundError:
                 pass
-            except IOError:
-                if self._stored is not None:
-                    raise
             # A replacement removes the previous representation, which this
             # object may still refer to, e.g. in a list of attachments.
             if not self._refresh_storage():
@@ -1932,27 +1925,63 @@ class Attachment(object):
         for idx in range(2, 101):
             yield '%s.%d%s' % (stem, idx, ext)
 
-    def _create_unique_file(self, dir, filename, *, exact_filename=False):
+    def _create_unique_file(self, dir, filename, *, exact_filename=False,
+                            db, candidate, policy):
+        """Claim a unique DB key; only plain storage needs a legacy file.
+
+        The savepoint lets concurrent uploads retry another name, including
+        on PostgreSQL where a failed INSERT aborts the current transaction.
+        Do not release or commit the caller's transaction.
+        """
         flags = os.O_CREAT + os.O_WRONLY + os.O_EXCL
         if hasattr(os, 'O_BINARY'):
             flags += os.O_BINARY
         candidates = ((filename,) if exact_filename else
                       self.filename_candidates(filename))
-        for candidate in candidates:
-            # Compressed attachments need not occupy the legacy file path.
-            if self.env.db_query("""
-                    SELECT 1 FROM attachment
-                    WHERE type=%s AND id=%s AND filename=%s
-                    """, (self.parent_realm, self.parent_id, candidate)):
+        sqlite = self.env.config.get('trac', 'database').startswith('sqlite:')
+        # A calling plugin may already be using its own named savepoints.
+        savepoint = None if sqlite else 'trac_attachment_name_' + uuid4().hex
+        sql = "INSERT INTO attachment VALUES (%s,%s,%s,%s,%s,%s,%s)"
+        for name in candidates:
+            key = self.parent_realm, self.parent_id, name
+            path = os.path.join(dir, self._get_hashed_filename(name))
+            if os.path.lexists(path):
                 continue
-            path = os.path.join(dir, self._get_hashed_filename(candidate))
-            try:
-                return candidate, os.fdopen(os.open(path, flags, 0o666), 'wb')
-            except OSError as e:
-                if e.errno != errno.EEXIST:
+            values = (*key, self.size, to_utimestamp(self.date),
+                      self.description, self.author)
+            if sqlite:
+                # insert() already acquired SQLite's sole writer. The key
+                # cannot be taken between SELECT and INSERT. Avoid raising
+                # a duplicate error: Trac's SQLite cursor would roll back
+                # the entire connection, not just a savepoint.
+                if db("SELECT 1 FROM attachment "
+                      "WHERE type=%s AND id=%s AND filename=%s", key):
+                    continue
+                db(sql, values)
+            else:
+                db("SAVEPOINT " + savepoint)
+                try:
+                    db(sql, values)
+                except self.env.db_exc.IntegrityError as e:
+                    db("ROLLBACK TO SAVEPOINT " + savepoint)
+                    db("RELEASE SAVEPOINT " + savepoint)
+                    if (getattr(e, 'pgcode', None) == '23505'
+                            or getattr(e, 'sqlstate', None) == '23505'
+                            or e.args and e.args[0] == 1062):  # MySQL duplicate
+                        continue
                     raise
-        raise TracError(_("Could not find a unique name for %(file)s.",
-                          file=filename))
+                db("RELEASE SAVEPOINT " + savepoint)
+            if candidate_fits(candidate, key, self.size, policy):
+                return name, None
+            try:
+                return name, os.fdopen(os.open(path, flags, 0o666), 'wb')
+            except FileExistsError:
+                # A file not managed through this DB appeared since our
+                # initial check. Leave it untouched and release our row.
+                db("DELETE FROM attachment "
+                   "WHERE type=%s AND id=%s AND filename=%s", key)
+        raise _AttachmentNameUnavailable(
+            _("Could not find a unique name for %(file)s.", file=filename))
 
     def _is_valid_path(self, path):
         """Return True if the path to the attachment is inside the

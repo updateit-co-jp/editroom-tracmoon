@@ -582,6 +582,17 @@ class AttachmentStorageTestCase(unittest.TestCase):
         self.assertIsNone(a._stored)
         self._assert_payload(a, content)
 
+    def test_staging_rejects_changed_source_without_copying_the_tail(self):
+        # A local file grew between trac-admin's stat and the staged copy.
+        stream = io.BytesIO(b'a' * 16384)
+        a = Attachment(self.env, 'wiki', 'Source')
+        with self.assertRaisesRegex(TracError, 'exceeds its recorded size'):
+            a.insert('sample.txt', stream, 1024)
+        self.assertEqual(1025, stream.tell())
+        self.assertEqual([], list(Attachment.select(self.env, 'wiki', 'Source')))
+        self.assertEqual([], [p for p in Path(self.env.attachments_dir).rglob('*')
+                              if p.is_file()])
+
     def test_invalid_settings_and_size_mismatch_are_nonmutating(self):
         for key, value in (('compression_enabled', 'nonsense'),
                            ('compression_level', '0'),
@@ -769,6 +780,25 @@ class AttachmentStorageTestCase(unittest.TestCase):
         self._fetch('new.txt', 'Destination').delete()
         self.assertFalse(os.path.exists(generation))
 
+    def test_exact_name_collision_does_not_rollback_callers_transaction(self):
+        # A compressed attachment has no occupied legacy path; the DB key
+        # alone detects the duplicate. A handled name conflict used to be
+        # recoverable inside a caller's transaction.
+        self._insert()
+        with self.env.db_transaction as db:
+            db("INSERT INTO system VALUES (%s,%s)", ('caller-marker', 'keep'))
+            other = Attachment(self.env, 'wiki', 'Source')
+            with self.assertRaisesRegex(TracError, 'unique name'):
+                other.insert('data.txt', io.BytesIO(PAYLOAD), len(PAYLOAD),
+                             exact_filename=True)
+            second = self._insert(content=PAYLOAD * 2)
+            self.assertEqual('data.2.txt', second.filename)
+        self._assert_payload(self._fetch())
+        self._assert_payload(self._fetch('data.2.txt'), PAYLOAD * 2)
+        self.assertEqual([('keep',)], self.env.db_query(
+            "SELECT value FROM system WHERE name=%s", ('caller-marker',)))
+        self.assertFalse(pending_journals(self.env))
+
     def test_insert_then_move_in_same_transaction(self):
         with self.env.db_transaction:
             a = self._insert()
@@ -889,7 +919,10 @@ class AttachmentStorageTestCase(unittest.TestCase):
                     with self.assertRaises(OSError):
                         db.rollback()
                 self.assertTrue(os.path.exists(a.path))
-                self.assertTrue(os.path.exists(a.legacy_path))
+                # Rollback is uncertain: retain the verified frame and
+                # journal, not another plaintext copy at the legacy path.
+                self.assertFalse(os.path.exists(a.legacy_path))
+                self._assert_payload(a)
                 self.assertTrue(pending_journals(self.env))
                 # A caught rollback error must not allow automatic commit.
         self.assertEqual([], list(Attachment.select(self.env, 'wiki', 'Source')))
@@ -1137,6 +1170,175 @@ class AttachmentStorageTestCase(unittest.TestCase):
                                             'data.txt'))
         finally:
             restored.shutdown()
+
+    def test_fail_stop_fresh_compressed_insert(self):
+        # Exercise the actual insert in a new process. An exception unwinds
+        # context managers and cannot model a crash leaving staging behind.
+        child = """
+import io, os, sys
+from unittest.mock import patch
+from trac.env import Environment
+from trac.attachment import Attachment
+from trac.attachment_storage import StorageTransition, storage_dir
+env = Environment(sys.argv[1])
+when = sys.argv[2]
+original_init, rename = StorageTransition.__init__, os.rename
+def init(*args, **kwargs):
+    if when == 'before-journal':
+        os._exit(77)
+    original_init(*args, **kwargs)
+def move(source, target):
+    publication = (os.path.dirname(target) == storage_dir(env) and
+                   target.endswith('.zst'))
+    if publication and when == 'before-frame':
+        os._exit(77)
+    rename(source, target)
+    if publication and when == 'after-frame':
+        os._exit(77)
+def finish(change, outcome):
+    if when == 'after-commit' and outcome == 'committed':
+        os._exit(77)
+with patch.object(StorageTransition, '__init__', init), \
+        patch('os.rename', move), patch.object(StorageTransition, 'finish', finish):
+    a = Attachment(env, 'wiki', 'WikiStart')
+    content = b'test payload' * 8192
+    a.insert('sample.txt', io.BytesIO(content), len(content), exact_filename=True)
+"""
+        content = b'test payload' * 8192
+        for when in ('before-journal', 'before-frame', 'after-frame',
+                     'after-commit'):
+            with self.subTest(when=when):
+                path = os.path.join(self.env.path, when)
+                Environment(path, create=True).shutdown()
+                process = subprocess.run([sys.executable, '-c', child, path, when],
+                                         capture_output=True, timeout=30)
+                self.assertEqual(77, process.returncode, process.stderr)
+                env = Environment(path)
+                try:
+                    admin = AdminCommandManager(env)
+                    args = env, 'wiki', 'WikiStart'
+                    legacy = Attachment._get_path(env.attachments_dir,
+                                                  *args[1:], 'sample.txt')
+                    self.assertFalse(os.path.lexists(legacy))
+                    self.assertEqual(int(when != 'before-journal'),
+                                     len(pending_journals(env)))
+                    self.assertEqual(int(when in ('after-frame', 'after-commit')),
+                                     len(list(Path(storage_dir(env)).glob('*.zst'))))
+                    if when == 'before-journal':
+                        backup = path + '-backup'
+                        with redirect_stdout(io.StringIO()):
+                            self.assertEqual(0, admin.execute_command('hotcopy',
+                                                                      backup))
+                        copied = Path(backup, 'files', 'attachments')
+                        self.assertFalse(any(p.is_file() for p in
+                                             copied.rglob('*')))
+                    for mode in ('--dry-run', '--apply', '--apply'):
+                        with redirect_stdout(io.StringIO()):
+                            admin.execute_command('attachment', 'recover', mode)
+                    self.assertEqual([], pending_journals(env))
+                    if when != 'after-commit':
+                        self.assertEqual([], list(Attachment.select(*args)))
+                        self.assertEqual([], list(Path(storage_dir(env)).glob('*.zst')))
+                        a = Attachment(*args)
+                        a.insert('sample.txt', io.BytesIO(content), len(content),
+                                 exact_filename=True)
+                    self._assert_payload(Attachment(*args, 'sample.txt'), content)
+                finally:
+                    env.shutdown()
+
+    def test_fail_stop_replacement_before_journal_excludes_new_bytes(self):
+        child = """
+import io, os, sys
+from unittest.mock import patch
+from trac.env import Environment
+from trac.attachment import Attachment
+from trac.attachment_storage import StorageTransition
+env = Environment(sys.argv[1])
+a = Attachment(env, 'wiki', 'WikiStart', 'sample.txt')
+content = b'new submitted text' * int(sys.argv[2])
+with patch.object(StorageTransition, '__init__', lambda *a, **kw: os._exit(77)):
+    Attachment(env, a.resource)._replace(a, io.BytesIO(content), len(content))
+"""
+        for repeats in (1, 8192):
+            with self.subTest(repeats=repeats):
+                path = os.path.join(self.env.path, str(repeats))
+                env = Environment(path, create=True)
+                try:
+                    original = Attachment(env, 'wiki', 'WikiStart')
+                    original.insert('sample.txt', io.BytesIO(PAYLOAD), len(PAYLOAD))
+                    old_frame = Path(original.path).name
+                finally:
+                    env.shutdown()
+                process = subprocess.run([sys.executable, '-c', child,
+                                          path, str(repeats)],
+                                         capture_output=True, timeout=30)
+                self.assertEqual(77, process.returncode, process.stderr)
+                env = Environment(path)
+                try:
+                    old = Attachment(env, 'wiki', 'WikiStart', 'sample.txt')
+                    self._assert_payload(old)
+                    self.assertEqual([], pending_journals(env))
+                    backup = path + '-copy'
+                    with redirect_stdout(io.StringIO()):
+                        self.assertEqual(0, AdminCommandManager(env)
+                                         .execute_command('hotcopy', backup))
+                    files = Path(backup, 'files', 'attachments').rglob('*')
+                    self.assertEqual([old_frame], [p.name for p in files
+                                                   if p.is_file()])
+                finally:
+                    env.shutdown()
+
+    def test_migration_checks_free_space_on_destination_volume(self):
+        from trac import attachment_migration
+        self._disable()
+        plain = self._insert()
+        self._enable()
+        destination = storage_dir(self.env)
+        def enough_only_on_store(path):
+            return SimpleNamespace(free=10**9 if path == destination else 0)
+        with patch.object(attachment_migration.shutil, 'disk_usage',
+                          side_effect=enough_only_on_store):
+            self._command('compress', '--apply')
+        a = self._fetch()
+        self.assertIsNotNone(a._stored)
+        def full_only_on_legacy_volume(path):
+            return SimpleNamespace(free=0 if path == os.path.dirname(plain.path)
+                                   else 10**9)
+        with patch.object(attachment_migration.shutil, 'disk_usage',
+                          side_effect=full_only_on_legacy_volume), \
+                self.assertRaises(AdminCommandError):
+            self._command('decompress', '--apply')
+        self._assert_payload(self._fetch())
+        self.assertEqual(a._stored, self._fetch()._stored)
+        a.move('wiki', 'Destination')
+        self.assertFalse(os.path.isdir(os.path.dirname(a.legacy_path)))
+        self._command('decompress', '--apply')
+        self._assert_payload(self._fetch(parent='Destination'))
+
+    def test_plain_zip_does_not_treat_io_errors_as_missing_files(self):
+        self._insert('a.txt', content=b'a')
+        b = self._insert('b.txt', content=b'b')
+        module = AttachmentModule(self.env)
+        def read(path, *args, **kwargs):
+            if path == b.path:
+                raise OSError(errno.EIO, 'temporary I/O error')
+            return builtins.open(path, *args, **kwargs)
+        req = self._req('/zip-attachment/wiki/Source/')
+        self.assertTrue(module.match_request(req))
+        with patch('trac.attachment.open', read, create=True), \
+                self.assertRaises(OSError) as cm:
+            module.process_request(req)
+        self.assertEqual(errno.EIO, cm.exception.errno)
+        self.assertEqual([], req.status_sent)
+        self.assertEqual(b'', req.response_sent.getvalue())
+        # Preserve legacy behaviour for an actually absent plain attachment.
+        os.unlink(b.path)
+        req = self._req('/zip-attachment/wiki/Source/')
+        self.assertTrue(module.match_request(req))
+        with self.assertRaises(RequestDone):
+            module.process_request(req)
+        with zipfile.ZipFile(io.BytesIO(req.response_sent.getvalue())) as z:
+            self.assertEqual(['a.txt'], z.namelist())
 
     def test_fail_stop_reverse_and_hotcopy(self):
         path = os.path.join(self.env.path, 'persistent-fixture')

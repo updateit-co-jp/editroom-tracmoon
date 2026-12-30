@@ -17,7 +17,6 @@ import io
 import json
 import os
 import re
-import shutil
 import stat
 import sys
 from tempfile import TemporaryDirectory, TemporaryFile
@@ -167,22 +166,34 @@ def checked_open(path):
     return f
 
 
-def copy_hash(stream, expected, output=None):
-    """Read at most the expected logical size plus one byte."""
-    digest = hashlib.sha256()
-    size = 0
+def _sized_chunks(stream, expected):
+    """Read no more than the declared length plus the EOF probe."""
+    remaining = expected
+    if remaining < 0:
+        raise TracError(_("Invalid attachment content size"))
     while True:
-        data = stream.read(min(CHUNK, expected - size + 1))
+        data = stream.read(min(CHUNK, remaining + 1))
         if not data:
             break
-        size += len(data)
-        if size > expected:
+        remaining -= len(data)
+        if remaining < 0:
             raise TracError(_("Attachment content exceeds its recorded size"))
+        yield data
+    if remaining:
+        raise TracError(_("Attachment content size differs from its record"))
+
+
+def copy_sized(stream, expected, output):
+    for data in _sized_chunks(stream, expected):
+        output.write(data)
+
+
+def copy_hash(stream, expected, output=None):
+    digest = hashlib.sha256()
+    for data in _sized_chunks(stream, expected):
         digest.update(data)
         if output is not None:
             output.write(data)
-    if size != expected:
-        raise TracError(_("Attachment content size differs from its record"))
     return digest.hexdigest()
 
 
@@ -513,7 +524,9 @@ def prepared_upload(env, directory, key, fileobj, size, policy):
 
         with open(raw, 'xb') as stream:
             stack.callback(discard_raw)
-            shutil.copyfileobj(fileobj, stream)
+            # CLI inputs can change after their size was obtained. Stop on
+            # the first extra byte, without staging the rest on disk.
+            copy_sized(fileobj, size, stream)
             stream.flush()
             if os.fstat(stream.fileno()).st_size != size:
                 raise TracError(_("Attachment upload size has changed."))
@@ -672,7 +685,7 @@ class StorageTransition:
 
     def __init__(self, env, key, old_state, new_state, old_path, new_path,
                  *, inserted=False, pending_new=None, verified_new=None,
-                 prepared=None):
+                 prepared=None, unpublished=None):
         self.env = env
         self.key = tuple(key)
         self.old_state = old_state
@@ -680,11 +693,15 @@ class StorageTransition:
         self.old_path = old_path
         self.new_path = new_path
         self.pending_new = pending_new
-        if pending_new is not None and os.path.lexists(new_path):
-            raise TracError(_("Legacy attachment path already exists; "
+        if (pending_new is not None or unpublished is not None) and \
+                os.path.lexists(new_path):
+            raise TracError(_("Attachment storage path already exists; "
                               "inspect the recovery records"))
         self.inserted = inserted
-        physical = pending_new or new_path
+        # A fresh generation is still private: its immutable identity is
+        # recorded against the final name *before* it is renamed there.
+        # Recovery never depends on scratch existing after a restart.
+        physical = unpublished or pending_new or new_path
         if prepared is None:
             prepared = self.prepare(env, old_state, new_state, old_path,
                                     physical, verified_new=verified_new)
@@ -719,16 +736,29 @@ class StorageTransition:
             if os.path.exists(temporary):
                 os.unlink(temporary)
 
-    def publish_pending(self, *, offline=False):
+    def publish_generation(self, source):
+        """Only publish a verified private frame once its journal is durable."""
+        if stat_identity(source) != self.new_identity:
+            raise TracError(_("Verified attachment generation changed"))
+        if os.path.lexists(self.new_path):
+            raise TracError(_("Attachment generation already exists"))
+        os.rename(source, self.new_path)
+        sync_dir(os.path.dirname(self.new_path))
+
+    def publish_pending(self, *, offline=False, source=None):
         """Publish verified staged plain bytes without losing an old file."""
-        if self.pending_new is None:
+        # Explicit migration stages survive in the journal. An online
+        # replacement uses private scratch: rollback only needs the old
+        # generation, and commit only needs the installed legacy path.
+        source = source or self.pending_new
+        if source is None:
             return
         if os.path.lexists(self.new_path):
             raise TracError(_("Legacy attachment path already exists"))
-        if stat_identity(self.pending_new) != self.new_identity:
+        if stat_identity(source) != self.new_identity:
             raise TracError(_("Staged attachment changed"))
         try:
-            os.link(self.pending_new, self.new_path)
+            os.link(source, self.new_path)
         except FileExistsError:
             raise
         except OSError:
@@ -740,9 +770,9 @@ class StorageTransition:
                                   "on this filesystem while online"))
             if os.path.lexists(self.new_path):
                 raise TracError(_("Legacy attachment path already exists"))
-            os.rename(self.pending_new, self.new_path)
+            os.rename(source, self.new_path)
         else:
-            os.unlink(self.pending_new)
+            os.unlink(source)
         sync_dir(os.path.dirname(self.new_path))
         if stat_identity(self.new_path) != self.new_identity:
             raise TracError(_("Installed plain attachment changed"))

@@ -284,13 +284,19 @@ compression and decompression on a disposable copy on the same filesystem.
 Use ``trac-admin ENV attachment compress --dry-run`` to inspect migration
 candidates and ``--apply`` to convert them, or use ``attachment decompress``
 with the same options to revert storage format. Both accept ``--limit N``.
+Capacity is checked on the volume receiving the new file: the generation
+store for compression, the legacy attachment directory for decompression.
 If a storage transition is interrupted, inspect it with
 ``attachment recover --dry-run``, followed by ``--apply`` only when all
 environment writers are stopped. This only reconciles verified recovery records;
 unreferenced files and ambiguous states are kept for inspection.
 Uploads and replacements prepare candidate files before the database update.
 Hotcopy excludes these candidates, but includes recovery records and the
-staged files they name. A replacement rejected because its revision is
+staged files they name. New compressed uploads reserve the filename in the
+database without publishing a legacy plaintext copy. An online transition
+to or from compressed storage journals its destination before publishing
+the new payload; a crash before journaling leaves only private candidates.
+A replacement rejected because its revision is
 out of date is never published.
 Hotcopy waits a few seconds for current writes to finish. It includes
 journals which persist, with a warning. ``attachment recover`` can also be

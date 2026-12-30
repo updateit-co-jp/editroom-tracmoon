@@ -81,6 +81,20 @@ def _temporary_bytes(size, reverse):
     return size + (0 if reverse else size // 128) + 1024 * 1024
 
 
+def _available_bytes(directory):
+    # A compressed-only move need not have created its legacy directory.
+    # Check the nearest existing ancestor, on the volume which will receive
+    # the staged bytes. Bind mounts can differ from the attachment root.
+    while True:
+        try:
+            return shutil.disk_usage(directory).free
+        except FileNotFoundError:
+            parent = os.path.dirname(directory)
+            if parent == directory:
+                raise
+            directory = parent
+
+
 def _plain_candidate(attachment):
     """Stage verified plain bytes; do not publish the legacy path yet."""
     path = attachment.legacy_path
@@ -205,7 +219,9 @@ def convert(env, reverse, args):
                              (key, a.size, old_id[2], estimate, required))
                 else:
                     converting = True
-                    if required > shutil.disk_usage(env.attachments_dir).free:
+                    destination = (os.path.dirname(a.legacy_path) if reverse
+                                   else storage_dir(env))
+                    if required > _available_bytes(destination):
                         raise TracError("Insufficient temporary storage capacity")
                     stage = None
                     if reverse:
