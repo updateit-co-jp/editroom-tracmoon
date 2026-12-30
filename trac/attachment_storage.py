@@ -143,9 +143,13 @@ def sync_dir(path):
             os.close(fd)
 
 
+def is_redirected(directory):
+    return os.path.normcase(os.path.realpath(directory)) != \
+           os.path.normcase(os.path.abspath(directory))
+
+
 def checked_open(path):
-    if os.path.normcase(os.path.realpath(os.path.dirname(path))) != \
-            os.path.normcase(os.path.abspath(os.path.dirname(path))):
+    if is_redirected(os.path.dirname(path)):
         raise TracError(_("Attachment path is redirected"))
     info = os.lstat(path)
     if not stat.S_ISREG(info.st_mode):
@@ -327,6 +331,10 @@ def _write_generation(env, source_path, key, size, level):
 
 def compress_candidate(env, source_path, key, size, policy):
     reason = skip_reason(policy, key[2], size)
+    if not reason and is_redirected(os.path.dirname(source_path)):
+        # Plain storage supports a resource directory which is a symbolic
+        # link. The recovery of a generation switch does not.
+        reason = 'redirected directory'
     if reason:
         return None, reason
     record = _write_generation(env, source_path, key, size, policy[1])
@@ -351,11 +359,15 @@ def remove_owned(path, expected):
     sync_dir(os.path.dirname(path))
 
 
+def is_referenced(env, generation):
+    return bool(env.db_query(
+        "SELECT 1 FROM attachment_storage WHERE generation=%s",
+        (generation,)))
+
+
 def check_unreferenced(env, path):
     if os.path.dirname(path) == storage_dir(env) and path.endswith('.zst'):
-        token = os.path.basename(path)[:-4]
-        if env.db_query("SELECT 1 FROM attachment_storage WHERE generation=%s",
-                        (token,)):
+        if is_referenced(env, os.path.basename(path)[:-4]):
             raise TracError(_("Attachment generation is still referenced"))
 
 
@@ -435,8 +447,10 @@ class StorageTransition:
         self.inserted = inserted
         # Record the logical checksum of any plaintext representation.
         # Compressed representations already carry it in the DB state.
+        # The old file is hashed as it is, because a legacy record may have
+        # a wrong size, which must not prevent replacing the attachment.
         old_digest = (old_state[3] if old_state and old_state[2] else
-                      _digest_state(env, old_path, old_state)
+                      plain_hash(old_path, self.old_identity[2])
                       if old_state is not None and self.old_identity is not None
                       else None)
         new_digest = (_digest_state(env, pending_new or new_path, new_state)
@@ -500,16 +514,52 @@ class StorageTransition:
         os.unlink(self.journal)
         sync_dir(os.path.dirname(self.journal))
 
+    def discard_insertion(self):
+        """Clean up an insertion which is confirmed not to be stored. The
+        caller removes the uploaded file."""
+        if os.path.exists(self.journal):
+            remove_unreferenced(self.env, self.new_path, self.new_identity)
+            self._remove_journal()
+
+    def _finish_unless_committed(self):
+        """Undo the switch if the database confirms, after a failed commit,
+        that the old state is still current.
+
+        Otherwise the user's retry would change the record again, and the
+        recovery could no longer tell the outcome of this switch.
+        """
+        if self.old_state is None:
+            return False  # See `Attachment.discard_uncommitted`.
+        with self.env.db_transaction as db:
+            # The row lock waits for a commit which is still in progress.
+            db("""UPDATE attachment SET time=time
+                  WHERE type=%s AND id=%s AND filename=%s""", self.key)
+            confirmed = row_state(self.env, self.key) == self.old_state
+            if confirmed:
+                self.finish('rollback')
+            # Nothing to commit, which could fail for the same reason.
+            db.rollback()
+        return confirmed
+
     def finish(self, outcome):
+        if outcome == 'check' and self._finish_unless_committed():
+            return
         if outcome == 'committed':
             # A callback may run after a later DB mutation; do not guess
             # from the exception or the mere existence of either file.
-            if row_state(self.env, self.key) != self.new_state and not \
-                    generation_has_state(self.env, self.new_state):
+            current = (row_state(self.env, self.key) == self.new_state or
+                       generation_has_state(self.env, self.new_state))
+            # The commit is certain. If no record uses the new generation any
+            # more, a later change has superseded it, and owns its removal.
+            # Likewise, the name of a deleted attachment can be in use again.
+            superseded = self.new_state is None or \
+                self.new_state[2] is not None and \
+                not is_referenced(self.env, self.new_state[2])
+            if not current and not superseded:
                 self.env.log.warning("Attachment storage recovery retained at %s",
                                      self.journal)
                 return
-            if self.new_state is not None:
+            if current and self.new_state is not None:
                 if _digest_state(self.env, self.new_path, self.new_state) != \
                         self.payload['new_digest']:
                     raise TracError(_("Attachment changed after commit"))
@@ -594,14 +644,21 @@ def reconcile(env, journal, apply=False):
                 os.path.normcase(os.path.abspath(directory)):
             raise TracError(_("Staged attachment recovery path redirected"))
     current = row_state(env, key)
-    if current == after or generation_has_state(env, after):
+    # A deleted attachment's name can be in use again. Its generation, which
+    # is never reused, proves the deletion once no record refers to it.
+    deleted = after is None and before is not None and \
+        before[2] is not None and not is_referenced(env, before[2])
+    if current == after or generation_has_state(env, after) or deleted:
         if after is not None and _digest_state(env, new, after) != \
                 data['new_digest']:
             raise TracError(_("Current attachment checksum mismatch"))
         removals = [(old, data['old_identity'])]
         outcome = 'committed'
     elif current == before:
-        if before is not None and _digest_state(env, old, before) != \
+        # The file may have been missing before the change already.
+        if before is not None and data['old_identity'] is not None and \
+                (_digest_state(env, old, before) if before[2] is not None else
+                 plain_hash(old, data['old_identity'][2])) != \
                 data['old_digest']:
             raise TracError(_("Original attachment checksum mismatch"))
         removals = [(new, data['new_identity'])]
@@ -613,16 +670,18 @@ def reconcile(env, journal, apply=False):
                           "all files retained"))
     if stage:
         removals.append((stage, data['new_identity']))
+    observed = []
     for path, expected in removals:
         if path and expected is not None:
             check_unreferenced(env, path)
             actual = stat_identity(path)
-            if actual is not None and actual != tuple(expected):
+            # The device number is not stable across a reboot.
+            if actual is not None and actual[1:] != tuple(expected[1:]):
                 raise TracError(_("Attachment recovery path changed"))
+            observed.append((path, actual))
     if apply:
-        for path, expected in removals:
-            if path:
-                remove_unreferenced(env, path, expected)
+        for path, actual in observed:
+            remove_unreferenced(env, path, actual)
         os.unlink(journal)
         sync_dir(os.path.dirname(journal))
     return key, outcome

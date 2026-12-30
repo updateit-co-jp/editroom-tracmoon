@@ -34,8 +34,8 @@ from trac.admin import AdminCommandError, IAdminCommandProvider, PrefixList, \
                        console_datetime_format, get_dir_list
 from trac.attachment_storage import (
     AttachmentCompression, Stored, StorageTransition, compress_candidate,
-    opened_payload, preserve_stat, remove_owned, remove_unreferenced, row_state,
-    set_record, stat_identity, sync_dir)
+    opened_payload, preserve_stat, remove_owned, row_state, set_record,
+    stat_identity, sync_dir)
 from trac.config import BoolOption, IntOption
 from trac.core import *
 from trac.mimeview import *
@@ -1053,7 +1053,7 @@ class Attachment(object):
         self.size = int(size) if size else 0
         self.filename = None
         self._stored = None
-        self._insert_candidate = None
+        self._insert_change = None
         if t is None:
             t = datetime_now(utc)
         elif not isinstance(t, datetime):  # Compatibility with 0.11
@@ -1089,6 +1089,10 @@ class Attachment(object):
                     db("INSERT INTO attachment VALUES (%s,%s,%s,%s,%s,%s,%s)",
                        (self.parent_realm, self.parent_id, filename, self.size,
                         to_utimestamp(t), self.description, self.author))
+                    # Code unaware of this table may have deleted an earlier
+                    # attachment of the same name.
+                    set_record(db, (self.parent_realm, self.parent_id,
+                                    filename), None)
                     shutil.copyfileobj(fileobj, targetfile)
                     targetfile.flush()
                     if os.fstat(targetfile.fileno()).st_size != self.size:
@@ -1119,8 +1123,7 @@ class Attachment(object):
                         db.require_rollback()
                         raise
                     db.on_completion(change.finish, after_rollback=True)
-                    self._insert_candidate = (candidate.path(self.env),
-                                              change.new_identity)
+                    self._insert_change = change
                     self._stored = candidate
                     try:
                         set_record(db, self.storage_key, candidate)
@@ -1320,7 +1323,6 @@ class Attachment(object):
                                exc_info=True)
             raise TracError(_("Could not replace attachment")) from e
 
-
     def _replace_storage(self, original, staged, candidate):
         """Switch a generation without overwriting the old representation."""
         new_path = candidate.path(self.env) if candidate else self.legacy_path
@@ -1514,9 +1516,9 @@ class Attachment(object):
         except OSError:
             self.env.log.warning("Could not clean up failed attachment %s",
                                  path, exc_info=True)
-        candidate = getattr(self, '_insert_candidate', None)
-        if candidate:
-            remove_unreferenced(self.env, *candidate)
+        change = getattr(self, '_insert_change', None)
+        if change is not None:
+            change.discard_insertion()
 
     def notify_added(self):
         """Notify attachment listeners once the attachment is committed."""
@@ -1587,10 +1589,14 @@ class Attachment(object):
                               exception_to_unicode(e, traceback=True))
 
     def open(self):
-        if self._stored is not None:
-            return opened_payload(self.env, self._stored, self.size)
         path = self.path
         self.env.log.debug('Trying to open attachment at %s', path)
+        if self._stored is not None:
+            try:
+                return opened_payload(self.env, self._stored, self.size)
+            except FileNotFoundError:
+                raise ResourceNotFound(_("Attachment '%(filename)s' not found",
+                                         filename=self.filename))
         try:
             fd = open(path, 'rb')
         except IOError:
@@ -1729,7 +1735,11 @@ class Attachment(object):
             raise TracError(_('Cannot move attachment "%(att)s" as "%(title)s" '
                               'is invalid', att=self.filename, title=new_title))
 
-        if os.path.exists(new_path):
+        # A compressed attachment has no file at the destination path.
+        if os.path.exists(new_path) or self.env.db_query("""
+                SELECT 1 FROM attachment
+                WHERE type=%s AND id=%s AND filename=%s
+                """, (new_realm, new_id, new_filename)):
             raise TracError(_('Cannot move attachment "%(att)s" to "%(title)s" '
                               'as it already exists', att=self.filename,
                               title=new_title))
@@ -1747,6 +1757,8 @@ class Attachment(object):
                     raise TracError(_("The attachment changed. Reload and "
                                       "try again."))
             try:
+                # The destination was free, so this can only be stale.
+                set_record(db, (new_realm, new_id, new_filename), None)
                 if self._stored is not None:
                     db("""UPDATE attachment_storage
                           SET type=%s, id=%s, filename=%s

@@ -161,6 +161,7 @@ def convert(env, reverse, args):
                             "ORDER BY type,id,filename")
         for key in keys:
             total += 1
+            converting = False
             try:
                 a = Attachment(env, *key)
                 if not a._is_valid_path(a.path) or \
@@ -186,18 +187,24 @@ def convert(env, reverse, args):
                     skipped += 1
                     printout("SKIP %r: %s" % (key, reason))
                     continue
+                estimate = a.size
+                if not apply and not reverse:
+                    estimate = estimate_compressed_size(
+                        a.path, a.storage_key, a.size, policy[1])
+                    if estimate >= a.size:
+                        skipped += 1
+                        printout("SKIP %r: no size reduction" % (key,))
+                        continue
                 eligible += 1
                 required = _temporary_bytes(a.size, reverse)
                 peak = max(peak, required)
                 if not apply:
-                    estimate = (a.size if reverse else
-                                estimate_compressed_size(a.path, a.storage_key,
-                                                         a.size, policy[1]))
                     estimated_savings += old_id[2] - estimate
                     printout("CANDIDATE %r logical=%d stored=%d "
                              "estimated_stored=%d temporary<=%d bytes (estimate)" %
                              (key, a.size, old_id[2], estimate, required))
                 else:
+                    converting = True
                     if required > shutil.disk_usage(env.attachments_dir).free:
                         raise TracError("Insufficient temporary storage capacity")
                     stage = None
@@ -226,8 +233,11 @@ def convert(env, reverse, args):
             except (OSError, EOFError, TracError) as exc:
                 errors += 1
                 printout("ERROR %r: %s" % (key, exc))
-                if apply:
-                    break  # don't proceed past an unverified state
+                # An attachment rejected by the read-only checks is unchanged
+                # and must not keep the others from being converted. Don't
+                # proceed past a failed conversion, however.
+                if converting:
+                    break
         printout("scanned=%d/%d eligible=%d converted=%d skipped=%d "
                  "errors=%d logical_bytes=%d stored_bytes=%d "
                  "temporary_peak_estimate=%d estimated_payload_savings=%s "

@@ -7,6 +7,7 @@ import builtins
 from contextlib import redirect_stdout
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import random
@@ -30,6 +31,7 @@ from trac.db.api import DatabaseManager
 from trac.db.pool import PooledConnection
 from trac.env import Environment
 from trac.perm import PermissionError, PermissionSystem
+from trac.resource import ResourceNotFound
 from trac.test import EnvironmentStub, MockRequest, makeSuite, mkdtemp
 from trac.web.api import RequestDone
 from trac.web.chrome import Chrome
@@ -547,6 +549,174 @@ os._exit(23)
         self.assertEqual(before, row_state(self.env, a.storage_key))
         self.assertEqual(SHA, plain_hash(a.path,a.size))
         self.assertEqual([], pending_journals(self.env))
+
+    def _replace(self, content):
+        original = self._fetch()
+        replacement = self._fetch()
+        replacement.author = 'replacer'
+        replacement._replace(original, io.BytesIO(content), len(content))
+
+    def _storage_files(self):
+        return sorted(name for name in os.listdir(storage_dir(self.env))
+                      if name != '.migration-lock')
+
+    def test_retry_after_failed_commit_of_insert(self):
+        with self._commit_error(False), self.assertRaises(OSError):
+            self._insert()
+        self.assertEqual([], self._storage_files())
+        self._insert()
+        self._assert_payload(self._fetch())
+        self.assertEqual([], pending_journals(self.env))
+
+    def test_retry_after_failed_commit_of_replacement(self):
+        self._insert()
+        for content in (PAYLOAD * 2, b'small'):  # compressed, plain
+            with self.subTest(size=len(content)):
+                before = self._fetch()
+                with self._commit_error(False), self.assertRaises(TracError):
+                    self._replace(content)
+                self.assertEqual(before._storage_state(),
+                                 self._fetch()._storage_state())
+                self._assert_payload(self._fetch(),
+                                     PAYLOAD if content == PAYLOAD * 2
+                                     else PAYLOAD * 2)
+                self.assertEqual([], pending_journals(self.env))
+                self._replace(content)
+                self._assert_payload(self._fetch(), content)
+                self.assertEqual([], pending_journals(self.env))
+
+    def test_retry_after_failed_commit_of_delete(self):
+        a = self._insert()
+        with self._commit_error(False), self.assertRaises(OSError):
+            a.delete()
+        self._assert_payload(self._fetch())
+        self.assertEqual([], pending_journals(self.env))
+        self._fetch().delete()
+        self.assertEqual([], self._storage_files())
+
+    def test_replacement_stored_despite_commit_error_is_retained(self):
+        self._insert()
+        with self._commit_error(True), self.assertRaises(TracError):
+            self._replace(PAYLOAD * 2)
+        self._assert_payload(self._fetch(), PAYLOAD * 2)
+        self.assertEqual(1, len(pending_journals(self.env)))
+        self._command('recover', '--apply')
+        self._assert_payload(self._fetch(), PAYLOAD * 2)
+        self.assertEqual([], pending_journals(self.env))
+
+    def test_delete_and_insert_same_name_in_one_transaction(self):
+        old = self._insert()
+        with self.env.db_transaction:
+            old.delete()
+            self._insert(content=PAYLOAD * 2)
+        self._assert_payload(self._fetch(), PAYLOAD * 2)
+        self.assertEqual([os.path.basename(self._fetch().path)],
+                         self._storage_files())
+
+    def test_insert_and_delete_in_one_transaction(self):
+        with self.env.db_transaction:
+            a = self._insert()
+            a.delete()
+        self.assertEqual([], self._storage_files())
+        self.assertFalse(os.path.exists(a.legacy_path))
+
+    def test_recover_deletion_after_name_is_reused(self):
+        old = self._insert()
+        with patch.object(StorageTransition, 'finish'):  # crash after commit
+            old.delete()
+        self._insert(content=PAYLOAD * 2)
+        self.assertEqual(1, len(pending_journals(self.env)))
+        self._command('recover', '--apply')
+        self.assertEqual([], pending_journals(self.env))
+        self.assertFalse(os.path.exists(old.path))
+        self._assert_payload(self._fetch(), PAYLOAD * 2)
+
+    def test_recover_with_changed_device_number(self):
+        a = self._insert()
+        with patch.object(StorageTransition, 'finish'):
+            a.delete()
+        journal, = pending_journals(self.env)
+        data = json.loads(Path(journal).read_text(encoding='utf-8'))
+        data['old_identity'][0] += 1
+        Path(journal).write_text(json.dumps(data), encoding='utf-8')
+        self._command('recover', '--apply')
+        self.assertEqual([], self._storage_files())
+
+    def test_missing_payload_is_reported_as_not_found(self):
+        a = self._insert()
+        os.unlink(a.path)
+        with self.assertRaises(ResourceNotFound):
+            a.open()
+
+    def test_move_onto_compressed_attachment(self):
+        self._insert()
+        a = self._insert('other.txt', b'plain')
+        with self.assertRaisesRegex(TracError, 'already exists'):
+            a.move(new_filename='data.txt')
+        self._assert_payload(self._fetch())
+        self._assert_payload(self._fetch('other.txt'), b'plain')
+
+    def test_replace_legacy_attachment_with_wrong_recorded_size(self):
+        self._disable()
+        self._insert()
+        self.env.db_transaction("UPDATE attachment SET size=1")
+        self._enable()
+        self._replace(PAYLOAD * 2)
+        self._assert_payload(self._fetch(), PAYLOAD * 2)
+        self.assertEqual([], pending_journals(self.env))
+
+    def test_stale_storage_record_is_not_adopted(self):
+        self._insert()
+        self.env.db_transaction("DELETE FROM attachment")
+        self._insert(content=b'plain')
+        self._assert_payload(self._fetch(), b'plain')
+
+    def test_symlinked_resource_directory_keeps_plain_storage(self):
+        outside = os.path.join(self.env.path, 'outside')
+        os.mkdir(outside)
+        os.makedirs(self.env.attachments_dir, exist_ok=True)
+        try:
+            os.symlink(outside, os.path.join(self.env.attachments_dir, 'wiki'),
+                       target_is_directory=True)
+        except OSError:
+            self.skipTest('directory symlink unsupported')
+        self._insert()
+        self.assertIsNone(self._fetch()._stored)
+        self._assert_payload(self._fetch())
+        self._replace(PAYLOAD * 2)
+        self._assert_payload(self._fetch(), PAYLOAD * 2)
+        self._fetch().delete()
+
+    def test_migration_continues_past_rejected_attachment(self):
+        self._disable()
+        missing = self._insert('a.txt')
+        self._insert('b.txt')
+        os.unlink(missing.path)
+        self._enable()
+        with self.assertRaises(AdminCommandError):
+            self._command('compress', '--apply')
+        self.assertIsNone(self._fetch('a.txt')._stored)
+        self.assertIsNotNone(self._fetch('b.txt')._stored)
+        self._assert_payload(self._fetch('b.txt'))
+
+    def test_migration_stops_after_failed_conversion(self):
+        self._disable()
+        self._insert('a.txt')
+        self._insert('b.txt')
+        self._enable()
+        with patch('trac.attachment_migration._switch',
+                   side_effect=OSError('disk error')) as switch, \
+                self.assertRaises(AdminCommandError):
+            self._command('compress', '--apply')
+        self.assertEqual(1, switch.call_count)
+
+    def test_dry_run_skips_incompressible_attachment(self):
+        self._disable()
+        self._insert('random.bin', random.Random(1).randbytes(50000))
+        self._enable()
+        output = self._command('compress', '--dry-run')
+        self.assertIn('no size reduction', output)
+        self.assertNotIn('CANDIDATE', output)
 
 
 def test_suite():
