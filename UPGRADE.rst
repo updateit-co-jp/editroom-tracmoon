@@ -262,7 +262,10 @@ paired backup, rather than removing the table or changing the version by hand.
 
 On Linux, generation switches also copy POSIX access ACLs and user extended
 attributes, and compare the attributes visible to the service account before
-publishing. If another visible attribute differs, the switch is refused.
+publishing. If another visible attribute differs, the conversion is refused.
+A new upload is stored uncompressed instead of being refused. A replaced
+attachment gets the owner and system attributes of a new file if the service
+is not allowed to keep them.
 This does not verify attributes hidden from the service account or native
 macOS and Windows ACLs. If your installation relies on those, disable new
 compression and defer migration until permissions have been verified through

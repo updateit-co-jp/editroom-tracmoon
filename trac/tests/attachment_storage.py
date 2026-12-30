@@ -16,6 +16,7 @@ import stat
 import struct
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -26,8 +27,8 @@ from trac.admin.api import AdminCommandManager, AdminCommandError
 from trac.attachment import Attachment, AttachmentModule
 from trac.attachment_migration import _plain_candidate, convert, recover
 from trac.attachment_storage import (
-    AttachmentCompression, StorageTransition, pending_journals, plain_hash,
-    row_state, stat_identity, storage_dir)
+    AttachmentCompression, StorageTransition, UPLOAD_PREFIX, pending_journals,
+    plain_hash, row_state, stat_identity, storage_dir)
 from trac.config import ConfigurationError
 from trac.core import TracError
 from trac.db.api import DatabaseManager
@@ -951,6 +952,132 @@ os._exit(23)
         output = self._command('compress', '--dry-run')
         self.assertIn('no size reduction', output)
         self.assertNotIn('CANDIDATE', output)
+
+    def _foreign_owner(self, path):
+        """Report `path` as owned by a user the process can't chown to."""
+        chown = os.chown
+        inode, uid = os.lstat(path).st_ino, os.getuid() + 1
+
+        def fake(function):
+            def wrapper(*args, **kwargs):
+                info = function(*args, **kwargs)
+                if info.st_ino != inode:
+                    return info
+                values = {name: getattr(info, name) for name in dir(info)
+                          if name.startswith('st_')}
+                return SimpleNamespace(**{**values, 'st_uid': uid})
+            return wrapper
+
+        def fake_chown(p, user, group, **kwargs):
+            if user == uid:
+                raise builtins.PermissionError(errno.EPERM, 'not permitted')
+            return chown(p, user, group, **kwargs)
+
+        return patch.multiple(os, lstat=fake(os.lstat),
+                              fstat=fake(os.fstat), chown=fake_chown)
+
+    def _label_by_directory(self):
+        listxattr, getxattr = os.listxattr, os.getxattr
+
+        def fake_getxattr(path, name, **kwargs):
+            if name == 'security.selinux':
+                return b'storage' if '.zstd-storage' in path else b'files'
+            return getxattr(path, name, **kwargs)
+
+        return patch.multiple(
+            os, getxattr=fake_getxattr,
+            listxattr=lambda path, **kwargs:
+                listxattr(path, **kwargs) + ['security.selinux'])
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux attributes')
+    def test_filesystem_without_extended_attributes(self):
+        with patch('os.listxattr', side_effect=OSError(
+                errno.ENOTSUP, 'not supported')):
+            self.assertIsNotNone(self._insert()._stored)
+            self._replace(PAYLOAD * 2)
+            self._command('decompress', '--apply')
+            self.assertIsNone(self._fetch()._stored)
+            self._disable()
+            self._replace(PAYLOAD * 3)
+            self._enable()
+            self._command('compress', '--apply')
+        self.assertIsNotNone(self._fetch()._stored)
+        self._assert_payload(self._fetch(), PAYLOAD * 3)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux attributes')
+    def test_unreadable_attributes_are_not_treated_as_absent(self):
+        self._disable()
+        self._insert()
+        self._enable()
+        with patch('os.listxattr', side_effect=builtins.PermissionError(
+                errno.EACCES, 'denied')), \
+                self.assertRaises(AdminCommandError):
+            self._command('compress', '--apply')
+        self.assertIsNone(self._fetch()._stored)
+        self._assert_payload(self._fetch())
+
+    @unittest.skipUnless(hasattr(os, 'chown'), 'POSIX ownership')
+    def test_replace_attachment_of_another_owner(self):
+        for compress in (False, True):
+            with self.subTest(compress=compress):
+                name = 'data-%s.txt' % compress
+                self._disable()
+                path = self._insert(name).path
+                os.chmod(path, 0o640)
+                if compress:
+                    self._enable()
+                with self._foreign_owner(path):
+                    original = self._fetch(name)
+                    self._fetch(name)._replace(
+                        original, io.BytesIO(PAYLOAD * 2), len(PAYLOAD) * 2)
+                a = self._fetch(name)
+                self.assertEqual(compress, a._stored is not None)
+                self.assertEqual(0o640, stat.S_IMODE(os.lstat(a.path).st_mode))
+                self._assert_payload(a, PAYLOAD * 2)
+                self.assertEqual([], pending_journals(self.env))
+
+    @unittest.skipUnless(hasattr(os, 'chown'), 'POSIX ownership')
+    def test_migration_refuses_attachment_of_another_owner(self):
+        self._disable()
+        path = self._insert().path
+        self._enable()
+        with self._foreign_owner(path), self.assertRaises(AdminCommandError):
+            self._command('compress', '--apply')
+        self.assertIsNone(self._fetch()._stored)
+        self._assert_payload(self._fetch())
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux attributes')
+    def test_upload_with_different_security_label(self):
+        with self._label_by_directory():
+            self.assertIsNone(self._insert()._stored)
+            self._replace(PAYLOAD * 2)
+            self.assertIsNone(self._fetch()._stored)
+            with self.assertRaises(AdminCommandError):
+                self._command('compress', '--apply')
+        self._assert_payload(self._fetch(), PAYLOAD * 2)
+        self.assertEqual([], [name for name in
+                              os.listdir(storage_dir(self.env))
+                              if name != '.migration-lock'])
+
+    @unittest.skipIf(os.name == 'nt', 'symbolic links')
+    def test_hotcopy_skips_scratch_through_symlinked_environment(self):
+        path = os.path.join(self.env.path, 'live')
+        Environment(path, create=True).shutdown()
+        link = os.path.join(self.env.path, 'link')
+        os.symlink(path, link)
+        env = Environment(link)
+        try:
+            a = Attachment(env, 'wiki', 'WikiStart')
+            a.insert('old.txt', io.BytesIO(PAYLOAD), len(PAYLOAD))
+            for directory in (storage_dir(env), os.path.dirname(a.legacy_path)):
+                Path(directory, UPLOAD_PREFIX + 'x').write_bytes(b'scratch')
+            backup = os.path.join(self.env.path, 'backup')
+            with redirect_stdout(io.StringIO()):
+                AdminCommandManager(env).execute_command('hotcopy', backup)
+        finally:
+            env.shutdown()
+        self.assertEqual([], list(Path(backup).rglob(UPLOAD_PREFIX + '*')))
+        self.assertEqual(1, len(list(Path(backup).rglob('*.zst'))))
 
 
 def test_suite():

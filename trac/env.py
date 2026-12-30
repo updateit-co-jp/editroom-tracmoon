@@ -1180,7 +1180,8 @@ class EnvironmentAdmin(Component):
         def skip_upload(path):
             if not os.path.basename(path).startswith(upload_prefix):
                 return False
-            parent = os.path.dirname(path)
+            # The environment itself can be opened through a symbolic link.
+            parent = os.path.normcase(os.path.realpath(os.path.dirname(path)))
             if not is_path_below(parent, attachroot):
                 return False
             parts = os.path.relpath(parent, attachroot).split(os.fsencode(os.sep))

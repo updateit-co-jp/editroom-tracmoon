@@ -33,9 +33,10 @@ import stat
 from trac.admin import AdminCommandError, IAdminCommandProvider, PrefixList, \
                        console_datetime_format, get_dir_list
 from trac.attachment_storage import (
-    AttachmentCompression, Stored, StorageTransition, candidate_fits,
-    compress_candidate, opened_payload, prepared_upload, preserve_access,
-    remove_owned, row_state, set_record, stat_identity, sync_dir)
+    AttachmentAccessError, AttachmentCompression, Stored, StorageTransition,
+    candidate_fits, compress_candidate, opened_payload, prepared_upload,
+    preserve_access, remove_owned, row_state, set_record, stat_identity,
+    sync_dir)
 from trac.config import BoolOption, IntOption
 from trac.core import *
 from trac.mimeview import *
@@ -1203,8 +1204,14 @@ class Attachment(object):
             if os.path.getsize(staged) != self.size:
                 raise TracError(_("Attachment upload size has changed."))
 
-            candidate, reason = compress_candidate(
-                self.env, staged, self.storage_key, self.size, policy)
+            try:
+                candidate, reason = compress_candidate(
+                    self.env, staged, self.storage_key, self.size, policy)
+            except AttachmentAccessError as e:
+                # Don't refuse the upload. It can be stored uncompressed.
+                self.env.log.warning("Storing the attachment %s uncompressed: "
+                                     "%s", self.title, e)
+                candidate = None
             if candidate is not None or original._stored is not None:
                 self._replace_storage(original, staged, candidate)
             else:
@@ -1270,7 +1277,7 @@ class Attachment(object):
                     had_original = True
                     if not stat.S_ISREG(mode):
                         raise TracError(_("Invalid attachment path"))
-                    preserve_access(path, staged, old_info)
+                    preserve_access(path, staged, old_info, strict=False)
                     try:
                         os.link(path, backup)
                     except OSError:
@@ -1363,7 +1370,8 @@ class Attachment(object):
                     if old_identity is not None:
                         old_info = os.lstat(original.path)
                         with open(staged, 'r+b') as f:
-                            preserve_access(original.path, staged, old_info)
+                            preserve_access(original.path, staged, old_info,
+                                            strict=False)
                             os.fsync(f.fileno())
                     # Write the durable journal before publishing the
                     # staged plaintext at its final legacy name.
@@ -1372,7 +1380,8 @@ class Attachment(object):
                     # timestamp should reflect the new upload.
                     old_info = os.lstat(original.path)
                     with open(new_path, 'r+b') as f:
-                        preserve_access(original.path, new_path, old_info)
+                        preserve_access(original.path, new_path, old_info,
+                                        strict=False)
                         os.fsync(f.fileno())
                     new_identity = stat_identity(new_path)
                 change = StorageTransition(

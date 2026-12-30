@@ -11,6 +11,7 @@ or magic bytes are used to guess the storage format.
 """
 from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass
+import errno
 import hashlib
 import io
 import json
@@ -224,46 +225,87 @@ def opened_payload(env, record, size):
         raise
 
 
+class AttachmentAccessError(TracError):
+    """The access attributes of a file cannot be preserved on its copy."""
+
+
 def _linux_xattrs(path):
     # Read strictly: a missing permission must never be mistaken for an
     # absent attribute. Do not log any potentially private values.
+    try:
+        names = os.listxattr(path, follow_symlinks=False)
+    except OSError as e:
+        # There are no attributes at all on e.g. some network filesystems.
+        if e.errno == errno.ENOTSUP:
+            return {}
+        raise
     return {name: os.getxattr(path, name, follow_symlinks=False)
-            for name in os.listxattr(path, follow_symlinks=False)}
+            for name in names}
 
 
-def preserve_access(source, path, info):
-    """Preserve ownership, mode, and on Linux the access ACL. Fail closed
-    if an extended attribute cannot be transferred and verified safely.
-    Work exclusively on the unpublished replacement, never on the source.
+def _transferable(name):
+    # Do not copy capabilities, integrity signatures or arbitrary
+    # security metadata to a different physical representation.
+    return name == 'system.posix_acl_access' or name.startswith('user.')
+
+
+def preserve_access(source, path, info, *, strict=True):
+    """Preserve ownership, mode, and on Linux the access ACL. Work
+    exclusively on the unpublished replacement, never on the source.
+
+    Fail closed if anything cannot be transferred and verified safely.
+    With `strict=False`, for new content which replaces the source, accept
+    the owner and the system attributes that any new file gets here, if the
+    service is not allowed to change them.
     """
     linux = sys.platform.startswith('linux')
     if linux:
         expected = _linux_xattrs(source)
-    if hasattr(os, 'chown'):
-        current = os.stat(path)
-        if (current.st_uid, current.st_gid) != (info.st_uid, info.st_gid):
-            os.chown(path, info.st_uid, info.st_gid)
-    os.chmod(path, stat.S_IMODE(info.st_mode))
+    try:
+        if hasattr(os, 'chown'):
+            current = os.stat(path)
+            if (current.st_uid, current.st_gid) != (info.st_uid, info.st_gid):
+                try:
+                    os.chown(path, info.st_uid, info.st_gid)
+                except PermissionError:
+                    if strict:
+                        raise
+                    try:
+                        os.chown(path, -1, info.st_gid)
+                    except PermissionError:
+                        pass  # Not a member of that group either.
+        os.chmod(path, stat.S_IMODE(info.st_mode))
+        if linux:
+            actual = _linux_xattrs(path)
+            for name in expected.keys() | actual.keys():
+                if expected.get(name) == actual.get(name):
+                    continue
+                if not _transferable(name):
+                    if strict:
+                        raise AttachmentAccessError(
+                            _("Cannot safely preserve attachment attribute "
+                              "%(name)s", name=name))
+                elif name in expected:
+                    os.setxattr(path, name, expected[name],
+                                follow_symlinks=False)
+                else:
+                    os.removexattr(path, name, follow_symlinks=False)
+    except OSError as e:
+        raise AttachmentAccessError(
+            _("Cannot preserve the attachment permissions: %(error)s",
+              error=e.strerror or str(e))) from e
     if linux:
-        actual = _linux_xattrs(path)
-        for name in expected.keys() | actual.keys():
-            if expected.get(name) == actual.get(name):
-                continue
-            # Do not copy capabilities, integrity signatures or arbitrary
-            # security metadata to a different physical representation.
-            if name != 'system.posix_acl_access' and not name.startswith('user.'):
-                raise TracError(_("Cannot safely preserve attachment attribute "
-                                  "%(name)s", name=name))
-            if name in expected:
-                os.setxattr(path, name, expected[name], follow_symlinks=False)
-            else:
-                os.removexattr(path, name, follow_symlinks=False)
+        def visible(attributes):
+            return {name: value for name, value in attributes.items()
+                    if strict or _transferable(name)}
         restat = os.lstat(path)
-        if (_linux_xattrs(path) != expected or
-                (restat.st_uid, restat.st_gid, stat.S_IMODE(restat.st_mode)) !=
-                (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode))):
-            raise TracError(_("Attachment permissions or attributes changed "
-                              "during the copy"))
+        if visible(_linux_xattrs(path)) != visible(expected) or \
+                stat.S_IMODE(restat.st_mode) != stat.S_IMODE(info.st_mode) or \
+                strict and (restat.st_uid, restat.st_gid) != \
+                (info.st_uid, info.st_gid):
+            raise AttachmentAccessError(
+                _("Attachment permissions or attributes changed during the "
+                  "copy"))
 
 
 def preserve_stat(source, path, info):
@@ -419,7 +461,13 @@ def prepared_upload(env, directory, key, fileobj, size, policy):
         record = staged = verified = None
         if not skip_reason(policy, key[2], size) and not is_redirected(directory):
             folder = scratch(storage_dir(env, create=True))
-            record = _write_generation(env, raw, key, size, policy[1], folder)
+            try:
+                record = _write_generation(env, raw, key, size, policy[1],
+                                           folder)
+            except AttachmentAccessError as e:
+                # Don't refuse the upload. It can be stored uncompressed.
+                env.log.warning("Storing the attachment %r uncompressed: %s",
+                                key, e)
             if record:
                 staged = os.path.join(folder, record.generation + '.zst')
                 verified = stat_identity(staged)
