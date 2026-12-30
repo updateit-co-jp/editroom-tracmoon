@@ -1262,17 +1262,18 @@ class EnvironmentAdmin(Component):
                     len(parts[2]) == 40 and parts[1] == parts[2][:3])
 
         def inspect_journals():
-            # A store outside the environment is not part of this snapshot.
-            # Do not list its recovery directory (or an NTFS junction);
-            # the rest of the environment can still be saved.
-            if not is_path_below(self.env.attachments_dir,
-                                 os.path.realpath(self.env.path)):
-                return set(), _("attachment files are outside the environment")
+            # A store reached through a symbolic link which leaves the
+            # environment is not part of this snapshot. Do not list its
+            # recovery directory; the rest can still be saved. The files
+            # below a directory junction are copied, so do inspect those.
+            root = os.path.realpath(self.env.path)
             source = self.env.path
-            for part in ('files', 'attachments', '.zstd-storage'):
+            for part in ('files', 'attachments'):
                 source = os.path.join(source, part)
-                if os.path.isjunction(source):
-                    return set(), _("attachment storage uses a junction")
+                if os.path.islink(source) and \
+                        not is_path_below(os.path.realpath(source), root):
+                    return set(), _("attachment files are outside the "
+                                    "environment")
             try:
                 return set(pending_journals(self.env)), None
             except (OSError, TracError) as e:
@@ -1282,12 +1283,25 @@ class EnvironmentAdmin(Component):
                 return set(), e
 
         # Unlike symbolic links, directory junctions look like directories
-        # to copytree. Do not descend into their targets, which can be on a
-        # different volume or even lead back to the environment.
+        # to copytree, which copies the files of their targets. That makes
+        # the copy independent, also of another volume. Only omit those
+        # which lead back to a directory being copied, or to the copy.
         skipped_junctions = []
 
+        def is_cyclic(path):
+            target = os.path.realpath(path)
+            if is_path_below(os.path.realpath(os.fsencode(dest)), target):
+                return True
+            root = os.path.normpath(os.fsencode(self.env.path))
+            parent = os.path.normpath(path)
+            while parent != root:
+                parent = os.path.dirname(parent)
+                if is_path_below(os.path.realpath(parent), target):
+                    return True
+            return False
+
         def skip_entry(path):
-            if os.path.isjunction(path):
+            if os.path.isjunction(path) and is_cyclic(path):
                 skipped_junctions.append(os.fsdecode(path))
                 return True
             return skip_upload(path)
@@ -1367,8 +1381,8 @@ class EnvironmentAdmin(Component):
 
         if skipped_junctions:
             retval = 1
-            printerr(_("Directory junctions were not copied. Back up their "
-                       "targets separately before using this copy:"))
+            printerr(_("These directory junctions lead back to the "
+                       "environment or to the copy, and were not copied:"))
             for path in sorted(skipped_junctions):
                 printerr('  %s' % path)
 

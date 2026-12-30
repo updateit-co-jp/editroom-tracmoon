@@ -301,9 +301,10 @@ lists these links and exits with a non-zero status, because the copy does
 not contain the attachments they refer to. If Trac cannot inspect the
 recovery records or copy part of the attachment tree, it reports the error,
 still attempts the requested database backup, and exits non-zero. Do not use
-this partial copy as a complete backup. On Windows, directory junctions
-are listed and omitted without copying their targets. Back up those targets
-separately; hotcopy returns non-zero if it had to omit any.
+this partial copy as a complete backup. On Windows, hotcopy copies the
+files below a directory junction, so the copy contains them. A junction which
+leads back to the environment or to the copy is omitted and listed, and
+hotcopy returns non-zero.
 If the usual PostgreSQL/MySQL dump filename is a link or would point outside
 the copy, hotcopy writes the SQL dump to a new private directory under the
 destination, prints that path, and exits non-zero. Use the reported file,

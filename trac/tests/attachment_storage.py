@@ -1202,80 +1202,134 @@ os._exit(23)
         with self.assertRaises(ResourceNotFound):
             a.open()
 
-    def _check_hotcopy_junction(self, create_junction):
+    @staticmethod
+    @contextmanager
+    def _junction(link, target):
+        """Create a directory junction, or something which looks like one:
+        not a symbolic link for `islink`, but resolved by `realpath`.
+        """
+        if os.name == 'nt':
+            subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J',
+                            str(link), str(target)], check=True,
+                           capture_output=True)
+            yield
+            return
+        link.symlink_to(target)
+        location = os.path.realpath(link.parent), link.name
+        islink, isjunction = os.path.islink, os.path.isjunction
+
+        def is_link(path):
+            parent, name = os.path.split(os.path.abspath(os.fsdecode(path)))
+            return (os.path.realpath(parent), name) == location
+
+        with patch('os.path.islink', lambda path:
+                   islink(path) and not is_link(path)), \
+                patch('os.path.isjunction', lambda path:
+                      is_link(path) or isjunction(path)):
+            yield
+
+    def _hotcopy_junction(self, env, dest):
         import sqlite3
+        errors = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(errors):
+            rc = AdminCommandManager(env).execute_command('hotcopy', str(dest))
+        self.assertTrue((dest / 'conf' / 'trac.ini').is_file())
+        with closing(sqlite3.connect((dest / 'db' / 'trac.db').as_uri() +
+                                     '?mode=ro', uri=True)) as db:
+            self.assertGreater(db.execute('SELECT count(*) FROM wiki')
+                               .fetchone()[0], 0)
+        return rc, errors.getvalue()
+
+    def test_hotcopy_copies_files_below_junction(self):
         base = Path(self.env.path)
-        src, dst = base / 'live', base / 'copy'
+        src, dst, volume = base / 'live', base / 'copy', base / 'volume'
         env = Environment(str(src), create=True)
         try:
-            tree = src / 'files' / 'attachments'
-            tree.mkdir(parents=True)
-            link, target = tree / 'linked', base / 'external'
-            target.mkdir()
-            (target / 'must-not-copy').write_bytes(b'not part of environment')
-            with create_junction(link, target):
-                errors = io.StringIO()
-                with redirect_stdout(io.StringIO()), redirect_stderr(errors):
-                    rc = AdminCommandManager(env).execute_command('hotcopy',
-                                                                  str(dst))
-                self.assertEqual(1, rc)
-                self.assertIn(str(link), errors.getvalue())
-                self.assertFalse(os.path.lexists(dst / 'files' / 'attachments'
-                                                / 'linked'))
-                self.assertTrue((dst / 'conf' / 'trac.ini').is_file())
-                with closing(sqlite3.connect(
-                        (dst / 'db' / 'trac.db').as_uri() + '?mode=ro',
-                        uri=True)) as db:
-                    self.assertGreater(db.execute('SELECT count(*) FROM wiki')
-                                       .fetchone()[0], 0)
+            volume.mkdir()
+            shutil.rmtree(src / 'files', ignore_errors=True)
+            with self._junction(src / 'files', volume):
+                a = Attachment(env, 'wiki', 'WikiStart')
+                a.insert('data.txt', io.BytesIO(PAYLOAD), len(PAYLOAD))
+                self.assertTrue(Path(a.path).is_relative_to(volume))
+                # Its recovery records are also part of the copy.
+                with patch.object(StorageTransition, 'finish'):
+                    Attachment(env, 'wiki', 'WikiStart').insert(
+                        'pending.txt', io.BytesIO(PAYLOAD), len(PAYLOAD))
+                with patch('time.monotonic', side_effect=[0, 9]):
+                    rc, errors = self._hotcopy_junction(env, dst)
+                a.delete()
+            self.assertEqual(0, rc, errors)
+            self.assertIn('recovery is pending', errors)
+            self.assertFalse(os.path.islink(dst / 'files'))
+            restored = Environment(str(dst))
+            try:
+                self.assertEqual(1, len(pending_journals(restored)))
+                for name in ('data.txt', 'pending.txt'):
+                    self._assert_payload(Attachment(restored, 'wiki',
+                                                    'WikiStart', name))
+            finally:
+                restored.shutdown()
         finally:
             env.shutdown()
 
-    def test_hotcopy_excludes_junction_before_copying_its_target(self):
-        @contextmanager
-        def mock_junction(link, target):
-            link.mkdir()
-            # On other platforms emulate a junction that copytree would
-            # otherwise treat as a normal directory.
-            native = os.path.isjunction
-            with patch('os.path.isjunction', side_effect=lambda path:
-                       Path(os.fsdecode(path)) == link or native(path)):
-                yield
-
-        self._check_hotcopy_junction(mock_junction)
+    def test_hotcopy_omits_cyclic_junction(self):
+        base = Path(self.env.path)
+        for kind in ('environment', 'above', 'indirect', 'copy'):
+            with self.subTest(kind=kind):
+                src, dst = base / kind / 'live', base / kind / 'to' / 'copy'
+                dst.parent.mkdir(parents=True)
+                env = Environment(str(src), create=True)
+                try:
+                    link = src / 'htdocs' / 'linked'
+                    target = {'environment': src, 'above': base,
+                              'copy': dst.parent}.get(kind)
+                    omitted = link
+                    if kind == 'indirect':
+                        # The first one is copied, but not its way back.
+                        target = base / kind / 'other'
+                        target.mkdir()
+                        (target / 'file').write_bytes(b'copied')
+                        omitted = link / 'back'
+                        with self._junction(link, target), \
+                                self._junction(target / 'back',
+                                               src / 'htdocs'):
+                            rc, errors = self._hotcopy_junction(env, dst)
+                        self.assertEqual(b'copied', (dst / 'htdocs' / 'linked' /
+                                                     'file').read_bytes())
+                    else:
+                        with self._junction(link, target):
+                            rc, errors = self._hotcopy_junction(env, dst)
+                    self.assertEqual(1, rc)
+                    self.assertIn('  %s\n' % omitted, errors)
+                    self.assertFalse(os.path.lexists(
+                        dst / omitted.relative_to(src)))
+                finally:
+                    env.shutdown()
 
     def test_hotcopy_dumps_external_db_if_db_directory_is_a_junction(self):
         base = Path(self.env.path)
-        src, dst = base / 'live', base / 'copy'
+        src, dst, volume = base / 'live', base / 'copy', base / 'volume'
         env = Environment(str(src), create=True)
         try:
             # A SQLite transaction supplies the test lock; use a stub
             # file-producing dump in place of the external DB client.
-            with env.db_transaction, patch.object(env, 'backup',
-                    side_effect=self._dump_fixture), \
-                    patch('os.path.isjunction', side_effect=lambda path:
-                          Path(os.fsdecode(path)) == src / 'db'), \
-                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                env.config.set('trac', 'database', 'postgres:///fixture')
-                rc = AdminCommandManager(env).execute_command('hotcopy', str(dst))
-            self.assertEqual(1, rc)
-            self.assertEqual(b'dump', (dst / 'db' / 'postgres-db-backup.sql.gz')
-                             .read_bytes())
-            self.assertFalse((dst / 'db' / 'trac.db').exists())
+            with env.db_transaction:
+                if os.name == 'nt':
+                    self.skipTest('cannot rename an open database')
+                (src / 'db').rename(volume)
+                with self._junction(src / 'db', volume), \
+                        patch.object(env, 'backup',
+                                     side_effect=self._dump_fixture), \
+                        redirect_stdout(io.StringIO()):
+                    env.config.set('trac', 'database', 'postgres:///fixture')
+                    rc = AdminCommandManager(env).execute_command('hotcopy',
+                                                                  str(dst))
+            name = 'postgres-db-backup.sql.gz'
+            self.assertEqual(0, rc)
+            self.assertEqual(b'dump', (dst / 'db' / name).read_bytes())
+            self.assertFalse((volume / name).exists())
         finally:
             env.shutdown()
-
-    @unittest.skipUnless(os.name == 'nt', 'requires a Windows junction')
-    def test_hotcopy_excludes_real_windows_junction(self):
-        @contextmanager
-        def junction(link, target):
-            subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J',
-                            str(link), str(target)], check=True,
-                           capture_output=True)
-            self.assertTrue(os.path.isjunction(link))
-            yield
-
-        self._check_hotcopy_junction(junction)
 
     def test_move_onto_compressed_attachment(self):
         self._insert()
@@ -1706,20 +1760,6 @@ os._exit(23)
                                      '.zstd-storage').is_symlink())
                 finally:
                     env.shutdown()
-
-    def test_hotcopy_does_not_list_recovery_through_junction(self):
-        base = Path(self.env.path)
-        env = Environment(str(base / 'live'), create=True)
-        try:
-            files = env.path + os.sep + 'files'
-            isjunction = os.path.isjunction
-            with patch('os.path.isjunction', lambda path:
-                       os.fsdecode(path) == files or isjunction(path)), \
-                    patch('trac.attachment_storage.pending_journals') as scan:
-                self._assert_partial_hotcopy(env, base / 'backup', 'junction')
-                scan.assert_not_called()
-        finally:
-            env.shutdown()
 
     def test_hotcopy_keeps_database_when_recovery_list_fails(self):
         base = Path(self.env.path)
