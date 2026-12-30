@@ -1241,7 +1241,8 @@ class EnvironmentAdmin(Component):
         printout(_("Hotcopying %(src)s to %(dst)s ...",
                    src=path_to_unicode(self.env.path),
                    dst=path_to_unicode(dest)))
-        prefix = self.env.config.get('trac', 'database').split(':', 1)[0]
+        connection_uri = DatabaseManager(self.env).connection_uri
+        prefix = connection_uri.split(':', 1)[0]
         skip = []
         sqlite_path = None
         if prefix == 'sqlite':
@@ -1415,6 +1416,21 @@ class EnvironmentAdmin(Component):
                     raise AdminCommandError(_(
                         "SQLite backup path is outside the destination."))
                 self.env.backup(target)
+                # A consistent snapshot isn't enough if the unchanged
+                # configuration would still open the source database.
+                # Apply the connector's original path to the copy (not
+                # the already resolved path returned by get_connector).
+                configured = parse_connection_uri(connection_uri)[1]['path']
+                copy_path = os.path.realpath(os.path.join(dest, configured))
+                if os.path.isabs(configured) or os.path.normcase(copy_path) != \
+                        os.path.normcase(os.path.realpath(target)):
+                    retval = 1
+                    printerr(_("SQLite snapshot saved at %(path)s. Before "
+                               "opening the copy, set [trac] database in its "
+                               "own local configuration to this snapshot using "
+                               "an environment-relative path; keep the URI "
+                               "options. The copied setting can open the "
+                               "source database.", path=target))
             elif prefix != 'sqlite' and not no_db:
                 printout(_("Backing up database ..."))
                 if not self._hotcopy_database_dump(dest, prefix):

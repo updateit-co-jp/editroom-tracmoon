@@ -34,7 +34,7 @@ from trac.attachment_migration import _plain_candidate, convert, recover
 from trac.attachment_storage import (
     AttachmentCompression, StorageTransition, UPLOAD_PREFIX, pending_journals,
     exchange_files, plain_hash, row_state, stat_identity, storage_dir)
-from trac.config import ConfigurationError
+from trac.config import Configuration, ConfigurationError
 from trac.core import TracError
 from trac.db.api import DatabaseManager
 from trac.db.pool import PooledConnection
@@ -1371,6 +1371,50 @@ os._exit(23)
                 restored.shutdown()
         finally:
             env.shutdown()
+
+    def test_hotcopy_warns_if_copied_config_would_open_source_sqlite(self):
+        import sqlite3
+        root = Path(self.env.path)
+        for kind in ('absolute', 'parent'):
+            with self.subTest(kind=kind):
+                src, dst = root / ('live-' + kind), root / ('copy-' + kind)
+                db_rel = 'db/trac.db'
+                db_path = (src / db_rel if kind == 'absolute' else
+                           Path('..') / src.name / db_rel)
+                uri = 'sqlite:' + db_path.as_posix() + '?journal_mode=wal'
+                env = Environment(str(src), create=True)
+                try:
+                    env.config.set('trac', 'database', uri)
+                    env.config.save()
+                    config = (src / 'conf/trac.ini').read_bytes()
+                    errors = io.StringIO()
+                    with redirect_stderr(errors), redirect_stdout(io.StringIO()):
+                        rc = AdminCommandManager(env).execute_command(
+                            'hotcopy', str(dst))
+                    self.assertEqual(1, rc)
+                    self.assertIn('[trac] database', errors.getvalue())
+                    self.assertIn(db_rel, errors.getvalue().replace(os.sep, '/'))
+                    self.assertEqual(config, (dst / 'conf/trac.ini').read_bytes())
+                    self.assertEqual(config, (src / 'conf/trac.ini').read_bytes())
+                    with closing(sqlite3.connect(
+                            (dst / db_rel).as_uri() + '?mode=ro', uri=True)) as db:
+                        self.assertGreater(db.execute(
+                            'SELECT count(*) FROM wiki').fetchone()[0], 0)
+                    local = Configuration(str(dst / 'conf/trac.ini'))
+                    local.set('trac', 'database',
+                              'sqlite:db/trac.db?journal_mode=wal')
+                    local.save()
+                    restored = Environment(str(dst))
+                    try:
+                        page = WikiPage(restored, 'CopyOnly')
+                        page.text = 'not on the source'
+                        page.save('tester', 'restore test')
+                        self.assertFalse(WikiPage(env, 'CopyOnly').exists)
+                        self.assertTrue(WikiPage(restored, 'CopyOnly').exists)
+                    finally:
+                        restored.shutdown()
+                finally:
+                    env.shutdown()
 
     def test_hotcopy_sqlite_junction_alias_omits_live_database(self):
         import sqlite3

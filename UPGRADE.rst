@@ -306,6 +306,14 @@ files below a directory junction, so the copy contains them. A junction which
 leads back to the environment or to the copy is omitted and listed, and
 hotcopy returns non-zero. A junction alias of the SQLite directory does not
 add another copy of the live database or its journal files.
+For a database-inclusive SQLite hotcopy, an absolute database URI or a
+relative URI that resolves elsewhere in the copy can still point to the
+live database. Hotcopy saves the snapshot, names it and exits non-zero.
+Before opening the copy, point its **local** ``[trac] database`` at the
+snapshot using an environment-relative path, preserving URI options.
+Do not edit through a link to the source or change a shared inherited
+configuration. Isolate the copy's configuration first and verify the
+restored database and attachment contents independently.
 If the usual PostgreSQL/MySQL dump filename is a link or would point outside
 the copy, hotcopy writes the SQL dump to a new private directory under the
 destination, prints that path, and exits non-zero. Use the reported file,
