@@ -1617,6 +1617,20 @@ os._exit(23)
                 finally:
                     env.shutdown()
 
+    def test_hotcopy_does_not_list_recovery_through_junction(self):
+        base = Path(self.env.path)
+        env = Environment(str(base / 'live'), create=True)
+        try:
+            files = env.path + os.sep + 'files'
+            isjunction = os.path.isjunction
+            with patch('os.path.isjunction', lambda path:
+                       os.fsdecode(path) == files or isjunction(path)), \
+                    patch('trac.attachment_storage.pending_journals') as scan:
+                self._assert_partial_hotcopy(env, base / 'backup', 'junction')
+                scan.assert_not_called()
+        finally:
+            env.shutdown()
+
     def test_hotcopy_keeps_database_when_recovery_list_fails(self):
         base = Path(self.env.path)
         env = Environment(str(base / 'live'), create=True)

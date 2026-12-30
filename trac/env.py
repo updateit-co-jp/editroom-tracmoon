@@ -1262,6 +1262,17 @@ class EnvironmentAdmin(Component):
                     len(parts[2]) == 40 and parts[1] == parts[2][:3])
 
         def inspect_journals():
+            # A store outside the environment is not part of this snapshot.
+            # Do not list its recovery directory (or an NTFS junction);
+            # the rest of the environment can still be saved.
+            if not is_path_below(self.env.attachments_dir,
+                                 os.path.realpath(self.env.path)):
+                return set(), _("attachment files are outside the environment")
+            source = self.env.path
+            for part in ('files', 'attachments', '.zstd-storage'):
+                source = os.path.join(source, part)
+                if os.path.isjunction(source):
+                    return set(), _("attachment storage uses a junction")
             try:
                 return set(pending_journals(self.env)), None
             except (OSError, TracError) as e:
