@@ -1533,7 +1533,8 @@ os._exit(23)
                               if name != '.migration-lock'])
 
     @unittest.skipIf(os.name == 'nt', 'symbolic links')
-    def test_hotcopy_refuses_nonportable_attachment_links_before_copy(self):
+    def test_hotcopy_reports_nonportable_attachment_links(self):
+        import sqlite3
         base = Path(self.env.path)
         for kind in ('external-absolute', 'external-relative',
                      'internal-absolute', 'nested-chain'):
@@ -1556,11 +1557,23 @@ os._exit(23)
                         a = Attachment(env, 'wiki', 'WikiStart')
                         a.insert('real.txt', io.BytesIO(PAYLOAD), len(PAYLOAD))
                         self.assertIsNotNone(a._stored)
-                    with redirect_stdout(io.StringIO()), self.assertRaisesRegex(
-                            AdminCommandError, 'not independent'):
-                        AdminCommandManager(env).execute_command('hotcopy',
-                                                                 str(backup))
-                    self.assertFalse(backup.exists())
+                    # The rest is backed up, but it isn't a success.
+                    errors = io.StringIO()
+                    with redirect_stdout(io.StringIO()), \
+                            redirect_stderr(errors):
+                        self.assertEqual(1, AdminCommandManager(env)
+                                         .execute_command('hotcopy',
+                                                          str(backup)))
+                    link = backup / ('files/attachments/wiki'
+                                     if kind == 'nested-chain' else 'files')
+                    self.assertIn('  %s\n' % link, errors.getvalue())
+                    self.assertTrue(link.is_symlink())
+                    with closing(sqlite3.connect(backup / 'db' /
+                                                 'trac.db')) as db:
+                        self.assertEqual(
+                            [(0 if kind == 'nested-chain' else 1,)],
+                            db.execute("SELECT COUNT(*) FROM attachment")
+                              .fetchall())
                 finally:
                     env.shutdown()
 
@@ -1596,7 +1609,7 @@ os._exit(23)
             env.shutdown()
 
     @unittest.skipIf(os.name == 'nt', 'symbolic links')
-    def test_hotcopy_rejects_link_redirected_after_preflight(self):
+    def test_hotcopy_reports_link_redirected_while_copying(self):
         from trac.util import copytree
         base = Path(self.env.path)
         source, backup = base / 'live', base / 'backup'
@@ -1613,11 +1626,13 @@ os._exit(23)
                 link.symlink_to(base)
                 return copytree(*args, **kwargs)
 
+            errors = io.StringIO()
             with patch('trac.env.copytree', redirect), \
-                    redirect_stdout(io.StringIO()), self.assertRaisesRegex(
-                        AdminCommandError, 'not independent'):
-                AdminCommandManager(env).execute_command('hotcopy',
-                                                         str(backup))
+                    redirect_stdout(io.StringIO()), redirect_stderr(errors):
+                self.assertEqual(1, AdminCommandManager(env)
+                                 .execute_command('hotcopy', str(backup)))
+            self.assertIn(str(backup / 'files' / 'attachments' / 'wiki'),
+                          errors.getvalue())
         finally:
             env.shutdown()
 

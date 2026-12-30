@@ -296,7 +296,9 @@ Do not delete the journals.
 
 Hotcopy preserves symbolic links as links. If an attachment path would
 refer outside the restored environment (including an absolute link back to
-the source), hotcopy fails instead of reporting a usable backup. Stop all
+the source), hotcopy still copies the database and everything else, but
+lists these links and exits with a non-zero status, because the copy does
+not contain the attachments they refer to. For a complete backup, stop all
 writers and take a coordinated backup of the database, the environment
 and the actual attachment tree, including hidden files and recovery
 journals. Restore them to separate storage and repoint links to the restored

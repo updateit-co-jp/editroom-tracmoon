@@ -1156,24 +1156,18 @@ class EnvironmentAdmin(Component):
         return skip, relative
 
     @staticmethod
-    def _check_hotcopy_attachment_links(env_path, skip_upload=None):
-        """Check the attachment tree, including both of its parent components.
+    def _hotcopy_unresolved_links(env_path):
+        """List the links in the attachment tree of a copied environment
+        which don't lead to data *within that copy*.
 
-        copytree preserves links, not their referents. Every link needed for
-        attachments must lead to the same data *within the relocated copy*.
-        In particular an absolute link to the live environment is not safe
-        even when realpath() on the source puts it within that environment.
+        copytree preserves links, not their referents. In particular an
+        absolute link to the live environment is not independent of it.
         """
         root = Path(env_path).resolve()
-
-        def invalid(path):
-            raise AdminCommandError(_(
-                "Attachment backup is not independent: %(path)s. Stop all "
-                "writers, back up the database and attachment files together, "
-                "and restore with links pointing only inside the restored "
-                "copy.", path=str(path)))
+        unresolved = []
 
         def resolve_link(path):
+            """Return the target, or `None` if it isn't in the copy."""
             parts = deque((path.name,))
             parent = path.parent
             hops = 0
@@ -1181,34 +1175,36 @@ class EnvironmentAdmin(Component):
                 part = parts.popleft()
                 if part == '..':
                     if parent == root:
-                        invalid(path)
+                        return None
                     parent = parent.parent
                     continue
                 target = parent / part
                 if target.is_junction():
-                    invalid(target)  # Junctions name an absolute target.
+                    return None  # Junctions name an absolute target.
                 if target.is_symlink():
                     hops += 1
                     link = target.readlink()
                     if link.anchor or hops > 40:
-                        invalid(target)
+                        return None
                     # Keep ".." in order: a previous component can be a link.
                     parts.extendleft(reversed(link.parts))
                 else:
                     parent = target
             # A missing component followed by '..' must not turn a
             # dangling link into an apparently valid target.
-            if not path.exists():
-                invalid(path)
-            return parent
+            return parent if path.exists() else None
 
         directory = root
         for name in ('files', 'attachments'):
-            directory = directory / name
-            if directory.is_symlink() or directory.is_junction():
-                directory = resolve_link(directory)
-            elif not directory.exists():
-                return  # No attachments directory in a fresh environment.
+            path = directory / name
+            if path.is_symlink() or path.is_junction():
+                directory = resolve_link(path)
+                if directory is None:
+                    return [path]
+            elif path.exists():
+                directory = path
+            else:
+                return []  # No attachments directory in a fresh environment.
         todo = [directory]
         seen = set()
         while todo:
@@ -1218,16 +1214,17 @@ class EnvironmentAdmin(Component):
             seen.add(directory)
             with os.scandir(directory) as entries:
                 for entry in entries:
-                    if skip_upload and skip_upload(os.fsencode(entry.path)):
-                        continue
+                    path = Path(entry.path)
                     if entry.is_symlink() or entry.is_junction():
-                        target = resolve_link(Path(entry.path))
-                        if target.is_dir():
-                            if target == directory or target in directory.parents:
-                                invalid(Path(entry.path))
+                        target = resolve_link(path)
+                        if target is None or target == directory or \
+                                target in directory.parents:
+                            unresolved.append(path)
+                        elif target.is_dir():
                             todo.append(target)
                     elif entry.is_dir(follow_symlinks=False):
-                        todo.append(Path(entry.path))
+                        todo.append(path)
+        return sorted(unresolved)
 
     def _do_hotcopy(self, dest, no_db=None):
         if no_db not in (None, '--no-database'):
@@ -1286,7 +1283,6 @@ class EnvironmentAdmin(Component):
                     pending.intersection_update(pending_journals(self.env))
 
         with lock_for_copy():
-            self._check_hotcopy_attachment_links(self.env.path, skip_upload)
             try:
                 copytree(self.env.path, dest, symlinks=1, skip=skip,
                          skip_if=skip_upload)
@@ -1316,10 +1312,18 @@ class EnvironmentAdmin(Component):
                 self.env.backup(sql_backup)
 
         if not retval:
-            # A link may have changed after preflight or its referent may
-            # have been excluded. Only the copy is inspected, so the live
+            # Never omit the backup of everything else, but don't report
+            # success either. Only the copy is inspected, so the live
             # database does not need to remain locked during this check.
-            self._check_hotcopy_attachment_links(dest)
+            unresolved = self._hotcopy_unresolved_links(dest)
+            if unresolved:
+                retval = 1
+                printerr(_("The copy is complete except for attachment files "
+                           "outside of it. Back them up separately, and "
+                           "redirect these links before using the copy:"))
+                for path in unresolved:
+                    printerr('  %s' % path)
+
         printout(_("Hotcopy done."))
         return retval
 
