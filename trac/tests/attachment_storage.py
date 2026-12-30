@@ -1070,6 +1070,24 @@ os._exit(23)
                 self.assertEqual([], pending_journals(self.env))
 
     @unittest.skipUnless(hasattr(os, 'chown'), 'POSIX ownership')
+    def test_plain_replace_does_not_restore_a_different_owner(self):
+        # No hard links: rollback will restore a copied inode. That copy
+        # must be able to represent the *old* owner's access exactly.
+        self._disable()
+        a = self._insert()
+        original_inode = os.lstat(a.path).st_ino
+        old_date = a.date
+        with self._foreign_owner(a.path):
+            old_owner = os.lstat(a.path).st_uid
+            with patch('os.link', side_effect=OSError(errno.EPERM, 'no links')), \
+                    self._commit_error(False), self.assertRaises(TracError):
+                self._replace(PAYLOAD * 2)
+            self.assertEqual(old_owner, os.lstat(a.path).st_uid)
+        self.assertEqual(old_date, self._fetch().date)
+        self._assert_payload(self._fetch())
+        self.assertEqual(original_inode, os.lstat(a.path).st_ino)
+
+    @unittest.skipUnless(hasattr(os, 'chown'), 'POSIX ownership')
     def test_migration_refuses_attachment_of_another_owner(self):
         self._disable()
         path = self._insert().path

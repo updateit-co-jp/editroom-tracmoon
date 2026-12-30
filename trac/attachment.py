@@ -1286,8 +1286,13 @@ class Attachment(object):
                                 open(backup, 'xb') as saved:
                             shutil.copyfileobj(source, saved)
                             saved.flush()
+                            # Unlike a newly uploaded replacement, a rollback
+                            # copy must retain the original access exactly.
+                            # copystat alone does not transfer ownership and
+                            # may silently skip extended attributes.
+                            shutil.copystat(path, backup)
+                            preserve_access(path, backup, old_info)
                             os.fsync(saved.fileno())
-                        shutil.copystat(path, backup)
 
                 # When commit fails or its outcome can't be established,
                 # preserve enough information to restore the previous
