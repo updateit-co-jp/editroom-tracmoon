@@ -1317,6 +1317,95 @@ os._exit(23)
                               if name != '.migration-lock'])
 
     @unittest.skipIf(os.name == 'nt', 'symbolic links')
+    def test_hotcopy_refuses_nonportable_attachment_links_before_copy(self):
+        base = Path(self.env.path)
+        for kind in ('external-absolute', 'external-relative',
+                     'internal-absolute', 'nested-chain'):
+            with self.subTest(kind=kind):
+                source, backup = base / kind, base / (kind + '-backup')
+                env = Environment(str(source), create=True)
+                try:
+                    if kind == 'nested-chain':
+                        attachments = source / 'files' / 'attachments'
+                        attachments.mkdir(parents=True)
+                        (source / 'alias').symlink_to(base)
+                        (attachments / 'wiki').symlink_to('../../alias')
+                    else:
+                        target = (source if kind == 'internal-absolute'
+                                  else base) / (kind + '-storage')
+                        target.mkdir()
+                        (source / 'files').symlink_to(
+                            os.path.relpath(target, source)
+                            if kind == 'external-relative' else target)
+                        a = Attachment(env, 'wiki', 'WikiStart')
+                        a.insert('real.txt', io.BytesIO(PAYLOAD), len(PAYLOAD))
+                        self.assertIsNotNone(a._stored)
+                    with redirect_stdout(io.StringIO()), self.assertRaisesRegex(
+                            AdminCommandError, 'not independent'):
+                        AdminCommandManager(env).execute_command('hotcopy',
+                                                                 str(backup))
+                    self.assertFalse(backup.exists())
+                finally:
+                    env.shutdown()
+
+    @unittest.skipIf(os.name == 'nt', 'symbolic links')
+    def test_relocated_relative_attachment_links_and_recovery_are_independent(self):
+        base = Path(self.env.path)
+        source, backup = base / 'live', base / 'backup'
+        env = Environment(str(source), create=True)
+        try:
+            (source / 'storage').mkdir()
+            (source / 'files').symlink_to('storage')
+            with patch.object(StorageTransition, 'finish'):
+                a = Attachment(env, 'wiki', 'WikiStart')
+                a.insert('old.txt', io.BytesIO(PAYLOAD), len(PAYLOAD))
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+                    patch('time.monotonic', side_effect=[0, 9]):
+                self.assertEqual(0, AdminCommandManager(env)
+                                 .execute_command('hotcopy', str(backup)))
+            restored = Environment(str(backup))
+            try:
+                b = Attachment(restored, 'wiki', 'WikiStart', 'old.txt')
+                self.assertFalse(os.path.samefile(a.path, b.path))
+                with redirect_stdout(io.StringIO()):
+                    AdminCommandManager(restored).execute_command(
+                        'attachment', 'recover', '--apply')
+                self.assertEqual([], pending_journals(restored))
+                self.assertEqual(1, len(pending_journals(env)))
+                a.delete()
+                self._assert_payload(b)
+            finally:
+                restored.shutdown()
+        finally:
+            env.shutdown()
+
+    @unittest.skipIf(os.name == 'nt', 'symbolic links')
+    def test_hotcopy_rejects_link_redirected_after_preflight(self):
+        from trac.util import copytree
+        base = Path(self.env.path)
+        source, backup = base / 'live', base / 'backup'
+        env = Environment(str(source), create=True)
+        try:
+            attachments = source / 'files' / 'attachments'
+            attachments.mkdir(parents=True)
+            (attachments / 'target').mkdir()
+            link = attachments / 'wiki'
+            link.symlink_to('target')
+
+            def redirect(*args, **kwargs):
+                link.unlink()
+                link.symlink_to(base)
+                return copytree(*args, **kwargs)
+
+            with patch('trac.env.copytree', redirect), \
+                    redirect_stdout(io.StringIO()), self.assertRaisesRegex(
+                        AdminCommandError, 'not independent'):
+                AdminCommandManager(env).execute_command('hotcopy',
+                                                         str(backup))
+        finally:
+            env.shutdown()
+
+    @unittest.skipIf(os.name == 'nt', 'symbolic links')
     def test_hotcopy_skips_scratch_through_symlinked_environment(self):
         path = os.path.join(self.env.path, 'live')
         Environment(path, create=True).shutdown()

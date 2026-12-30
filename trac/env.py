@@ -17,6 +17,7 @@
 
 """Trac Environment model and related APIs."""
 
+from collections import deque
 from contextlib import closing, contextmanager
 import hashlib
 import os.path
@@ -25,6 +26,7 @@ import shutil
 import sys
 import time
 from configparser import RawConfigParser
+from pathlib import Path
 from subprocess import PIPE, Popen
 from tempfile import mkdtemp
 from urllib.parse import urlsplit
@@ -1153,6 +1155,80 @@ class EnvironmentAdmin(Component):
                 "--no-database."))
         return skip, relative
 
+    @staticmethod
+    def _check_hotcopy_attachment_links(env_path, skip_upload=None):
+        """Check the attachment tree, including both of its parent components.
+
+        copytree preserves links, not their referents. Every link needed for
+        attachments must lead to the same data *within the relocated copy*.
+        In particular an absolute link to the live environment is not safe
+        even when realpath() on the source puts it within that environment.
+        """
+        root = Path(env_path).resolve()
+
+        def invalid(path):
+            raise AdminCommandError(_(
+                "Attachment backup is not independent: %(path)s. Stop all "
+                "writers, back up the database and attachment files together, "
+                "and restore with links pointing only inside the restored "
+                "copy.", path=str(path)))
+
+        def resolve_link(path):
+            parts = deque((path.name,))
+            parent = path.parent
+            hops = 0
+            while parts:
+                part = parts.popleft()
+                if part == '..':
+                    if parent == root:
+                        invalid(path)
+                    parent = parent.parent
+                    continue
+                target = parent / part
+                if target.is_junction():
+                    invalid(target)  # Junctions name an absolute target.
+                if target.is_symlink():
+                    hops += 1
+                    link = target.readlink()
+                    if link.anchor or hops > 40:
+                        invalid(target)
+                    # Keep ".." in order: a previous component can be a link.
+                    parts.extendleft(reversed(link.parts))
+                else:
+                    parent = target
+            # A missing component followed by '..' must not turn a
+            # dangling link into an apparently valid target.
+            if not path.exists():
+                invalid(path)
+            return parent
+
+        directory = root
+        for name in ('files', 'attachments'):
+            directory = directory / name
+            if directory.is_symlink() or directory.is_junction():
+                directory = resolve_link(directory)
+            elif not directory.exists():
+                return  # No attachments directory in a fresh environment.
+        todo = [directory]
+        seen = set()
+        while todo:
+            directory = todo.pop()
+            if directory in seen:
+                continue
+            seen.add(directory)
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if skip_upload and skip_upload(os.fsencode(entry.path)):
+                        continue
+                    if entry.is_symlink() or entry.is_junction():
+                        target = resolve_link(Path(entry.path))
+                        if target.is_dir():
+                            if target == directory or target in directory.parents:
+                                invalid(Path(entry.path))
+                            todo.append(target)
+                    elif entry.is_dir(follow_symlinks=False):
+                        todo.append(Path(entry.path))
+
     def _do_hotcopy(self, dest, no_db=None):
         if no_db not in (None, '--no-database'):
             raise AdminCommandError(_("Invalid argument '%(arg)s'", arg=no_db),
@@ -1205,9 +1281,13 @@ class EnvironmentAdmin(Component):
                 printerr(_("Attachment recovery is pending. It is included "
                            "in the copy; run attachment recover --dry-run "
                            "to inspect it."))
+            self._check_hotcopy_attachment_links(self.env.path, skip_upload)
             try:
                 copytree(self.env.path, dest, symlinks=1, skip=skip,
                          skip_if=skip_upload)
+                # A link could change after the preflight, or target a file
+                # excluded from the copy. Do not report such a backup as OK.
+                self._check_hotcopy_attachment_links(dest)
             except shutil.Error as e:
                 retval = 1
                 printerr(_("The following errors happened while copying "

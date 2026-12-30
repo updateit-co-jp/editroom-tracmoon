@@ -289,6 +289,16 @@ Hotcopy waits a few seconds for current writes to finish. It includes
 journals which persist, with a warning. ``attachment recover`` can also be
 used in a restored copy, where it compares the contents of the files.
 Do not delete the journals.
+
+Hotcopy preserves symbolic links as links. If an attachment path would
+refer outside the restored environment (including an absolute link back to
+the source), hotcopy fails instead of reporting a usable backup. Stop all
+writers and take a coordinated backup of the database, the environment
+and the actual attachment tree, including hidden files and recovery
+journals. Restore them to separate storage and repoint links to the restored
+files before opening the copy or running recovery. Non-cyclic relative links
+resolving entirely within the copy and a symlink naming the environment itself
+are supported. Do not change links while making the backup.
 See the `upgrade guide <https://updateit-co-jp.github.io/editroom-tracmoon/upgrade.html>`__
 for the administrative migration and recovery procedure.
 
