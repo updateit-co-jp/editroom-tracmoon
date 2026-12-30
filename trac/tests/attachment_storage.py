@@ -30,7 +30,7 @@ from trac.attachment import Attachment, AttachmentModule
 from trac.attachment_migration import _plain_candidate, convert, recover
 from trac.attachment_storage import (
     AttachmentCompression, StorageTransition, UPLOAD_PREFIX, pending_journals,
-    plain_hash, row_state, stat_identity, storage_dir)
+    exchange_files, plain_hash, row_state, stat_identity, storage_dir)
 from trac.config import ConfigurationError
 from trac.core import TracError
 from trac.db.api import DatabaseManager
@@ -1114,6 +1114,20 @@ os._exit(23)
         self.assertIn('no size reduction', output)
         self.assertNotIn('CANDIDATE', output)
 
+    def _require_exchange(self):
+        one, two = (Path(self.env.path, f'exchange-{i}') for i in (1, 2))
+        one.touch()
+        two.touch()
+        try:
+            exchange_files(one, two)
+        except OSError as e:
+            if e.errno not in (errno.EINVAL, errno.ENOTSUP, errno.ENOSYS):
+                raise
+            self.skipTest('atomic name exchange not supported here')
+        finally:
+            one.unlink()
+            two.unlink()
+
     def _foreign_owner(self, path):
         """Report `path` as owned by a user the process can't chown to."""
         chown = os.chown
@@ -1218,6 +1232,7 @@ os._exit(23)
 
     @unittest.skipUnless(hasattr(os, 'chown'), 'POSIX ownership')
     def test_plain_replace_of_another_owner_without_hard_link(self):
+        self._require_exchange()
         # Linux with fs.protected_hardlinks denies linking such a file.
         self._disable()
         path = self._insert().path
@@ -1232,6 +1247,51 @@ os._exit(23)
             self._replace(PAYLOAD * 2)
         self._assert_payload(self._fetch(), PAYLOAD * 2)
         self.assertEqual(0o640, stat.S_IMODE(os.lstat(path).st_mode))
+
+    @unittest.skipUnless(hasattr(os, 'chown'), 'POSIX ownership')
+    def test_plain_foreign_inode_restored_after_failed_commit(self):
+        self._require_exchange()
+        self._disable()
+        path = self._insert().path
+        prior = stat_identity(path)
+        with self._foreign_owner(path), patch('os.link', side_effect=OSError(
+                errno.EPERM, 'protected hardlinks')), self._commit_error(False):
+            with self.assertRaises(TracError):
+                self._replace(PAYLOAD * 2)
+            self.assertEqual(prior, stat_identity(path))
+        self._assert_payload(self._fetch())
+
+    @unittest.skipUnless(hasattr(os, 'chown'), 'POSIX ownership')
+    def test_plain_foreign_inode_not_switched_without_safe_backup(self):
+        self._disable()
+        path = self._insert().path
+        prior = stat_identity(path)
+        with self._foreign_owner(path), patch('os.link', side_effect=OSError(
+                errno.EPERM, 'protected hardlinks')), patch(
+                'trac.attachment.exchange_files', side_effect=OSError(
+                    errno.ENOTSUP, 'not supported')):
+            with self.assertRaises(TracError):
+                self._replace(PAYLOAD * 2)
+            self.assertEqual(prior, stat_identity(path))
+        self._assert_payload(self._fetch())
+        self.assertFalse(any(Path(path).parent.glob('.replace-*')))
+
+    @unittest.skipUnless(hasattr(os, 'chown'), 'POSIX ownership')
+    def test_lost_foreign_exchange_retains_original_and_committed_upload(self):
+        self._require_exchange()
+        self._disable()
+        path = self._insert().path
+        prior = stat_identity(path)
+        with self._foreign_owner(path), patch('os.link', side_effect=OSError(
+                errno.EPERM, 'protected hardlinks')), self._commit_error(True):
+            with self.assertRaises(TracError):
+                self._replace(PAYLOAD * 2)
+        self._assert_payload(self._fetch(), PAYLOAD * 2)
+        recovery, = Path(path).parent.glob('.replace-*')
+        self.assertEqual(PAYLOAD, (recovery / 'original').read_bytes())
+        self.assertEqual(prior, stat_identity(recovery / 'new'))
+        manifest = json.loads((recovery / 'metadata.json').read_bytes())
+        self.assertEqual(list(prior), manifest['exchange_original'])
 
     @unittest.skipUnless(hasattr(os, 'chown'), 'POSIX ownership')
     def test_migration_refuses_attachment_of_another_owner(self):

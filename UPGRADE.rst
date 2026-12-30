@@ -265,7 +265,14 @@ attributes, and compare the attributes visible to the service account before
 publishing. If another visible attribute differs, the conversion is refused.
 A new upload is stored uncompressed instead of being refused. A replaced
 attachment gets the owner and system attributes of a new file if the service
-is not allowed to keep them.
+is not allowed to keep them. For plain-to-plain replacement, a rollback must
+retain the old access rights. If hard links and a permission-preserving copy
+are unavailable, Trac uses atomic file exchange where supported; otherwise
+the replacement is refused without changing the original. For an uncertain
+exchange, inspect the retained recovery directory: ``original`` contains the
+old bytes, and the original inode (identified by ``exchange_original`` in
+``metadata.json``) is at ``new`` after the exchange or is still at the live
+path before it. Do not overwrite a successfully committed replacement.
 This does not verify attributes hidden from the service account or native
 macOS and Windows ACLs. If your installation relies on those, disable new
 compression and defer migration until permissions have been verified through

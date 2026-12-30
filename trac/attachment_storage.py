@@ -316,6 +316,34 @@ def preserve_access(source, path, info, *, strict=True):
                   "copy"))
 
 
+def exchange_files(first, second):
+    """Atomically swap the names, keeping both file identities intact."""
+    # Used only when neither hard links nor a permission-preserving backup
+    # are possible. Never emulate this with two ordinary renames: readers
+    # would see a missing attachment, and a crash could leave it missing.
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        if sys.platform.startswith('linux'):
+            fn = libc.renameat2
+            fn.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
+                           ctypes.c_char_p, ctypes.c_uint)
+            args = (-100, os.fsencode(first), -100, os.fsencode(second), 2)
+            # AT_FDCWD, RENAME_EXCHANGE from the Linux UAPI.
+        elif sys.platform == 'darwin':
+            fn = libc.renamex_np
+            fn.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+            args = (os.fsencode(first), os.fsencode(second), 2)  # RENAME_SWAP
+        else:
+            raise AttributeError
+    except (ImportError, AttributeError) as e:
+        raise OSError(errno.ENOTSUP, 'atomic file exchange unavailable') from e
+    fn.restype = ctypes.c_int
+    if fn(*args) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
 def preserve_stat(source, path, info):
     preserve_access(source, path, info)
     os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))

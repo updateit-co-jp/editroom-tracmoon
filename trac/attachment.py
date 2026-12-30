@@ -34,9 +34,9 @@ from trac.admin import AdminCommandError, IAdminCommandProvider, PrefixList, \
                        console_datetime_format, get_dir_list
 from trac.attachment_storage import (
     AttachmentAccessError, AttachmentCompression, Stored, StorageTransition,
-    candidate_fits, compress_candidate, copy_hash, opened_payload,
-    prepared_upload, preserve_access, remove_owned, row_state, set_record,
-    stat_identity, sync_dir)
+    candidate_fits, compress_candidate, copy_hash, exchange_files, identity,
+    opened_payload, prepared_upload, preserve_access, remove_owned, row_state,
+    set_record, stat_identity, sync_dir)
 from trac.config import BoolOption, IntOption
 from trac.core import *
 from trac.mimeview import *
@@ -1247,6 +1247,7 @@ class Attachment(object):
 
     def _replace_plain(self, original, staged, backup, recovery):
         keep_recovery = False
+        exchange_identity = None
         path = self.path
         try:
             transaction = self.env.db_transaction
@@ -1291,15 +1292,15 @@ class Attachment(object):
                                 open(backup, 'xb') as saved:
                             shutil.copyfileobj(source, saved)
                             saved.flush()
-                            # copystat alone does not transfer ownership and
-                            # may silently skip extended attributes. Linux
-                            # denies hard links to files of another owner, so
-                            # requiring the owner would refuse to replace
-                            # them. If restored, the copy has the same owner
-                            # as the replacement would have had.
                             shutil.copystat(path, backup)
-                            preserve_access(path, backup, old_info,
-                                            strict=False)
+                            try:
+                                preserve_access(path, backup, old_info)
+                            except AttachmentAccessError:
+                                # Keep a byte backup for inspection, but
+                                # never roll it back with different access.
+                                # An atomic exchange also keeps the original
+                                # inode (including its non-copyable owner).
+                                exchange_identity = identity(old_info)
                             os.fsync(saved.fileno())
 
                 # When commit fails or its outcome can't be established,
@@ -1316,6 +1317,7 @@ class Attachment(object):
                                    time=to_utimestamp(original.date),
                                    author=original.author,
                                    had_original=had_original,
+                                   exchange_original=exchange_identity,
                                    new_time=to_utimestamp(self.date)),
                               manifest, ensure_ascii=False)
                     manifest.flush()
@@ -1324,16 +1326,38 @@ class Attachment(object):
                 # If the atomic switch itself fails on a local filesystem,
                 # the original path is unchanged and the DB rolls back.
                 keep_recovery = True
-                try:
-                    os.replace(staged, path)
-                except OSError:
-                    # A failed local rename leaves the staged file in place.
-                    # On an ambiguous filesystem error keep the recovery data.
-                    if os.path.isfile(staged):
-                        keep_recovery = False
-                    raise
+                if exchange_identity is not None:
+                    # On success the original inode is at 'new'; 'original'
+                    # always contains the old bytes, even before the swap.
+                    backup = staged
+                    try:
+                        exchange_files(staged, path)
+                    except OSError:
+                        try:
+                            active = stat_identity(path)
+                            saved = stat_identity(staged)
+                        except (OSError, TracError) as e:
+                            raise _UncertainStorageReplacement(
+                                'cannot inspect file exchange outcome') from e
+                        if active == exchange_identity:
+                            keep_recovery = False  # no switch took place
+                        elif saved != exchange_identity:
+                            # Never restore an unidentified inode.
+                            raise _UncertainStorageReplacement(
+                                'cannot establish file exchange outcome')
+                        raise
+                else:
+                    try:
+                        os.replace(staged, path)
+                    except OSError:
+                        # A failed local rename leaves the staged file in place.
+                        if os.path.isfile(staged):
+                            keep_recovery = False
+                        raise
                 # No later operations may run before the DB commits.
             keep_recovery = False
+        except _UncertainStorageReplacement:
+            raise
         except Exception as e:
             if keep_recovery and self._restore_uncommitted(
                     original, transaction, backup if had_original else None):
