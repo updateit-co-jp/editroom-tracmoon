@@ -312,6 +312,13 @@ class AttachmentStorageTestCase(unittest.TestCase):
         self.assertIsNone(self._fetch()._stored)
         self.assertEqual([], pending_journals(self.env))
 
+    @staticmethod
+    def _dump_fixture(path):
+        if os.path.basename(path).startswith('postgres-'):
+            path += '.gz'
+        Path(path).write_bytes(b'dump')
+        return path
+
     def test_hotcopy_external_db_uses_backend_name_for_dump(self):
         # Use an existing SQLite transaction for the lock. Exercise the
         # actual hotcopy path and observe the dump request without either
@@ -319,14 +326,19 @@ class AttachmentStorageTestCase(unittest.TestCase):
         live = Environment(os.path.join(self.env.path, 'live'), create=True)
         try:
             cmd = AdminCommandManager(live)
-            with live.db_transaction, patch.object(live, 'backup') as backup, \
+            with live.db_transaction, patch.object(
+                    live, 'backup', side_effect=self._dump_fixture), \
                     redirect_stdout(io.StringIO()):
                 for scheme in ('postgres', 'mysql'):
                     live.config.set('trac', 'database', scheme + ':///fixture')
                     dest = os.path.join(self.env.path, scheme)
                     cmd.execute_command('hotcopy', dest)
-                    backup.assert_called_with(os.path.join(
-                        dest, 'db', scheme + '-db-backup.sql'))
+                    name = scheme + '-db-backup.sql'
+                    if scheme == 'postgres':
+                        name += '.gz'
+                    self.assertEqual(b'dump', (Path(dest) / 'db' / name)
+                                     .read_bytes())
+                    self.assertEqual([], list(Path(dest).glob('hotcopy-db-*')))
         finally:
             live.shutdown()
 
@@ -1237,15 +1249,15 @@ os._exit(23)
         try:
             # A SQLite transaction supplies the test lock; use a stub
             # file-producing dump in place of the external DB client.
-            with env.db_transaction, patch.object(env, 'backup', side_effect=
-                    lambda path: Path(path).write_bytes(b'dump')), \
+            with env.db_transaction, patch.object(env, 'backup',
+                    side_effect=self._dump_fixture), \
                     patch('os.path.isjunction', side_effect=lambda path:
                           Path(os.fsdecode(path)) == src / 'db'), \
                     redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                 env.config.set('trac', 'database', 'postgres:///fixture')
                 rc = AdminCommandManager(env).execute_command('hotcopy', str(dst))
             self.assertEqual(1, rc)
-            self.assertEqual(b'dump', (dst / 'db' / 'postgres-db-backup.sql')
+            self.assertEqual(b'dump', (dst / 'db' / 'postgres-db-backup.sql.gz')
                              .read_bytes())
             self.assertFalse((dst / 'db' / 'trac.db').exists())
         finally:
@@ -1730,6 +1742,10 @@ os._exit(23)
                     outside = base / (name + '-outside')
                     outside.mkdir()
                     filename = backend + '-db-backup.sql'
+                    if backend == 'postgres':
+                        filename += '.gz'
+                    sentinel = outside / filename
+                    sentinel.write_bytes(b'previous dump')
                     try:
                         with live.db_transaction:
                             live.config.set('trac', 'database',
@@ -1741,13 +1757,16 @@ os._exit(23)
                                 (source / 'db' / filename).symlink_to(
                                     outside / filename)
                             errors = io.StringIO()
-                            with patch.object(live, 'backup') as backup, \
+                            with patch.object(live, 'backup', side_effect=
+                                              self._dump_fixture) as backup, \
                                     redirect_stdout(io.StringIO()), \
                                     redirect_stderr(errors):
                                 rc = AdminCommandManager(live).execute_command(
                                     'hotcopy', str(dest))
                             backup.assert_called_once()
-                            target = Path(backup.call_args.args[0])
+                            target = Path(backup.call_args.args[0]).parent / filename
+                            self.assertEqual(b'previous dump', sentinel.read_bytes())
+                            self.assertEqual(b'dump', target.read_bytes())
                             self.assertTrue(target.resolve()
                                             .is_relative_to(dest))
                             self.assertFalse(target.is_symlink())

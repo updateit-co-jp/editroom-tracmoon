@@ -1345,26 +1345,8 @@ class EnvironmentAdmin(Component):
                 self.env.backup(target)
             elif prefix != 'sqlite' and not no_db:
                 printout(_("Backing up database ..."))
-                sql_backup = os.path.join(dest, 'db',
-                                          '%s-db-backup.sql' % prefix)
-                if os.path.join(self.env.path, 'db') in skipped_junctions:
-                    # Write the dump inside the copy, not through the
-                    # junction. Other files at its target remain omitted.
-                    os.mkdir(os.path.dirname(sql_backup))
-                # copytree preserves Unix links. A linked db directory
-                # or dump filename must not redirect pg_dump/mysqldump
-                # to the live system or overwrite another copied file.
-                if os.path.islink(sql_backup) or not is_path_below(
-                        os.path.realpath(sql_backup), os.path.realpath(dest)):
-                    local = mkdtemp(prefix='hotcopy-db-', dir=dest)
-                    sql_backup = os.path.join(local,
-                                              os.path.basename(sql_backup))
+                if not self._hotcopy_database_dump(dest, prefix):
                     retval = 1
-                    printerr(_("Database dump destination is redirected. "
-                               "Saving the database separately inside the "
-                               "copy at %(path)s; use this file when "
-                               "restoring.", path=sql_backup))
-                self.env.backup(sql_backup)
 
         # An independent problem elsewhere in the copy must not suppress
         # the instructions for these links. No live database lock is held.
@@ -1392,6 +1374,38 @@ class EnvironmentAdmin(Component):
 
         printout(_("Hotcopy done."))
         return 1 if journal_error is not None else retval
+
+    def _hotcopy_database_dump(self, dest, prefix):
+        # A connector may append a suffix (PostgreSQL writes .sql.gz).
+        # Never hand the dumper a path through a link copied from the live
+        # tree: create the dump privately, then use its actual filename.
+        root = Path(dest).resolve()
+        stage = Path(mkdtemp(prefix='hotcopy-db-', dir=root))
+        keep = False
+        try:
+            dumped = Path(self.env.backup(str(stage / ('%s-db-backup.sql'
+                                                       % prefix))))
+            if dumped.parent != stage or dumped.is_symlink() or not \
+                    dumped.is_file():
+                raise AdminCommandError(_("Unexpected database dump output."))
+            keep = True
+            target = root / 'db' / dumped.name
+            try:
+                if not target.is_symlink() and target.resolve().is_relative_to(
+                        root) and (not target.exists() or target.is_file()):
+                    target.parent.mkdir(exist_ok=True)
+                    os.replace(dumped, target)
+                    keep = False
+                    return True
+            except OSError as e:
+                printerr(_("Could not install the database dump: %(error)s",
+                           error=str(e)))
+            printerr(_("Database dump kept separately in the copy at "
+                       "%(path)s; use this file when restoring.", path=dumped))
+            return False
+        finally:
+            if not keep:
+                shutil.rmtree(stage)
 
     def _do_upgrade(self, no_backup=None):
         if no_backup not in (None, '-b', '--no-backup'):
