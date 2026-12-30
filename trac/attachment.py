@@ -1634,20 +1634,38 @@ class Attachment(object):
                               exception_to_unicode(e, traceback=True))
 
     def open(self):
-        path = self.path
-        self.env.log.debug('Trying to open attachment at %s', path)
-        if self._stored is not None:
+        while True:
+            path = self.path
+            self.env.log.debug('Trying to open attachment at %s', path)
             try:
-                return opened_payload(self.env, self._stored, self.size)
+                if self._stored is not None:
+                    return opened_payload(self.env, self._stored, self.size)
+                return open(path, 'rb')
             except FileNotFoundError:
+                pass
+            except IOError:
+                if self._stored is not None:
+                    raise
+            # A replacement removes the previous representation, which this
+            # object may still refer to, e.g. in a list of attachments.
+            if not self._refresh_storage():
                 raise ResourceNotFound(_("Attachment '%(filename)s' not found",
                                          filename=self.filename))
-        try:
-            fd = open(path, 'rb')
-        except IOError:
-            raise ResourceNotFound(_("Attachment '%(filename)s' not found",
-                                     filename=self.filename))
-        return fd
+
+    def _refresh_storage(self):
+        """Look up the current representation of the content, and return
+        whether it has changed.
+
+        Keep the revision marker (`date`), which prevents this object from
+        changing or deleting an attachment replaced in the meantime.
+        """
+        state = row_state(self.env, self.storage_key)
+        stored = Stored(*state[2:]) if state and state[2] else None
+        if state is None or stored == self._stored:
+            return False
+        self._stored = stored
+        self.size = state[1]
+        return True
 
     def _send_verified(self, req, stream, mimetype):
         """Serve verified original bytes without passing a compressed path

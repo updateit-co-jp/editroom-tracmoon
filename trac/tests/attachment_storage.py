@@ -2206,6 +2206,97 @@ os._exit(23)
         self.assertEqual([], list(Path(backup).rglob(UPLOAD_PREFIX + '*')))
         self.assertEqual(1, len(list(Path(backup).rglob('*.zst'))))
 
+    def test_open_after_concurrent_replacement(self):
+        # A list of attachments, e.g. of a ZIP download, still refers to the
+        # representations which another process has replaced since.
+        random_bytes = random.Random(3).randbytes(30000)
+        for before, after in ((PAYLOAD, PAYLOAD + b'new'),
+                              (PAYLOAD, random_bytes),
+                              (random_bytes, PAYLOAD)):
+            with self.subTest(before=before[:8], after=after[:8]):
+                self._insert(content=before)
+                listed, = Attachment.select(self.env, 'wiki', 'Source')
+                self._fetch()._replace(self._fetch(), io.BytesIO(after),
+                                       len(after))
+                with listed.open() as f:
+                    self.assertEqual(after, f.read())
+                self.assertEqual(len(after), listed.size)
+                # The object must not become a means to delete the newer one.
+                with self.assertRaisesRegex(TracError, 'changed'):
+                    listed.delete()
+                self._assert_payload(self._fetch(), after)
+                self._fetch().delete()
+                with self.assertRaises(ResourceNotFound):
+                    listed.open()
+
+    def test_zip_while_attachment_is_replaced(self):
+        for name in ('a.txt', 'b.txt'):
+            self._insert(name)
+        changed = PAYLOAD + b'new'
+        opened = Attachment.open
+
+        def replace_next(attachment):
+            if attachment.filename == 'a.txt':
+                b = self._fetch('b.txt')
+                b._replace(self._fetch('b.txt'), io.BytesIO(changed),
+                           len(changed))
+            return opened(attachment)
+
+        req = self._req('/zip-attachment/wiki/Source/')
+        module = AttachmentModule(self.env)
+        self.assertTrue(module.match_request(req))
+        with patch.object(Attachment, 'open', replace_next), \
+                self.assertRaises(RequestDone):
+            module.process_request(req)
+        with zipfile.ZipFile(io.BytesIO(req.response_sent.getvalue())) as z:
+            self.assertEqual({'a.txt': PAYLOAD, 'b.txt': changed},
+                             {name: z.read(name) for name in z.namelist()})
+
+    def test_upload_without_access_to_private_storage(self):
+        # E.g. trac-admin has created the directory as another user.
+        from trac import attachment_storage
+        temporary_directory = attachment_storage.TemporaryDirectory
+
+        def deny(dir, **kwargs):
+            if os.path.basename(dir) == '.zstd-storage':
+                raise builtins.PermissionError(errno.EACCES, 'denied', dir)
+            return temporary_directory(dir=dir, **kwargs)
+
+        with patch.object(attachment_storage, 'TemporaryDirectory', deny):
+            a = self._insert()
+            self.assertIsNone(a._stored)
+            self._assert_payload(self._fetch())
+            changed = PAYLOAD + b'new'
+            self._fetch()._replace(self._fetch(), io.BytesIO(changed),
+                                   len(changed))
+        self.assertIsNone(self._fetch()._stored)
+        self._assert_payload(self._fetch(), changed)
+
+    def test_failed_cleanup_does_not_fail_committed_upload(self):
+        unlink, rmdir = os.unlink, os.rmdir
+        failed = set()
+
+        def fail(function):
+            def remove(path, *args, **kwargs):
+                if os.path.basename(path).startswith(UPLOAD_PREFIX) and \
+                        os.path.lexists(path):
+                    failed.add(function.__name__)
+                    raise builtins.PermissionError(errno.EACCES, 'in use')
+                return function(path, *args, **kwargs)
+            return remove
+
+        changed = PAYLOAD + b'new'
+        with patch('os.unlink', fail(unlink)), patch('os.rmdir', fail(rmdir)):
+            self._insert()
+            self._assert_payload(self._fetch())
+            self._fetch()._replace(self._fetch(), io.BytesIO(changed),
+                                   len(changed))
+        self.assertEqual({'unlink', 'rmdir'}, failed)
+        self._assert_payload(self._fetch(), changed)
+        self.assertEqual([], pending_journals(self.env))
+        self.assertIn('Unpublished upload staging',
+                      self._command('recover', '--dry-run'))
+
 
 def test_suite():
     return makeSuite(AttachmentStorageTestCase)
