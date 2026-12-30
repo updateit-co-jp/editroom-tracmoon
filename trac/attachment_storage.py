@@ -602,8 +602,41 @@ class StorageTransition:
     An interrupted/ambiguous switch can be reconciled offline, by comparing
     the durable DB row with the recorded before/after states.
     """
+    @staticmethod
+    def prepare(env, old_state, new_state, old_path, new_path,
+                *, verified_new=None):
+        """Capture the identities and digests used in the recovery journal.
+
+        For replacements the payload-sized work is done before taking the
+        database writer lock. The caller pins the DB revision separately;
+        the constructor rechecks both file identities under that lock.
+        """
+        old_identity = stat_identity(old_path) if old_path else None
+        new_identity = stat_identity(new_path) if new_path else None
+        if new_path and new_identity is None:
+            raise TracError(_("New attachment generation is missing"))
+        # Record the logical checksum of any plaintext representation.
+        # Compressed representations already carry it in the DB state.
+        # The old file is hashed as it is, because a legacy record may have
+        # a wrong size, which must not prevent replacing the attachment.
+        old_digest = (old_state[3] if old_state and old_state[2] else
+                      plain_hash(old_path, old_identity[2])
+                      if old_state is not None and old_identity is not None
+                      else None)
+        if verified_new is not None:
+            # The private candidate was decoded and verified before it was
+            # renamed on the same volume. Recheck its identity after rename.
+            if new_state[2] is None or new_identity != verified_new:
+                raise TracError(_("Verified attachment generation changed"))
+            new_digest = new_state[3]
+        else:
+            new_digest = (_digest_state(env, new_path, new_state)
+                          if new_state is not None else None)
+        return old_identity, new_identity, old_digest, new_digest
+
     def __init__(self, env, key, old_state, new_state, old_path, new_path,
-                 *, inserted=False, pending_new=None, verified_new=None):
+                 *, inserted=False, pending_new=None, verified_new=None,
+                 prepared=None):
         self.env = env
         self.key = tuple(key)
         self.old_state = old_state
@@ -611,32 +644,18 @@ class StorageTransition:
         self.old_path = old_path
         self.new_path = new_path
         self.pending_new = pending_new
-        self.old_identity = stat_identity(old_path) if old_path else None
         if pending_new is not None and os.path.lexists(new_path):
             raise TracError(_("Legacy attachment path already exists; "
                               "inspect the recovery records"))
-        self.new_identity = stat_identity(pending_new or new_path) \
-            if new_path else None
-        if new_path and self.new_identity is None:
-            raise TracError(_("New attachment generation is missing"))
         self.inserted = inserted
-        # Record the logical checksum of any plaintext representation.
-        # Compressed representations already carry it in the DB state.
-        # The old file is hashed as it is, because a legacy record may have
-        # a wrong size, which must not prevent replacing the attachment.
-        old_digest = (old_state[3] if old_state and old_state[2] else
-                      plain_hash(old_path, self.old_identity[2])
-                      if old_state is not None and self.old_identity is not None
-                      else None)
-        if verified_new is not None:
-            # The private candidate was decoded and verified before it was
-            # renamed on the same volume. Recheck its identity after rename.
-            if new_state[2] is None or self.new_identity != verified_new:
-                raise TracError(_("Verified attachment generation changed"))
-            new_digest = new_state[3]
-        else:
-            new_digest = (_digest_state(env, pending_new or new_path, new_state)
-                          if new_state is not None else None)
+        physical = pending_new or new_path
+        if prepared is None:
+            prepared = self.prepare(env, old_state, new_state, old_path,
+                                    physical, verified_new=verified_new)
+        elif (stat_identity(old_path) if old_path else None,
+              stat_identity(physical) if physical else None) != prepared[:2]:
+            raise TracError(_("Attachment changed during replacement"))
+        self.old_identity, self.new_identity, old_digest, new_digest = prepared
         directory = storage_dir(env, create=True)
         self.journal = os.path.join(directory, uuid4().hex + '.json')
         payload = dict(key=self.key, before=old_state, after=new_state,

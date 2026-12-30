@@ -166,6 +166,54 @@ class AttachmentStorageTestCase(unittest.TestCase):
                 finally:
                     env.shutdown()
 
+    def test_independent_sqlite_writer_during_replacement_hashes(self):
+        import sqlite3
+        from trac import attachment_storage
+        for mode in ('delete', 'wal'):
+            with self.subTest(mode=mode):
+                root = os.path.join(self.env.path, mode)
+                dbpath = os.path.join(root, 'db', 'trac.db')
+                env = Environment(root, create=True, options=[
+                    ('trac', 'database', 'sqlite:db/trac.db?journal_mode=' + mode)])
+                try:
+                    page = WikiPage(env, 'Writer')
+                    page.text = 'fixture'
+                    page.save('tester', '')
+                    env.config.set('attachment', 'compression_enabled', 'false')
+                    a = Attachment(env, 'wiki', 'Writer')
+                    a.insert('data.txt', io.BytesIO(PAYLOAD), len(PAYLOAD))
+                    copy_hash = attachment_storage.copy_hash
+                    for enabled in (True, False):
+                        with self.subTest(compression=enabled):
+                            env.config.set('attachment', 'compression_enabled',
+                                           'true' if enabled else 'false')
+                            probes = []
+
+                            def probe(*args, **kwargs):
+                                try:
+                                    conn = sqlite3.connect(dbpath, timeout=0)
+                                    with closing(conn) as db:
+                                        db.execute("UPDATE system SET value=value "
+                                                   "WHERE name='database_version'")
+                                        db.commit()
+                                except sqlite3.OperationalError as e:
+                                    probes.append(str(e))
+                                else:
+                                    probes.append('ok')
+                                return copy_hash(*args, **kwargs)
+
+                            old = Attachment(env, 'wiki', 'Writer', 'data.txt')
+                            a = Attachment(env, 'wiki', 'Writer')
+                            a.filename = 'data.txt'
+                            with patch.object(attachment_storage, 'copy_hash', probe):
+                                a._replace(old, io.BytesIO(PAYLOAD), len(PAYLOAD))
+                            self.assertTrue(probes)
+                            self.assertEqual(set(probes), {'ok'})
+                            self._assert_payload(a)
+                            self.assertEqual(enabled, a._stored is not None)
+                finally:
+                    env.shutdown()
+
     def test_hotcopy_during_prepare_does_not_publish_speculative_upload(self):
         from trac import attachment_storage
         path = os.path.join(self.env.path, 'live')
@@ -199,6 +247,67 @@ class AttachmentStorageTestCase(unittest.TestCase):
             self._assert_payload(a)
         finally:
             clone.shutdown()
+
+    def test_hotcopy_excludes_rejected_replacement_but_keeps_original(self):
+        from trac import attachment_storage
+        env = Environment(os.path.join(self.env.path, 'live'), create=True)
+        backup = os.path.join(self.env.path, 'backup')
+        try:
+            old = Attachment(env, 'wiki', 'WikiStart')
+            old.insert('data.txt', io.BytesIO(b'original'), 8)
+            incoming = Attachment(env, 'wiki', 'WikiStart')
+            incoming.filename = 'data.txt'
+            decode = attachment_storage.decode
+
+            def while_verified(*args, **kwargs):
+                result = decode(*args, **kwargs)
+                # Real backup while the candidate is prepared. An intervening
+                # edit makes the subsequent version comparison reject it.
+                with redirect_stdout(io.StringIO()):
+                    AdminCommandManager(env).execute_command('hotcopy', backup)
+                with env.db_transaction as db:
+                    db("UPDATE attachment SET time=time+1 WHERE filename=%s",
+                       ('data.txt',))
+                return result
+
+            with patch.object(attachment_storage, 'decode', while_verified):
+                with self.assertRaisesRegex(TracError, 'changed while uploading'):
+                    incoming._replace(old, io.BytesIO(PAYLOAD), len(PAYLOAD))
+            self._assert_payload(Attachment(env, 'wiki', 'WikiStart', 'data.txt'),
+                                 b'original')
+        finally:
+            env.shutdown()
+
+        clone = Environment(backup)
+        try:
+            old = Attachment(clone, 'wiki', 'WikiStart', 'data.txt')
+            self._assert_payload(old, b'original')
+            files = [p for p in Path(clone.attachments_dir).rglob('*')
+                     if p.is_file()]
+            self.assertEqual([Path(old.path)], files)
+        finally:
+            clone.shutdown()
+
+    def test_replacement_rechecks_plain_inode_after_hashing(self):
+        self._disable()
+        old = self._insert()
+        self._enable()
+        original = Path(old.path)
+        prepare = StorageTransition.prepare
+
+        def swap_after_hash(*args, **kwargs):
+            result = prepare(*args, **kwargs)
+            other = original.with_suffix('.stage')
+            other.write_bytes(PAYLOAD)
+            os.replace(other, original)
+            return result
+
+        with patch.object(StorageTransition, 'prepare', swap_after_hash):
+            with self.assertRaisesRegex(TracError, 'changed during replacement'):
+                self._replace(PAYLOAD * 2)
+        self._assert_payload(self._fetch())
+        self.assertIsNone(self._fetch()._stored)
+        self.assertEqual([], pending_journals(self.env))
 
     def test_hotcopy_external_db_uses_backend_name_for_dump(self):
         # Use an existing SQLite transaction for the lock. Exercise the

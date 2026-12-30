@@ -285,6 +285,10 @@ If a storage transition is interrupted, inspect it with
 ``attachment recover --dry-run``, followed by ``--apply`` only when all
 environment writers are stopped. This only reconciles verified recovery records;
 unreferenced files and ambiguous states are kept for inspection.
+Uploads and replacements prepare candidate files before the database update.
+Hotcopy excludes these candidates, but includes recovery records and the
+staged files they name. A replacement rejected because its revision is
+out of date is never published.
 Hotcopy waits a few seconds for current writes to finish. It includes
 journals which persist, with a warning. ``attachment recover`` can also be
 used in a restored copy, where it compares the contents of the files.

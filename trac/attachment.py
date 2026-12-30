@@ -34,7 +34,7 @@ from trac.admin import AdminCommandError, IAdminCommandProvider, PrefixList, \
                        console_datetime_format, get_dir_list
 from trac.attachment_storage import (
     AttachmentAccessError, AttachmentCompression, Stored, StorageTransition,
-    candidate_fits, compress_candidate, copy_hash, exchange_files, identity,
+    candidate_fits, copy_hash, exchange_files, identity,
     opened_payload, prepared_upload, preserve_access, remove_owned, row_state,
     set_record, stat_identity, sync_dir)
 from trac.config import BoolOption, IntOption
@@ -1181,7 +1181,7 @@ class Attachment(object):
         if self.resource != original.resource:
             raise TracError(_("The attachment changed while uploading. "
                               "Reload and try again."))
-        path = self.path
+        path = self.legacy_path
         if not self._is_valid_path(path):
             raise TracError(_("Invalid attachment path"))
 
@@ -1195,34 +1195,27 @@ class Attachment(object):
         directory = os.path.dirname(path)
         recovery = None
         keep_recovery = False
-        try:
-            os.makedirs(directory, exist_ok=True)
+
+        def start_recovery(raw):
+            # Called under the writer lock, after checking the revision.
+            nonlocal recovery
             recovery = mkdtemp(prefix='.replace-', dir=directory)
             staged = os.path.join(recovery, 'new')
-            backup = os.path.join(recovery, 'original')
-            # Copy and close the staged upload before acquiring a DB lock.
-            # A write failure, even at flush/close, leaves the old file alone.
-            with open(staged, 'xb') as target:
-                shutil.copyfileobj(fileobj, target)
-                target.flush()
-                os.fsync(target.fileno())
-            if os.path.getsize(staged) != self.size:
-                raise TracError(_("Attachment upload size has changed."))
+            os.rename(raw, staged)
+            sync_dir(recovery)
+            sync_dir(directory)
+            return recovery, staged
 
-            try:
-                candidate, reason = compress_candidate(
-                    self.env, staged, self.storage_key, self.size, policy)
-            except AttachmentAccessError as e:
-                # Don't refuse the upload. It can be stored uncompressed.
-                self.env.log.warning("Storing the attachment %s uncompressed: "
-                                     "%s", self.title, e)
-                candidate = None
-            if candidate is not None or original._stored is not None:
-                self._replace_storage(original, staged, candidate)
-            else:
-                self._replace_plain(original, staged, backup, recovery)
-                # Replacement succeeded; the helper has already made the
-                # record/file switch using the legacy recovery rules.
+        try:
+            os.makedirs(directory, exist_ok=True)
+            with prepared_upload(self.env, directory, self.storage_key, fileobj,
+                                 self.size, policy) as upload:
+                raw, candidate, frame, verified = upload
+                if candidate is not None or original._stored is not None:
+                    self._replace_storage(original, raw, candidate, frame,
+                                          verified, start_recovery)
+                else:
+                    self._replace_plain(original, raw, start_recovery)
         except Exception as e:
             if isinstance(e, _UncertainStorageReplacement):
                 keep_recovery = True
@@ -1245,7 +1238,7 @@ class Attachment(object):
 
         self._notify_replaced(original)
 
-    def _replace_plain(self, original, staged, backup, recovery):
+    def _replace_plain(self, original, raw, start_recovery):
         keep_recovery = False
         exchange_identity = None
         path = self.path
@@ -1271,6 +1264,8 @@ class Attachment(object):
                         raise TracError(_("The attachment changed while "
                                           "uploading. Reload and try again."))
 
+                recovery, staged = start_recovery(raw)
+                backup = os.path.join(recovery, 'original')
                 # The stored file may already be missing on a damaged
                 # environment. Allow repairing that record, but never follow
                 # a link or try to replace a non-regular file.
@@ -1374,12 +1369,19 @@ class Attachment(object):
                                exc_info=True)
             raise TracError(_("Could not replace attachment")) from e
 
-    def _replace_storage(self, original, staged, candidate):
+    def _replace_storage(self, original, raw, candidate, frame, verified,
+                         start_recovery):
         """Switch a generation without overwriting the old representation."""
         new_path = candidate.path(self.env) if candidate else self.legacy_path
-        new_identity = stat_identity(new_path) if candidate else None
+        new_identity = None
         change = None
+        before = original._storage_state()
+        after = [to_utimestamp(self.date), self.size,
+                 *(candidate.values() if candidate else (None,) * 3)]
         try:
+            prepared = StorageTransition.prepare(
+                self.env, before, after, original.path,
+                frame if candidate is not None else raw, verified_new=verified)
             transaction = self.env.db_transaction
             with transaction as db:
                 if transaction.db is None:
@@ -1400,32 +1402,29 @@ class Attachment(object):
                 current = row_state(self.env, self.storage_key)
                 if current[2:] != original._storage_state()[2:]:
                     raise TracError(_("The attachment storage changed"))
-                old_identity = stat_identity(original.path)
-                if candidate is None:
-                    # The old compressed generation is still readable.
-                    # Install plain bytes only at a free legacy name.
-                    if old_identity is not None:
-                        old_info = os.lstat(original.path)
-                        with open(staged, 'r+b') as f:
-                            preserve_access(original.path, staged, old_info,
-                                            strict=False)
-                            os.fsync(f.fileno())
-                    # Write the durable journal before publishing the
-                    # staged plaintext at its final legacy name.
-                elif old_identity is not None:
-                    # Keep original permissions/owner when replacing; the
-                    # timestamp should reflect the new upload.
+                if candidate is not None:
+                    if os.path.lexists(new_path):
+                        raise TracError(_("Attachment generation already exists"))
+                    os.rename(frame, new_path)
+                    new_identity = verified
+                    sync_dir(os.path.dirname(new_path))
+                    staged = new_path
+                else:
+                    # The journal must name a recoverable stage, never
+                    # unpublished scratch which hotcopy deliberately skips.
+                    staged = start_recovery(raw)[1]
+                if stat_identity(original.path) != prepared[0] or \
+                        stat_identity(staged) != prepared[1]:
+                    raise TracError(_("Attachment changed during replacement"))
+                if prepared[0] is not None:
                     old_info = os.lstat(original.path)
-                    with open(new_path, 'r+b') as f:
-                        preserve_access(original.path, new_path, old_info,
+                    with open(staged, 'r+b') as f:
+                        preserve_access(original.path, staged, old_info,
                                         strict=False)
                         os.fsync(f.fileno())
-                    new_identity = stat_identity(new_path)
                 change = StorageTransition(
-                    self.env, self.storage_key, original._storage_state(),
-                    [to_utimestamp(self.date), self.size,
-                     *(candidate.values() if candidate else (None,) * 3)],
-                    original.path, new_path,
+                    self.env, self.storage_key, before, after,
+                    original.path, new_path, prepared=prepared,
                     pending_new=staged if candidate is None else None)
                 db.on_completion(change.finish, after_rollback=True)
                 if candidate is None:
