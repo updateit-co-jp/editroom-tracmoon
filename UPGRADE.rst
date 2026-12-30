@@ -301,7 +301,8 @@ out of date is never published.
 Hotcopy waits a few seconds for current writes to finish. It includes
 journals which persist, with a warning. ``attachment recover`` can also be
 used in a restored copy, where it compares the contents of the files.
-Do not delete the journals.
+Journal paths support both Windows and POSIX separators. Do not edit the
+paths or delete the journals when restoring a backup.
 
 Hotcopy preserves symbolic links as links. If an attachment path would
 refer outside the restored environment (including an absolute link back to

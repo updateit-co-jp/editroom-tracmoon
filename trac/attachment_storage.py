@@ -711,16 +711,20 @@ class StorageTransition:
         self.old_identity, self.new_identity, old_digest, new_digest = prepared
         directory = storage_dir(env, create=True)
         self.journal = os.path.join(directory, uuid4().hex + '.json')
+
+        def relative(path):
+            # Portable even when a Windows backup is restored on POSIX.
+            if path is not None:
+                native = os.path.relpath(path, env.attachments_dir)
+                return native.replace(os.sep, '/')
+
         payload = dict(key=self.key, before=old_state, after=new_state,
-                       old_path=os.path.relpath(old_path, env.attachments_dir)
-                           if old_path else None,
-                       new_path=os.path.relpath(new_path, env.attachments_dir)
-                           if new_path else None,
+                       old_path=relative(old_path),
+                       new_path=relative(new_path),
                        old_identity=self.old_identity,
                        new_identity=self.new_identity, inserted=inserted,
                        old_digest=old_digest, new_digest=new_digest,
-                       pending_new=os.path.relpath(pending_new, env.attachments_dir)
-                           if pending_new else None)
+                       pending_new=relative(pending_new))
         self.payload = payload
         # Publish only a complete, durable journal; a crash while writing
         # its temporary name cannot be mistaken for a valid transition.
@@ -879,6 +883,15 @@ def reconcile(env, journal, apply=False):
         raise TracError(_("Invalid recovery path"))
     before, after = data['before'], data['after']
 
+    def native_paths(relative):
+        # Old journals use the writer's OS separator. First try the exact
+        # native spelling (a backslash is legal in a POSIX filename), then
+        # the other OS spelling. Only known attachment paths may match.
+        if not isinstance(relative, str):
+            raise TracError(_("Invalid attachment recovery path"))
+        other = '/' if os.sep == '\\' else '\\'
+        return relative, relative.replace(other, os.sep)
+
     def get_path(relative, state):
         if relative is None:
             if state is not None:
@@ -886,7 +899,8 @@ def reconcile(env, journal, apply=False):
             return None
         expected = (Stored(*state[2:]).path(env)
                     if state is not None and state[2] is not None else legacy)
-        if os.path.relpath(expected, env.attachments_dir) != relative:
+        native = os.path.relpath(expected, env.attachments_dir)
+        if native not in native_paths(relative):
             raise TracError(_("Invalid attachment recovery path"))
         # Reject symlinked parent directories, not just the final component.
         if os.path.realpath(os.path.dirname(expected)) != \
@@ -898,14 +912,20 @@ def reconcile(env, journal, apply=False):
     new = get_path(data['new_path'], after)
     stage = None
     if data.get('pending_new'):
-        stage = os.path.normpath(os.path.join(env.attachments_dir,
-                                            data['pending_new']))
         parent = os.path.dirname(legacy)
-        directory, name = os.path.split(stage)
-        if not ((directory == parent and name.startswith('.zstd-reverse-')) or
-                (os.path.dirname(directory) == parent and
-                 os.path.basename(directory).startswith('.replace-') and
-                 name == 'new')):
+        for relative in native_paths(data['pending_new']):
+            candidate = os.path.normpath(os.path.join(env.attachments_dir,
+                                                      relative))
+            if os.path.relpath(candidate, env.attachments_dir) != relative:
+                continue
+            directory, name = os.path.split(candidate)
+            if ((directory == parent and name.startswith('.zstd-reverse-')) or
+                    (os.path.dirname(directory) == parent and
+                     os.path.basename(directory).startswith('.replace-') and
+                     name == 'new')):
+                stage = candidate
+                break
+        else:
             raise TracError(_("Invalid staged attachment recovery path"))
         if os.path.normcase(os.path.realpath(directory)) != \
                 os.path.normcase(os.path.abspath(directory)):

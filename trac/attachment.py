@@ -40,6 +40,7 @@ from trac.attachment_storage import (
     set_record, stat_identity, sync_dir)
 from trac.config import BoolOption, IntOption
 from trac.core import *
+from trac.db.api import DatabaseManager
 from trac.mimeview import *
 from trac.perm import IPermissionPolicy, PermissionCache, PermissionError
 from trac.resource import *
@@ -989,15 +990,36 @@ class Attachment(object):
         self.date = from_utimestamp(time or 0)
         self.author = author
 
+    @staticmethod
+    def _read_rows(env, parent_realm, parent_id, filename=None):
+        # Plugins may inspect existing attachments while Trac is still
+        # collecting upgrade participants. db47 has not run at that point.
+        # Never recover from a missing table by assuming plaintext: on a
+        # current database the storage table is required.
+        version = env.database_version
+        if version is not False and version < 47:
+            # The public version property is cached until *all* upgrade
+            # participants finish. A later participant can already be on
+            # v47; consult the live version only on the old-schema path.
+            version = DatabaseManager(env).get_database_version()
+        if version is not False and version < 47:
+            columns = tables = ''
+        else:
+            columns = ', s.generation, s.sha256, s.stored_size'
+            tables = (' LEFT JOIN attachment_storage s ON a.type=s.type'
+                      ' AND a.id=s.id AND a.filename=s.filename')
+        sql = ('SELECT a.filename, a.description, a.size, a.time, a.author'
+               + columns + ' FROM attachment a' + tables +
+               ' WHERE a.type=%s AND a.id=%s')
+        args = (parent_realm, str(parent_id))
+        if filename is not None:
+            sql += ' AND a.filename=%s'
+            args += (filename,)
+        return env.db_query(sql + ' ORDER BY a.time', args)
+
     def _fetch(self, filename):
-        for row in self.env.db_query("""
-                SELECT a.filename, a.description, a.size, a.time, a.author,
-                       s.generation, s.sha256, s.stored_size
-                FROM attachment a LEFT JOIN attachment_storage s
-                  ON a.type=s.type AND a.id=s.id AND a.filename=s.filename
-                WHERE a.type=%s AND a.id=%s AND a.filename=%s
-                ORDER BY a.time
-                """, (self.parent_realm, str(self.parent_id), filename)):
+        for row in self._read_rows(self.env, self.parent_realm,
+                                   self.parent_id, filename):
             self._from_database(*row)
             break
         else:
@@ -1624,13 +1646,7 @@ class Attachment(object):
         :return: a tuple containing the `filename`, `description`, `size`,
                  `time` and `author`.
         """
-        for row in env.db_query("""
-                SELECT a.filename, a.description, a.size, a.time, a.author,
-                       s.generation, s.sha256, s.stored_size
-                FROM attachment a LEFT JOIN attachment_storage s
-                  ON a.type=s.type AND a.id=s.id AND a.filename=s.filename
-                WHERE a.type=%s AND a.id=%s ORDER BY a.time
-                """, (parent_realm, str(parent_id))):
+        for row in cls._read_rows(env, parent_realm, parent_id):
             attachment = Attachment(env, parent_realm, parent_id)
             attachment._from_database(*row)
             yield attachment

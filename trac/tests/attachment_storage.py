@@ -993,6 +993,85 @@ class AttachmentStorageTestCase(unittest.TestCase):
         finally:
             new.shutdown()
 
+    def test_setup_participant_reads_attachments_across_db47(self):
+        # Environment.upgrade checks every participant before running db47.
+        # A later plugin upgrade runs on the new schema on the same env.
+        directory = os.path.join(self.env.path, 'plugin-upgrade')
+        env = Environment(directory, create=True)
+        try:
+            env.config.set('attachment', 'compression_enabled', 'false')
+            a = Attachment(env, 'wiki', 'WikiStart')
+            a.insert('old.txt', io.BytesIO(PAYLOAD), len(PAYLOAD))
+            env.db_transaction('DROP TABLE attachment_storage')
+            DatabaseManager(env).set_database_version(46)
+        finally:
+            env.shutdown()
+        env = Environment(directory)
+        try:
+            def preflight():
+                self.assertEqual(46, env.database_version)
+                self._assert_payload(next(Attachment.select(
+                    env, 'wiki', 'WikiStart')))
+                self._assert_payload(Attachment(env, 'wiki', 'WikiStart',
+                                                'old.txt'))
+                return True
+
+            def upgrade_plugin():
+                env.config.set('attachment', 'compression_enabled', 'true')
+                added = Attachment(env, 'wiki', 'WikiStart')
+                added.insert('new.txt', io.BytesIO(PAYLOAD), len(PAYLOAD))
+                fetched = Attachment(env, 'wiki', 'WikiStart', 'new.txt')
+                self.assertIsNotNone(fetched._stored)
+                self._assert_payload(fetched)
+                for a in Attachment.select(env, 'wiki', 'WikiStart'):
+                    self._assert_payload(a)
+
+            plugin = SimpleNamespace(environment_needs_upgrade=preflight,
+                                     upgrade_environment=upgrade_plugin)
+            participants = [*env.setup_participants, plugin]
+            with patch.object(Environment, 'setup_participants', participants):
+                self.assertTrue(env.upgrade())
+            # A corrupted v47 DB must not quietly fall back to legacy bytes.
+            env.db_transaction('DROP TABLE attachment_storage')
+            with self.assertRaises(env.db_exc.DatabaseError):
+                Attachment(env, 'wiki', 'WikiStart', 'new.txt')
+            with self.assertRaises(env.db_exc.DatabaseError):
+                list(Attachment.select(env, 'wiki', 'WikiStart'))
+        finally:
+            env.shutdown()
+
+    def test_foreign_journal_separators_and_invalid_stage(self):
+        a = self._insert()
+        stage, _ = _plain_candidate(a)
+        state = a._storage_state()
+        change = StorageTransition(self.env, a.storage_key, state,
+                                   [*state[:2], None, None, None], a.path,
+                                   a.legacy_path, pending_new=stage)
+        journal = Path(change.journal)
+        data = json.loads(journal.read_text(encoding='utf-8'))
+        other_sep = '/' if os.sep == '\\' else '\\'
+        for key in ('old_path', 'new_path', 'pending_new'):
+            self.assertNotIn('\\', data[key])
+            data[key] = data[key].replace('/', other_sep)
+        original = data['pending_new']
+        # Normalisation must not turn a different path into a valid stage.
+        data['pending_new'] = ('unrelated' + other_sep + '..' + other_sep
+                               + original)
+        journal.write_text(json.dumps(data), encoding='utf-8')
+        with self.assertRaises(AdminCommandError):
+            self._command('recover', '--apply')
+        self.assertTrue(journal.exists())
+        self.assertTrue(os.path.exists(stage))
+        data['pending_new'] = original
+        journal.write_text(json.dumps(data), encoding='utf-8')
+        self.assertIn('rolled back', self._command('recover', '--dry-run'))
+        self.assertTrue(journal.exists())
+        self.assertTrue(os.path.exists(stage))
+        self.assertIn('rolled back', self._command('recover', '--apply'))
+        self.assertFalse(journal.exists())
+        self.assertFalse(os.path.exists(stage))
+        self._assert_payload(self._fetch())
+
     def test_hotcopy_includes_pending_recovery(self):
         def reverse(env, a):
             stage, _ = _plain_candidate(a)
