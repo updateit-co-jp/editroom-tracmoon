@@ -423,6 +423,21 @@ class AttachmentStorageTestCase(unittest.TestCase):
         os.unlink(missing.path)
         self._assert_missing_zip_rejected()
 
+    def test_mixed_zip_rejects_wrong_length_legacy_entry(self):
+        self._insert('compressed.txt')
+        plain = self._insert('plain.txt', content=b'plain')
+        self.assertIsNone(plain._stored)
+        for content in (b'', b'too long'):
+            with self.subTest(content=content):
+                Path(plain.path).write_bytes(content)
+                req = self._req('/zip-attachment/wiki/Source/')
+                module = AttachmentModule(self.env)
+                self.assertTrue(module.match_request(req))
+                with self.assertRaisesRegex(TracError, 'recorded size|size differs'):
+                    module.process_request(req)
+                self.assertEqual([], req.status_sent)
+                self.assertEqual(b'', req.response_sent.getvalue())
+
     def _assert_missing_zip_rejected(self):
         req = self._req('/zip-attachment/wiki/Source/')
         module = AttachmentModule(self.env)

@@ -34,7 +34,7 @@ from trac.admin import AdminCommandError, IAdminCommandProvider, PrefixList, \
                        console_datetime_format, get_dir_list
 from trac.attachment_storage import (
     AttachmentAccessError, AttachmentCompression, Stored, StorageTransition,
-    candidate_fits, compress_candidate, opened_payload, prepared_upload,
+    candidate_fits, compress_candidate, copy_hash, opened_payload, prepared_upload,
     preserve_access, remove_owned, row_state, set_record, stat_identity,
     sync_dir)
 from trac.config import BoolOption, IntOption
@@ -604,7 +604,12 @@ class AttachmentModule(Component):
                     with source as fd:
                         zipinfo.file_size = os.fstat(fd.fileno()).st_size
                         with zipfile.open(zipinfo, 'w') as entry:
-                            shutil.copyfileobj(fd, entry)
+                            if verified_zip and attachment._stored is None:
+                                # Legacy rows have no checksum, but do store
+                                # the logical size used by max_zip_size.
+                                copy_hash(fd, attachment.size, entry)
+                            else:
+                                shutil.copyfileobj(fd, entry)
                     if not verified_zip:
                         pos = write_partial(fileobj, pos)
             if verified_zip:
