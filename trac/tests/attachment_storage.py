@@ -254,20 +254,23 @@ class AttachmentStorageTestCase(unittest.TestCase):
     def test_upload_staging_name_is_not_longer_than_stored_name(self):
         # Otherwise uploads fail on Windows if the path of the environment
         # leaves room for the attachment, but not for its staging file.
-        attachment = Attachment(self.env, 'wiki', 'Source')
-        folder = Path(attachment.legacy_path)
-        names = []
+        for filename in ('README', 'a.x', 'notes.txt', 'foo.docx'):
+            with self.subTest(filename=filename):
+                attachment = Attachment(self.env, 'wiki', 'Source')
+                folder = Path(attachment.legacy_path)
+                names = set()
 
-        class Upload(io.BytesIO):
-            def read(stream, size=-1):
-                names.extend(p.name for p in folder.iterdir())
-                return super().read(size)
+                class Upload(io.BytesIO):
+                    def read(stream, size=-1):
+                        names.update(p.name for p in
+                                     folder.glob(UPLOAD_PREFIX + '*'))
+                        return super().read(size)
 
-        attachment.insert('foo.docx', Upload(PAYLOAD), len(PAYLOAD))
-        staging, = set(names)
-        self.assertTrue(staging.startswith(UPLOAD_PREFIX))
-        stored = Path(attachment.legacy_path).name
-        self.assertLessEqual(len(staging), len(stored))
+                attachment.insert(filename, Upload(PAYLOAD), len(PAYLOAD))
+                staging, = names
+                stored = Path(attachment.legacy_path).name
+                self.assertLessEqual(len(staging), len(stored))
+                self._assert_payload(attachment)
 
     def test_hotcopy_reports_upload_which_cannot_be_identified(self):
         base = Path(self.env.path)
@@ -276,7 +279,7 @@ class AttachmentStorageTestCase(unittest.TestCase):
         try:
             attachroot = os.fsencode(env.attachments_dir)
             os.makedirs(attachroot, exist_ok=True)
-            name = UPLOAD_PREFIX + '0' * 32
+            name = UPLOAD_PREFIX + '0' * 27
             (src / 'htdocs' / name).write_bytes(b'unknown')
             listdir = os.listdir
 
@@ -326,6 +329,12 @@ class AttachmentStorageTestCase(unittest.TestCase):
                                 name, = folder.glob(UPLOAD_PREFIX + '*')
                                 # Not a global filename-based exclusion.
                                 (src / 'htdocs' / name.name).write_bytes(b'keep')
+                                # A stopped earlier process may have left
+                                # a file in either previous staging format.
+                                for old in ('0' * 32 + '-' + folder.name,
+                                            folder.name[:20] + '0' * 12):
+                                    (folder / (UPLOAD_PREFIX + old)).write_bytes(
+                                        b'old scratch')
                                 with redirect_stdout(io.StringIO()):
                                     rc = AdminCommandManager(env).execute_command(
                                         'hotcopy', str(dest))

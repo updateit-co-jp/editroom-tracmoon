@@ -1253,8 +1253,13 @@ class EnvironmentAdmin(Component):
         attachroot = os.fsencode(self.env.attachments_dir)
         upload_prefix = os.fsencode(UPLOAD_PREFIX)
 
-        raw_upload = re.compile(re.escape(upload_prefix) +
-                                rb'([0-9a-f]{20})[0-9a-f]{12}')
+        # Recognise both earlier formats too: after an interrupted upload,
+        # its private scratch may outlive the process which created it.
+        raw_upload = re.compile(
+            re.escape(upload_prefix) + rb'(?:'
+            rb'([0-9a-f]{12})[0-9a-f]{15}|'
+            rb'([0-9a-f]{20})[0-9a-f]{12}|'
+            rb'[0-9a-f]{32}-([0-9a-f]{40}))')
         unknown_uploads = []
 
         def skip_upload(path):
@@ -1277,7 +1282,7 @@ class EnvironmentAdmin(Component):
             # committed row yet.
             m = raw_upload.fullmatch(name)
             if m:
-                resource = m[1]  # The start of its hash.
+                resource = m[m.lastindex]  # Its resource hash prefix.
                 try:
                     for realm in os.listdir(attachroot):
                         bucket = os.path.join(attachroot, realm, resource[:3])

@@ -491,10 +491,11 @@ def prepared_upload(env, directory, key, fileobj, size, policy):
         # a private upload even when a relative directory link exposes it
         # at a different location in the environment tree. Don't make the
         # name longer than that of a stored attachment: the path of the
-        # environment may leave no room for it on Windows.
+        # environment may leave no room for it on Windows. Use 40
+        # characters in total, like a stored name without an extension.
         raw = os.path.join(directory, UPLOAD_PREFIX +
-                           os.path.basename(directory)[:20] +
-                           uuid4().hex[:12])
+                           os.path.basename(directory)[:12] +
+                           uuid4().hex[-15:])
 
         def discard_raw():
             try:
