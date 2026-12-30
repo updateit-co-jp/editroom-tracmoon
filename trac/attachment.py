@@ -34,7 +34,7 @@ from trac.admin import AdminCommandError, IAdminCommandProvider, PrefixList, \
                        console_datetime_format, get_dir_list
 from trac.attachment_storage import (
     AttachmentCompression, Stored, StorageTransition, compress_candidate,
-    opened_payload, preserve_stat, remove_owned, row_state, set_record,
+    opened_payload, preserve_access, remove_owned, row_state, set_record,
     stat_identity, sync_dir)
 from trac.config import BoolOption, IntOption
 from trac.core import *
@@ -1260,14 +1260,15 @@ class Attachment(object):
                 # environment. Allow repairing that record, but never follow
                 # a link or try to replace a non-regular file.
                 try:
-                    mode = os.lstat(path).st_mode
+                    old_info = os.lstat(path)
+                    mode = old_info.st_mode
                 except FileNotFoundError:
                     had_original = False
                 else:
                     had_original = True
                     if not stat.S_ISREG(mode):
                         raise TracError(_("Invalid attachment path"))
-                    os.chmod(staged, stat.S_IMODE(mode))
+                    preserve_access(path, staged, old_info)
                     try:
                         os.link(path, backup)
                     except OSError:
@@ -1359,11 +1360,8 @@ class Attachment(object):
                     # Install plain bytes only at a free legacy name.
                     if old_identity is not None:
                         old_info = os.lstat(original.path)
-                        new_info = os.stat(staged)
                         with open(staged, 'r+b') as f:
-                            preserve_stat(staged, old_info)
-                            os.utime(staged, ns=(new_info.st_atime_ns,
-                                                new_info.st_mtime_ns))
+                            preserve_access(original.path, staged, old_info)
                             os.fsync(f.fileno())
                     # Write the durable journal before publishing the
                     # staged plaintext at its final legacy name.
@@ -1371,12 +1369,8 @@ class Attachment(object):
                     # Keep original permissions/owner when replacing; the
                     # timestamp should reflect the new upload.
                     old_info = os.lstat(original.path)
-                    info = os.stat(new_path)
                     with open(new_path, 'r+b') as f:
-                        if hasattr(os, 'chown') and (info.st_uid, info.st_gid) != \
-                                (old_info.st_uid, old_info.st_gid):
-                            os.chown(new_path, old_info.st_uid, old_info.st_gid)
-                        os.chmod(new_path, stat.S_IMODE(old_info.st_mode))
+                        preserve_access(original.path, new_path, old_info)
                         os.fsync(f.fileno())
                     new_identity = stat_identity(new_path)
                 change = StorageTransition(

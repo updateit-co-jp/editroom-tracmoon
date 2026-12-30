@@ -253,6 +253,14 @@ to compare the empty attachment storage table to the expected schema.
 Unexpected rows or definitions stop the upgrade: investigate or restore the
 paired backup, rather than removing the table or changing the version by hand.
 
+On Linux, generation switches also copy POSIX access ACLs and user extended
+attributes, and compare the attributes visible to the service account before
+publishing. If another visible attribute differs, the switch is refused.
+This does not verify attributes hidden from the service account or native
+macOS and Windows ACLs. If your installation relies on those, disable new
+compression and defer migration until permissions have been verified through
+compression and decompression on a disposable copy on the same filesystem.
+
 Use ``trac-admin ENV attachment compress --dry-run`` to inspect migration
 candidates and ``--apply`` to convert them, or use ``attachment decompress``
 with the same options to revert storage format. Both accept ``--limit N``.

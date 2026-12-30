@@ -98,7 +98,7 @@ def _plain_candidate(attachment):
             decode(attachment.env, attachment._stored, attachment.size,
                    output)
             output.flush()
-            preserve_stat(stage, os.lstat(attachment.path))
+            preserve_stat(attachment.path, stage, os.lstat(attachment.path))
             os.fsync(output.fileno())
         if plain_hash(stage, attachment.size) != attachment._stored.sha256:
             raise TracError("Reverse conversion checksum mismatch")

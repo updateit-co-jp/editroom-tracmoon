@@ -4,6 +4,7 @@
 # Licensed under the Modified BSD License (see COPYING).
 
 import builtins
+import errno
 from contextlib import redirect_stdout
 import hashlib
 import io
@@ -11,6 +12,8 @@ import json
 import os
 from pathlib import Path
 import random
+import stat
+import struct
 import subprocess
 import sys
 import unittest
@@ -732,6 +735,63 @@ os._exit(23)
                 self.assertRaises(AdminCommandError):
             self._command('compress', '--apply')
         self.assertEqual(1, switch.call_count)
+
+    def _set_test_acl(self, path):
+        # Linux POSIX ACL xattr version 2. The mode's group bits (r--)
+        # are the mask, not the owning group's actual permissions (---).
+        entries = [(1, 6, 0xffffffff), (2, 4, 65534), (4, 0, 0xffffffff),
+                   (16, 4, 0xffffffff), (32, 0, 0xffffffff)]
+        acl = struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *entry)
+                                             for entry in entries)
+        try:
+            os.setxattr(path, 'system.posix_acl_access', acl)
+            os.setxattr(path, 'user.project', b'sample')
+        except OSError as exc:
+            if exc.errno == errno.ENOTSUP:
+                self.skipTest('test filesystem does not support ACLs or xattrs')
+            raise
+        return acl
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux POSIX ACL')
+    def test_migration_and_replace_preserve_acl_and_user_attributes(self):
+        self._disable()
+        original = self._insert()
+        acl = self._set_test_acl(original.path)
+
+        def assert_access():
+            path = self._fetch().path
+            self.assertEqual(0o640, stat.S_IMODE(os.lstat(path).st_mode))
+            self.assertEqual(acl, os.getxattr(path, 'system.posix_acl_access'))
+            self.assertEqual(b'sample', os.getxattr(path, 'user.project'))
+
+        self._enable()
+        self._command('compress', '--apply')
+        self.assertIsNotNone(self._fetch()._stored)
+        assert_access()
+        self._replace(PAYLOAD * 2)
+        assert_access()
+        self._command('decompress', '--apply')
+        self.assertIsNone(self._fetch()._stored)
+        assert_access()
+        self._assert_payload(self._fetch(), PAYLOAD * 2)
+        self._disable()
+        self._replace(PAYLOAD)
+        assert_access()
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux POSIX ACL')
+    def test_acl_transfer_failure_keeps_legacy_record_and_original(self):
+        self._disable()
+        original = self._insert()
+        acl = self._set_test_acl(original.path)
+        self._enable()
+        with patch('trac.attachment_storage.os.setxattr',
+                   side_effect=OSError(errno.EPERM, 'cannot copy attribute')):
+            with self.assertRaises(AdminCommandError):
+                self._command('compress', '--apply')
+        self.assertIsNone(self._fetch()._stored)
+        self._assert_payload(self._fetch())
+        self.assertEqual(acl, os.getxattr(original.path, 'system.posix_acl_access'))
+        self.assertEqual([], pending_journals(self.env))
 
     def test_dry_run_skips_incompressible_attachment(self):
         self._disable()

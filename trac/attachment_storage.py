@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 from tempfile import TemporaryFile
 from uuid import uuid4
 
@@ -221,12 +222,50 @@ def opened_payload(env, record, size):
         raise
 
 
-def preserve_stat(path, info):
+def _linux_xattrs(path):
+    # Read strictly: a missing permission must never be mistaken for an
+    # absent attribute. Do not log any potentially private values.
+    return {name: os.getxattr(path, name, follow_symlinks=False)
+            for name in os.listxattr(path, follow_symlinks=False)}
+
+
+def preserve_access(source, path, info):
+    """Preserve ownership, mode, and on Linux the access ACL. Fail closed
+    if an extended attribute cannot be transferred and verified safely.
+    Work exclusively on the unpublished replacement, never on the source.
+    """
+    linux = sys.platform.startswith('linux')
+    if linux:
+        expected = _linux_xattrs(source)
     if hasattr(os, 'chown'):
         current = os.stat(path)
         if (current.st_uid, current.st_gid) != (info.st_uid, info.st_gid):
             os.chown(path, info.st_uid, info.st_gid)
     os.chmod(path, stat.S_IMODE(info.st_mode))
+    if linux:
+        actual = _linux_xattrs(path)
+        for name in expected.keys() | actual.keys():
+            if expected.get(name) == actual.get(name):
+                continue
+            # Do not copy capabilities, integrity signatures or arbitrary
+            # security metadata to a different physical representation.
+            if name != 'system.posix_acl_access' and not name.startswith('user.'):
+                raise TracError(_("Cannot safely preserve attachment attribute "
+                                  "%(name)s", name=name))
+            if name in expected:
+                os.setxattr(path, name, expected[name], follow_symlinks=False)
+            else:
+                os.removexattr(path, name, follow_symlinks=False)
+        restat = os.lstat(path)
+        if (_linux_xattrs(path) != expected or
+                (restat.st_uid, restat.st_gid, stat.S_IMODE(restat.st_mode)) !=
+                (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode))):
+            raise TracError(_("Attachment permissions or attributes changed "
+                              "during the copy"))
+
+
+def preserve_stat(source, path, info):
+    preserve_access(source, path, info)
     os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
 
 
@@ -306,7 +345,7 @@ def _write_generation(env, source_path, key, size, level):
                 compressed.st_blocks >= original.st_blocks:
             return None
         with open(stage, 'r+b') as fileobj:
-            preserve_stat(stage, original)
+            preserve_stat(source_path, stage, original)
             os.fsync(fileobj.fileno())
         # UUID namespace and exclusive staging; never overwrite old payload.
         if os.path.lexists(target):
