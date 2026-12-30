@@ -764,6 +764,58 @@ class AttachmentStorageTestCase(unittest.TestCase):
         self.assertTrue(os.path.exists(a.legacy_path))
         self._assert_payload(self._fetch())
 
+    def test_sqlite_writer_is_free_while_hotcopy_waits_for_journal(self):
+        import sqlite3
+        path = Path(self.env.path) / 'live'
+        backup = Path(self.env.path) / 'backup'
+        env = Environment(str(path), create=True)
+        deferred = []
+        completed = []
+
+        def insert(name):
+            with patch.object(StorageTransition, 'finish',
+                              lambda change, outcome:
+                                  deferred.append((change, outcome))):
+                Attachment(env, 'wiki', 'WikiStart').insert(
+                    name, io.BytesIO(PAYLOAD), len(PAYLOAD))
+
+        try:
+            insert('note.txt')
+
+            def finish_while_waiting(delay):
+                # This must succeed while hotcopy is waiting, not just
+                # once it finishes or after sqlite3's busy timeout.
+                cnx = sqlite3.connect(path / 'db' / 'trac.db', timeout=0)
+                try:
+                    cnx.execute('BEGIN IMMEDIATE')
+                    cnx.rollback()
+                finally:
+                    cnx.close()
+                change, outcome = deferred.pop()
+                change.finish(outcome)
+                completed.append(change.key[-1])
+                if len(completed) == 1:
+                    # A new journal appears before re-acquiring the lock.
+                    insert('another.txt')
+
+            with patch('trac.env.time.sleep', finish_while_waiting), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(0, AdminCommandManager(env)
+                                 .execute_command('hotcopy', str(backup)))
+            self.assertEqual(['note.txt', 'another.txt'], completed)
+            self.assertEqual([], deferred)
+            self.assertEqual([], pending_journals(env))
+            restored = Environment(str(backup))
+            try:
+                self.assertEqual([], pending_journals(restored))
+                for name in completed:
+                    self._assert_payload(Attachment(restored, 'wiki',
+                                                    'WikiStart', name))
+            finally:
+                restored.shutdown()
+        finally:
+            env.shutdown()
+
     def test_hotcopy_waits_for_cleanup_of_committed_upload(self):
         path = os.path.join(self.env.path, 'live')
         backup = os.path.join(self.env.path, 'backup')

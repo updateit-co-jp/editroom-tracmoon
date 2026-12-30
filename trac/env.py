@@ -1264,30 +1264,32 @@ class EnvironmentAdmin(Component):
             return (parts == [b'.zstd-storage'] or len(parts) == 3 and
                     len(parts[2]) == 40 and parts[1] == parts[2][:3])
 
-        # Bogus statement to lock the database while copying files
-        with self.env.db_transaction as db:
-            db("UPDATE " + db.quote('system') +
-               " SET name=NULL WHERE name IS NULL")
-            # A committed upload may still be removing its original file.
-            # Let it finish, rather than copy files which are disappearing.
-            pending = set(pending_journals(self.env))
+        @contextmanager
+        def lock_for_copy():
             deadline = time.monotonic() + 5
-            while pending and time.monotonic() < deadline:
-                time.sleep(0.05)
-                pending &= set(pending_journals(self.env))
-            if pending:
-                # An interrupted change. Both of its files are copied, and
-                # recovery also works in the copy. Never omit the backup.
-                printerr(_("Attachment recovery is pending. It is included "
-                           "in the copy; run attachment recover --dry-run "
-                           "to inspect it."))
+            while True:
+                with self.env.db_transaction as db:
+                    db("UPDATE " + db.quote('system') +
+                       " SET name=NULL WHERE name IS NULL")
+                    pending = set(pending_journals(self.env))
+                    if not pending or time.monotonic() >= deadline:
+                        if pending:
+                            printerr(_("Attachment recovery is pending. It is "
+                                       "included in the copy; run attachment "
+                                       "recover --dry-run to inspect it."))
+                        yield
+                        return
+                # Wait *without* SQLite's writer lock. Then re-acquire the
+                # lock and recheck, including any intervening new journals.
+                while pending and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                    pending.intersection_update(pending_journals(self.env))
+
+        with lock_for_copy():
             self._check_hotcopy_attachment_links(self.env.path, skip_upload)
             try:
                 copytree(self.env.path, dest, symlinks=1, skip=skip,
                          skip_if=skip_upload)
-                # A link could change after the preflight, or target a file
-                # excluded from the copy. Do not report such a backup as OK.
-                self._check_hotcopy_attachment_links(dest)
             except shutil.Error as e:
                 retval = 1
                 printerr(_("The following errors happened while copying "
@@ -1313,6 +1315,11 @@ class EnvironmentAdmin(Component):
                                           '%s-db-backup.sql' % prefix)
                 self.env.backup(sql_backup)
 
+        if not retval:
+            # A link may have changed after preflight or its referent may
+            # have been excluded. Only the copy is inspected, so the live
+            # database does not need to remain locked during this check.
+            self._check_hotcopy_attachment_links(dest)
         printout(_("Hotcopy done."))
         return retval
 
