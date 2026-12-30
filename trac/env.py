@@ -21,6 +21,7 @@ from collections import deque
 from contextlib import closing, contextmanager
 import hashlib
 import os.path
+import re
 import setuptools
 import shutil
 import sys
@@ -1135,7 +1136,9 @@ class EnvironmentAdmin(Component):
         # The live main file alone may miss committed changes in the WAL.
         root = os.path.realpath(self.env.path)
         resolved = os.path.realpath(db_path)
-        paths = {os.path.normpath(db_path)}
+        # Even an external DB may appear in the tree under a junction. Its
+        # real basename can differ from the configured file symlink.
+        paths = {os.path.normpath(db_path), resolved}
         relative = None
         if is_path_below(resolved, root):
             relative = os.path.relpath(resolved, root)
@@ -1250,16 +1253,43 @@ class EnvironmentAdmin(Component):
         attachroot = os.fsencode(self.env.attachments_dir)
         upload_prefix = os.fsencode(UPLOAD_PREFIX)
 
+        raw_upload = re.compile(re.escape(upload_prefix) +
+                                rb'[0-9a-f]{32}-([0-9a-f]{40})')
+        unknown_uploads = []
+
         def skip_upload(path):
-            if not os.path.basename(path).startswith(upload_prefix):
+            name = os.path.basename(path)
+            if not name.startswith(upload_prefix):
                 return False
             # The environment itself can be opened through a symbolic link.
             parent = os.path.normcase(os.path.realpath(os.path.dirname(path)))
-            if not is_path_below(parent, attachroot):
-                return False
-            parts = os.path.relpath(parent, attachroot).split(os.fsencode(os.sep))
-            return (parts == [b'.zstd-storage'] or len(parts) == 3 and
-                    len(parts[2]) == 40 and parts[1] == parts[2][:3])
+            if is_path_below(parent, attachroot):
+                parts = os.path.relpath(parent, attachroot).split(
+                    os.fsencode(os.sep))
+                if (parts == [b'.zstd-storage'] or len(parts) == 3 and
+                        len(parts[2]) == 40 and parts[1] == parts[2][:3]):
+                    return True
+            # A realm, hash bucket, or resource directory may itself be a
+            # link. Identify the real resource directory, not just the
+            # basename: unrelated files elsewhere must remain in the copy.
+            # Only inspect realm names, not all resources or attachment rows;
+            # the first upload for a resource has no committed row yet.
+            m = raw_upload.fullmatch(name)
+            if m:
+                resource = m[1]
+                try:
+                    realms = os.listdir(attachroot)
+                except FileNotFoundError:
+                    return False
+                except OSError:
+                    unknown_uploads.append(os.fsdecode(path))
+                    return True
+                for realm in realms:
+                    folder = os.path.join(attachroot, realm, resource[:3],
+                                          resource)
+                    if os.path.normcase(os.path.realpath(folder)) == parent:
+                        return True
+            return False
 
         def inspect_journals():
             # A store reached through a symbolic link which leaves the
@@ -1395,6 +1425,13 @@ class EnvironmentAdmin(Component):
                            "redirect the links before using the copy:"))
                 for path in unresolved:
                     printerr('  %s' % path)
+
+        if unknown_uploads:
+            retval = 1
+            printerr(_("These possible temporary attachment files could "
+                       "not be identified and were not copied:"))
+            for path in sorted(unknown_uploads):
+                printerr('  %s' % path)
 
         if skipped_junctions:
             retval = 1

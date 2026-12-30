@@ -251,6 +251,52 @@ class AttachmentStorageTestCase(unittest.TestCase):
         finally:
             clone.shutdown()
 
+    def test_hotcopy_excludes_aborted_upload_in_relocated_resource(self):
+        base = Path(self.env.path)
+        for link_at in ('realm', 'bucket', 'resource'):
+            with self.subTest(link_at=link_at):
+                src, dest = base / link_at, base / (link_at + '-copy')
+                env = Environment(str(src), create=True)
+                try:
+                    a = Attachment(env, 'wiki', 'WikiStart')
+                    folder = Path(a.legacy_path)
+                    attachment = Attachment(env, 'wiki', 'WikiStart')
+                    target = src / 'relocated-store'
+                    target.mkdir()
+                    link = {'realm': folder.parent.parent,
+                            'bucket': folder.parent,
+                            'resource': folder}[link_at]
+                    link.parent.mkdir(parents=True)
+                    try:
+                        link.symlink_to(os.path.relpath(target, link.parent),
+                                        target_is_directory=True)
+                    except OSError:
+                        if os.name != 'nt':
+                            raise
+                        self.skipTest('directory symlink creation unavailable')
+                    # No pre-existing DB row for this resource is necessary.
+                    class Interrupted(io.BytesIO):
+                        def read(stream, size=-1):
+                            if stream.tell():
+                                name, = folder.glob(UPLOAD_PREFIX + '*')
+                                # Not a global filename-based exclusion.
+                                (src / 'htdocs' / name.name).write_bytes(b'keep')
+                                with redirect_stdout(io.StringIO()):
+                                    rc = AdminCommandManager(env).execute_command(
+                                        'hotcopy', str(dest))
+                                self.assertEqual(0, rc)
+                                raise OSError('upload aborted')
+                            return super().read(128 * 1024)
+                    with self.assertRaisesRegex(OSError, 'upload aborted'):
+                        attachment.insert('unfinished.txt', Interrupted(PAYLOAD),
+                                          len(PAYLOAD))
+                    self.assertEqual([], list((dest / 'relocated-store').rglob(
+                        UPLOAD_PREFIX + '*')))
+                    same_name, = (dest / 'htdocs').glob(UPLOAD_PREFIX + '*')
+                    self.assertEqual(b'keep', same_name.read_bytes())
+                finally:
+                    env.shutdown()
+
     def test_hotcopy_excludes_rejected_replacement_but_keeps_original(self):
         from trac import attachment_storage
         env = Environment(os.path.join(self.env.path, 'live'), create=True)
@@ -1306,6 +1352,39 @@ os._exit(23)
                                 self.assertGreater(db.execute(
                                     'SELECT count(*) FROM wiki').fetchone()[0],
                                     0)
+        finally:
+            env.shutdown()
+
+    def test_file_only_hotcopy_omits_external_sqlite_through_junction(self):
+        base = Path(self.env.path)
+        src, dest, volume = base / 'live', base / 'copy', base / 'volume'
+        volume.mkdir()
+        path = volume / 'external.db'
+        env = Environment(str(src), create=True, options=[
+            ('trac', 'database', 'sqlite:db/trac.db?journal_mode=wal')])
+        env.shutdown()
+        live = src / 'db' / 'trac.db'
+        live.rename(path)
+        try:
+            live.symlink_to(path)
+        except OSError:
+            if os.name != 'nt':
+                raise
+            self.skipTest('file symlink creation unavailable')
+        env = Environment(str(src))
+        try:
+            env.db_transaction("INSERT INTO system VALUES (%s,%s)",
+                               ('hotcopy-marker', 'committed'))
+            self.assertTrue(Path(str(path) + '-wal').exists())
+            (volume / 'readme').write_bytes(b'keep')
+            with self._junction(src / 'alias', volume), \
+                    redirect_stdout(io.StringIO()):
+                rc = AdminCommandManager(env).execute_command(
+                    'hotcopy', str(dest), '--no-database')
+            self.assertEqual(0, rc)
+            self.assertFalse(os.path.lexists(dest / 'db' / 'trac.db'))
+            self.assertEqual(['readme'], sorted(
+                f.name for f in (dest / 'alias').iterdir()))
         finally:
             env.shutdown()
 

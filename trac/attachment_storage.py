@@ -487,7 +487,11 @@ def prepared_upload(env, directory, key, fileobj, size, policy):
         # Create the plaintext in its actual destination directory, so it
         # inherits the same ACL as an ordinary uncompressed attachment
         # (in particular, not the restricted DACL of a Windows temp dir).
-        raw = os.path.join(directory, UPLOAD_PREFIX + uuid4().hex)
+        # Keep the logical resource hash in the name. Hotcopy can then
+        # recognise a private upload even when a relative directory link
+        # exposes it at a different location in the environment tree.
+        raw = os.path.join(directory, UPLOAD_PREFIX + uuid4().hex + '-' +
+                           os.path.basename(directory))
 
         def discard_raw():
             try:
