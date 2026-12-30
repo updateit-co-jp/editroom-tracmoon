@@ -733,6 +733,45 @@ class AttachmentStorageTestCase(unittest.TestCase):
                 self.assertEqual([], req.status_sent)
                 self.assertEqual(b'', req.response_sent.getvalue())
 
+    def test_legacy_zip_tolerates_wrong_recorded_size(self):
+        self._disable()
+        for name in ('bad.txt', 'good.txt'):
+            self._insert(name)
+        module = AttachmentModule(self.env)
+        for size in (None, 0, len(PAYLOAD) - 1, len(PAYLOAD) + 1):
+            with self.subTest(size=size):
+                self.env.db_transaction(
+                    "UPDATE attachment SET size=%s WHERE filename='bad.txt'",
+                    (size,))
+                req = self._req('/zip-attachment/wiki/Source/')
+                self.assertTrue(module.match_request(req))
+                with self.assertRaises(RequestDone):
+                    module.process_request(req)
+                with zipfile.ZipFile(req.response_sent) as archive:
+                    self.assertEqual(['bad.txt', 'good.txt'],
+                                     sorted(archive.namelist()))
+                    self.assertEqual(PAYLOAD, archive.read('bad.txt'))
+
+    def test_mixed_zip_rejects_wrong_size_before_compressed_entry(self):
+        plain = self._insert('plain.txt', content=b'plain')
+        self.assertIsNone(plain._stored)
+        self.assertIsNotNone(self._insert('compressed.txt')._stored)
+        with self.env.db_transaction as db:
+            db("UPDATE attachment SET size=1, time=946684800000000 "
+               "WHERE filename='plain.txt'")
+        module = AttachmentModule(self.env)
+        req = self._req('/zip-attachment/wiki/Source/')
+        self.assertTrue(module.match_request(req))
+        # Also when the list doesn't reveal the compressed entry in advance.
+        attachments = list(Attachment.select(self.env, 'wiki', 'Source'))
+        self.assertEqual('plain.txt', attachments[0].filename)
+        attachments[1]._stored = None
+        with patch.object(module, 'viewable_attachments',
+                          return_value=attachments):
+            with self.assertRaisesRegex(TracError, 'size differs'):
+                module.process_request(req)
+        self.assertEqual([], req.status_sent)
+
     def _assert_missing_zip_rejected(self):
         req = self._req('/zip-attachment/wiki/Source/')
         module = AttachmentModule(self.env)

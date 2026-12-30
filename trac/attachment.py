@@ -565,7 +565,7 @@ class AttachmentModule(Component):
         # it is opened. Do not start a successful response until the archive
         # of the actual open revisions is complete. ZIP bytes stay on disk.
         total_size = 0
-        missing = None
+        defect = None  # only tolerated in an archive of legacy files
         with TemporaryFile(prefix='trac-', suffix='.zip') as fileobj:
             with ZipFile(fileobj, 'w', ZIP_DEFLATED) as zipfile:
                 for attachment in attachments:
@@ -578,13 +578,13 @@ class AttachmentModule(Component):
                         except ResourceNotFound as e:
                             if require_all:
                                 raise
-                            missing = e
+                            defect = e
                             continue  # Legacy-only ZIP skips missing files.
                     with source as fd:
                         if attachment._stored is not None:
                             require_all = True
-                            if missing is not None:
-                                raise missing
+                            if defect is not None:
+                                raise defect
                         actual_size = os.fstat(fd.fileno()).st_size
                         total_size += actual_size
                         check_size(total_size)
@@ -594,12 +594,16 @@ class AttachmentModule(Component):
                         zipinfo.file_size = actual_size
                         with zipfile.open(zipinfo, 'w') as entry:
                             if attachment._stored is None:
-                                # Bound the copy even if a file is modified
-                                # in place after its initial size check.
+                                # A legacy record can have a wrong size,
+                                # which doesn't affect a raw download either.
                                 if actual_size != attachment.size:
-                                    raise TracError(_(
+                                    defect = TracError(_(
                                         "Attachment content size differs "
                                         "from its record"))
+                                    if require_all:
+                                        raise defect
+                                # Bound the copy even if a file is modified
+                                # in place after its initial size check.
                                 copy_sized(fd, actual_size, entry)
                             else:
                                 shutil.copyfileobj(fd, entry)
