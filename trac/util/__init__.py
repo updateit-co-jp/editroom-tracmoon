@@ -555,12 +555,12 @@ def copytree(src, dst, symlinks=False, skip=[], overwrite=False, skip_if=None):
                     remove_if_overwriting(dstname)
                     shutil.copy2(srcname, dstname)
                 # XXX What about devices, sockets etc.?
-            except (IOError, OSError) as why:
-                errors.append((srcname, dstname, str(why)))
-            # catch the Error from the recursive copytree so that we can
-            # continue with other files
             except shutil.Error as err:
+                # shutil.Error is an OSError subclass; keep the original
+                # paths and messages from nested directories.
                 errors.extend(err.args[0])
+            except OSError as why:
+                errors.append((srcname, dstname, str(why)))
         try:
             shutil.copystat(src, dst)
         except WindowsError:

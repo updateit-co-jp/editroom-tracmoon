@@ -1577,6 +1577,77 @@ os._exit(23)
                 finally:
                     env.shutdown()
 
+    def _assert_partial_hotcopy(self, env, dest, reason):
+        import sqlite3
+        env.db_transaction("INSERT INTO system (name,value) VALUES (%s,%s)",
+                           ('hotcopy-marker', 'preserved'))
+        errors = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(errors):
+            self.assertEqual(1, AdminCommandManager(env)
+                             .execute_command('hotcopy', str(dest)))
+        self.assertIn(reason, errors.getvalue())
+        self.assertTrue((dest / 'conf' / 'trac.ini').is_file())
+        db_uri = (dest / 'db' / 'trac.db').as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(db_uri, uri=True)) as db:
+            self.assertEqual(('preserved',), db.execute(
+                "SELECT value FROM system WHERE name = 'hotcopy-marker'"
+            ).fetchone())
+        return errors.getvalue()
+
+    @unittest.skipIf(os.name == 'nt', 'symbolic links')
+    def test_hotcopy_keeps_database_when_recovery_store_is_linked(self):
+        base = Path(self.env.path)
+        for internal in (False, True):
+            with self.subTest(internal=internal):
+                name = 'internal' if internal else 'external'
+                source = base / name
+                dest = base / (name + '-backup')
+                env = Environment(str(source), create=True)
+                try:
+                    root = Path(env.attachments_dir)
+                    root.mkdir(parents=True)
+                    target = (root if internal else base) / 'store'
+                    target.mkdir()
+                    (root / '.zstd-storage').symlink_to(
+                        'store' if internal else target)
+                    self._assert_partial_hotcopy(env, dest,
+                                                 'could not be checked')
+                    self.assertTrue((dest / 'files' / 'attachments' /
+                                     '.zstd-storage').is_symlink())
+                finally:
+                    env.shutdown()
+
+    def test_hotcopy_keeps_database_when_recovery_list_fails(self):
+        base = Path(self.env.path)
+        env = Environment(str(base / 'live'), create=True)
+        try:
+            with patch('trac.attachment_storage.pending_journals',
+                       side_effect=OSError(errno.EACCES, 'no listing')):
+                self._assert_partial_hotcopy(env, base / 'backup',
+                                             'no listing')
+        finally:
+            env.shutdown()
+
+    def test_hotcopy_keeps_database_when_one_attachment_tree_fails(self):
+        base = Path(self.env.path)
+        env = Environment(str(base / 'live'), create=True)
+        try:
+            blocked = Path(env.attachments_dir) / 'wiki' / 'nested'
+            blocked.mkdir(parents=True)
+            listdir = os.listdir
+
+            def fail_one_directory(path):
+                if os.fsdecode(path) == str(blocked):
+                    raise OSError(errno.EACCES, 'cannot list directory')
+                return listdir(path)
+
+            with patch('os.listdir', fail_one_directory):
+                result = self._assert_partial_hotcopy(env, base / 'backup',
+                                                      str(blocked))
+            self.assertEqual(1, result.count('cannot list directory'))
+        finally:
+            env.shutdown()
+
     @unittest.skipIf(os.name == 'nt', 'symbolic links')
     def test_relocated_relative_attachment_links_and_recovery_are_independent(self):
         base = Path(self.env.path)

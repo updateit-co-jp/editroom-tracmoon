@@ -298,7 +298,10 @@ Hotcopy preserves symbolic links as links. If an attachment path would
 refer outside the restored environment (including an absolute link back to
 the source), hotcopy still copies the database and everything else, but
 lists these links and exits with a non-zero status, because the copy does
-not contain the attachments they refer to. For a complete backup, stop all
+not contain the attachments they refer to. If Trac cannot inspect the
+recovery records or copy part of the attachment tree, it reports the error,
+still attempts the requested database backup, and exits non-zero. Do not use
+this partial copy as a complete backup. For a complete backup, stop all
 writers and take a coordinated backup of the database, the environment
 and the actual attachment tree, including hidden files and recovery
 journals. Restore them to separate storage and repoint links to the restored

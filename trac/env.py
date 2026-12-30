@@ -1261,6 +1261,15 @@ class EnvironmentAdmin(Component):
             return (parts == [b'.zstd-storage'] or len(parts) == 3 and
                     len(parts[2]) == 40 and parts[1] == parts[2][:3])
 
+        def inspect_journals():
+            try:
+                return set(pending_journals(self.env)), None
+            except (OSError, TracError) as e:
+                # An unreadable or unsupported attachment store is not a
+                # reason to lose the database backup too. Never call the
+                # resulting copy complete, even if its links are portable.
+                return set(), e
+
         @contextmanager
         def lock_for_copy():
             deadline = time.monotonic() + 5
@@ -1268,21 +1277,27 @@ class EnvironmentAdmin(Component):
                 with self.env.db_transaction as db:
                     db("UPDATE " + db.quote('system') +
                        " SET name=NULL WHERE name IS NULL")
-                    pending = set(pending_journals(self.env))
+                    pending, error = inspect_journals()
                     if not pending or time.monotonic() >= deadline:
                         if pending:
                             printerr(_("Attachment recovery is pending. It is "
                                        "included in the copy; run attachment "
                                        "recover --dry-run to inspect it."))
-                        yield
+                        yield error
                         return
                 # Wait *without* SQLite's writer lock. Then re-acquire the
                 # lock and recheck, including any intervening new journals.
                 while pending and time.monotonic() < deadline:
                     time.sleep(0.05)
-                    pending.intersection_update(pending_journals(self.env))
+                    current, _error = inspect_journals()
+                    pending.intersection_update(current)
 
-        with lock_for_copy():
+        with lock_for_copy() as journal_error:
+            if journal_error is not None:
+                printerr(_("Attachment recovery records could not be "
+                           "checked in %(path)s: %(error)s. This backup "
+                           "is incomplete.", path=self.env.attachments_dir,
+                           error=str(journal_error)))
             try:
                 copytree(self.env.path, dest, symlinks=1, skip=skip,
                          skip_if=skip_upload)
@@ -1291,14 +1306,15 @@ class EnvironmentAdmin(Component):
                 printerr(_("The following errors happened while copying "
                            "the environment:"))
                 for src, dst, err in e.args[0]:
+                    src = path_to_unicode(src)
                     if src in err:
                         printerr('  %s' % err)
                     else:
-                        printerr("  %s: '%s'" % (err, path_to_unicode(src)))
+                        printerr("  %s: '%s'" % (err, src))
             else:
                 retval = 0
 
-            if sqlite_path and not retval:
+            if sqlite_path:
                 target = os.path.join(dest, sqlite_path)
                 if not is_path_below(os.path.realpath(target),
                                      os.path.realpath(dest)):
@@ -1325,7 +1341,7 @@ class EnvironmentAdmin(Component):
                     printerr('  %s' % path)
 
         printout(_("Hotcopy done."))
-        return retval
+        return 1 if journal_error is not None else retval
 
     def _do_upgrade(self, no_backup=None):
         if no_backup not in (None, '-b', '--no-backup'):
