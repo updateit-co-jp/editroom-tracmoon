@@ -304,7 +304,8 @@ still attempts the requested database backup, and exits non-zero. Do not use
 this partial copy as a complete backup. On Windows, hotcopy copies the
 files below a directory junction, so the copy contains them. A junction which
 leads back to the environment or to the copy is omitted and listed, and
-hotcopy returns non-zero.
+hotcopy returns non-zero. A junction alias of the SQLite directory does not
+add another copy of the live database or its journal files.
 If the usual PostgreSQL/MySQL dump filename is a link or would point outside
 the copy, hotcopy writes the SQL dump to a new private directory under the
 destination, prints that path, and exits non-zero. Use the reported file,

@@ -51,23 +51,27 @@ OS 管理者がサービスを停止し、利用者からの書き込みを止�
 
 以下は SQLite など、DB 込みの ``hotcopy`` を利用する例です。**MySQL/InnoDB の場合**、
 通常の ``hotcopy`` は自分自身が保持するロックをダンプが待つことがあります。
-下の ``hotcopy`` 行は末尾に ``--no-database`` を付けてファイルだけを取得し、
+下の例では、``hotcopy`` の出力先の直後（``&&`` の前）に ``--no-database`` を付けてファイルだけを取得し、
 全書込みとスキーマ変更を止めたまま、別途 ``mysqldump --single-transaction --skip-lock-tables``
 で DB を保存してください。ファイルだけのコピーや中断したダンプでは移行できません。
 `1.6 移行手順の取得・復元例 <migration-1.6.html>`__ に従い、両方を別環境に復元して添付を確認します。
 
 .. code-block::
 
-   cd ~/udi-custom-trac
-   mkdir -p "$PWD/backups"
-   backup_id=$(date +%Y%m%d-%H%M%S)
-   uv run --no-project trac-admin "$PWD/project" hotcopy "$PWD/backups/project-$backup_id"
+   cd ~/udi-custom-trac &&
+   mkdir -p "$PWD/backups" &&
+   backup_id=$(date +%Y%m%d-%H%M%S) &&
+   uv run --no-project trac-admin "$PWD/project" hotcopy "$PWD/backups/project-$backup_id" &&
    uv pip freeze --python .venv/bin/python > "$PWD/backups/python-$backup_id.txt"
 
 既存環境が uv 以外で作られている場合も、バックアップには現在使っている環境の
 ``trac-admin`` を使用します。認証ファイルやプロジェクト外の設定・データも別途保存し、
 PostgreSQL や MySQL を使っている場合はデータベースの復元手順も確認します。
-バックアップが完了したことを確認してから更新に進みます。
+いずれかのコマンドが失敗したら、更新に進まないでください。部分コピーとエラー出力を残し、
+不足分を確認してから、新しい出力先でバックアップを取り直します。
+更新前の旧版では ``hotcopy`` が正常終了しても、外部の添付保存先がコピーに含まれるとは限りません。
+本番の DB・添付を参照しない隔離環境に復元し、DB と添付（外部保存分も含む）が揃い、
+元と同じ内容を読み出せることを確認してから更新に進みます。
 
 新しい wheel とプロジェクトを更新する
 ----------------------------------------------------------------------
@@ -249,6 +253,7 @@ Linux では切替前に所有者・グループ・モードに加え、サー�
 指定された DB のバックアップは試みます。終了コードは 0 以外となり、このコピーだけでは復元できると判断できません。
 Windows のディレクトリジャンクションは、リンク先のファイルを実体としてコピーします。
 環境自体やコピー先へ戻るジャンクションだけは除外し、一覧を表示して 0 以外の終了コードを返します。
+SQLite の DB ディレクトリに別名のジャンクションがあっても、その下に稼働中の DB や WAL はコピーしません。
 PostgreSQL/MySQL の通常のダンプ先がコピーの外を指すか、ダンプファイル自体がリンクの場合は、
 コピー内の新しい専用ディレクトリに SQL ダンプを保存し、そのパスを表示して 0 以外の終了コードを返します。
 DB の復元には、元のリンク先ではなく表示されたファイルを使ってください。

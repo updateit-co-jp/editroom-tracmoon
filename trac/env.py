@@ -1288,9 +1288,12 @@ class EnvironmentAdmin(Component):
         # which lead back to a directory being copied, or to the copy.
         skipped_junctions = []
 
+        destination = os.path.realpath(os.fsencode(dest))
+
         def is_cyclic(path):
             target = os.path.realpath(path)
-            if is_path_below(os.path.realpath(os.fsencode(dest)), target):
+            if (is_path_below(destination, target) or
+                    is_path_below(target, destination)):
                 return True
             root = os.path.normpath(os.fsencode(self.env.path))
             parent = os.path.normpath(path)
@@ -1300,9 +1303,23 @@ class EnvironmentAdmin(Component):
                     return True
             return False
 
+        # The lexical skip list handles the normal tree, but copying the
+        # contents of a junction can reach the same live SQLite directory
+        # under another name. Compare canonical parents only for matching
+        # basenames, leaving ordinary attachment traversal inexpensive.
+        def canonical_entry(path):
+            parent, name = os.path.split(path)
+            return os.path.normcase(os.path.join(os.path.realpath(parent), name))
+
+        sqlite_skip = {canonical_entry(os.fsencode(p)) for p in skip}
+        sqlite_names = {os.path.basename(p) for p in sqlite_skip}
+
         def skip_entry(path):
             if os.path.isjunction(path) and is_cyclic(path):
                 skipped_junctions.append(os.fsdecode(path))
+                return True
+            name = os.path.normcase(os.path.basename(path))
+            if name in sqlite_names and canonical_entry(path) in sqlite_skip:
                 return True
             return skip_upload(path)
 

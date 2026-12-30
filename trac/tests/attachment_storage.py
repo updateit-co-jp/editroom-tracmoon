@@ -1272,9 +1272,46 @@ os._exit(23)
         finally:
             env.shutdown()
 
+    def test_hotcopy_sqlite_junction_alias_omits_live_database(self):
+        import sqlite3
+        base = Path(self.env.path)
+        src = base / 'live'
+        env = Environment(str(src), create=True, options=[
+            ('trac', 'database', 'sqlite:db/trac.db?journal_mode=wal')])
+        try:
+            directory = src / 'db'
+            (directory / 'readme').write_text('keep')
+            (src / 'other').mkdir()
+            (src / 'other' / 'trac.db').write_bytes(b'unrelated')
+            with self._junction(src / 'alias', directory):
+                for name, opts in [('snapshot', ()),
+                                   ('files', ('--no-database',))]:
+                    with self.subTest(name=name):
+                        dest = base / name
+                        with redirect_stdout(io.StringIO()):
+                            rc = AdminCommandManager(env).execute_command(
+                                'hotcopy', str(dest), *opts)
+                        self.assertEqual(0, rc)
+                        self.assertEqual(['readme'], sorted(
+                            f.name for f in (dest / 'alias').iterdir()))
+                        other = dest / 'other' / 'trac.db'
+                        self.assertEqual(b'unrelated', other.read_bytes())
+                        snapshot = dest / 'db' / 'trac.db'
+                        if opts:
+                            self.assertFalse(snapshot.exists())
+                        else:
+                            with closing(sqlite3.connect(
+                                    snapshot.as_uri() + '?mode=ro',
+                                    uri=True)) as db:
+                                self.assertGreater(db.execute(
+                                    'SELECT count(*) FROM wiki').fetchone()[0],
+                                    0)
+        finally:
+            env.shutdown()
+
     def test_hotcopy_omits_cyclic_junction(self):
         base = Path(self.env.path)
-        for kind in ('environment', 'above', 'indirect', 'copy'):
+        for kind in ('environment', 'above', 'indirect', 'copy', 'in-copy'):
             with self.subTest(kind=kind):
                 src, dst = base / kind / 'live', base / kind / 'to' / 'copy'
                 dst.parent.mkdir(parents=True)
@@ -1282,7 +1319,8 @@ os._exit(23)
                 try:
                     link = src / 'htdocs' / 'linked'
                     target = {'environment': src, 'above': base,
-                              'copy': dst.parent}.get(kind)
+                              'copy': dst.parent,
+                              'in-copy': dst / 'htdocs'}.get(kind)
                     omitted = link
                     if kind == 'indirect':
                         # The first one is copied, but not its way back.
