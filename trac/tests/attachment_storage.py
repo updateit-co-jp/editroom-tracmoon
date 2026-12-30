@@ -509,6 +509,24 @@ class AttachmentStorageTestCase(unittest.TestCase):
         self._assert_payload(self._fetch('moved.txt', 'Destination'))
         self.assertEqual([], pending_journals(self.env))
 
+    def test_recover_does_not_remove_live_plaintext_at_reused_name(self):
+        # After successful cleanup of the original plaintext, a crash can
+        # leave only the journal. The generation can move to another key
+        # and the same content can legitimately be uploaded again as plain.
+        with patch.object(StorageTransition, '_remove_journal'):
+            a = self._insert()
+        self.assertFalse(os.path.exists(a.legacy_path))
+        a.move('wiki', 'Destination', 'moved.txt')
+        self._disable()
+        new = self._insert()
+        self.assertEqual('data.txt', new.filename)
+        self.assertIsNone(new._stored)
+        self._command('recover', '--dry-run')
+        self._command('recover', '--apply')
+        self._assert_payload(self._fetch())
+        self._assert_payload(self._fetch('moved.txt', 'Destination'))
+        self.assertEqual([], pending_journals(self.env))
+
     def test_migration_dry_run_limited_resume_reverse_and_metadata(self):
         self._disable()
         a = self._insert()

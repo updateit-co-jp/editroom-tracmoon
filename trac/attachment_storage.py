@@ -829,6 +829,12 @@ def reconcile(env, journal, apply=False):
     observed = []
     for path, expected, state, digest in removals:
         if path and expected is not None:
+            # The generation may have moved, and a later plaintext upload
+            # may now own this same pathname. Equal contents (or even a
+            # reused inode) are not evidence that this file can be removed.
+            # Recovery runs offline with all writers stopped.
+            if path == legacy and current is not None and current[2] is None:
+                continue
             check_unreferenced(env, path)
             actual = stat_identity(path)
             # The device number is not stable across a reboot, and a restored
