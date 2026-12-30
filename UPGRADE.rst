@@ -247,6 +247,12 @@ Before updating Python or the database, stop all writers, take a consistent
 backup of the database and files and test restoring it separately. For an
 older Trac binary, restore the matching pre-upgrade database and files
 together; disabling new compression does not make the older binary compatible.
+On MySQL, if the v46 to v47 schema upgrade is interrupted, keep writers
+stopped and retry the upgrade. The retry requires temporary table privileges
+to compare the empty attachment storage table to the expected schema.
+Unexpected rows or definitions stop the upgrade: investigate or restore the
+paired backup, rather than removing the table or changing the version by hand.
+
 Use ``trac-admin ENV attachment compress --dry-run`` to inspect migration
 candidates and ``--apply`` to convert them, or use ``attachment decompress``
 with the same options to revert storage format. Both accept ``--limit N``.
