@@ -1049,6 +1049,25 @@ os._exit(23)
         self.assertIsNone(self._fetch()._stored)
         self._assert_payload(self._fetch())
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux attributes')
+    def test_new_upload_falls_back_if_source_or_final_xattr_read_is_denied(self):
+        listxattr = os.listxattr
+        for step in ('source', 'verify'):
+            calls = []
+            def list_attrs(path, **kwargs):
+                calls.append(path)
+                # preserve_access reads the source, the new file, and
+                # the new file again to verify its effective attributes.
+                if len(calls) == (1 if step == 'source' else 3):
+                    raise builtins.PermissionError(errno.EACCES, 'denied')
+                return listxattr(path, **kwargs)
+            with self.subTest(step=step):
+                with patch('os.listxattr', list_attrs):
+                    a = self._insert('new-%s.txt' % step)
+                self.assertIsNone(a._stored)
+                self._assert_payload(self._fetch(a.filename))
+                self.assertEqual([], os.listdir(storage_dir(self.env)))
+
     @unittest.skipUnless(hasattr(os, 'chown'), 'POSIX ownership')
     def test_replace_attachment_of_another_owner(self):
         for compress in (False, True):

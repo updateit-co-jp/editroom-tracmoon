@@ -233,14 +233,22 @@ def _linux_xattrs(path):
     # Read strictly: a missing permission must never be mistaken for an
     # absent attribute. Do not log any potentially private values.
     try:
-        names = os.listxattr(path, follow_symlinks=False)
-    except OSError as e:
-        # There are no attributes at all on e.g. some network filesystems.
-        if e.errno == errno.ENOTSUP:
-            return {}
-        raise
-    return {name: os.getxattr(path, name, follow_symlinks=False)
-            for name in names}
+        try:
+            names = os.listxattr(path, follow_symlinks=False)
+        except OSError as e:
+            # There are no attributes at all on e.g. some network filesystems.
+            if e.errno == errno.ENOTSUP:
+                return {}
+            raise
+        return {name: os.getxattr(path, name, follow_symlinks=False)
+                for name in names}
+    except PermissionError as e:
+        # Lack of access is not an empty ACL, including when reading the
+        # source before copying or verifying the destination afterwards.
+        # Only an unpublished new upload may retain its original raw file.
+        raise AttachmentAccessError(
+            _("Cannot read the attachment attributes: %(error)s",
+              error=e.strerror or str(e))) from e
 
 
 def _transferable(name):
