@@ -31,7 +31,7 @@ from trac.db.sqlite_backend import sqlite, sqlite_version
 from trac.env import Environment
 from trac.test import EnvironmentStub, MockRequest, get_dburi, makeSuite, \
                       mkdtemp, rmtree
-from trac.util import translation
+from trac.util import copytree, translation
 
 
 class DatabaseFileTestCase(unittest.TestCase):
@@ -244,6 +244,58 @@ class SQLiteAdminTestCase(TracAdminTestCaseBase):
                                          os.listdir(os.path.join(path, 'db')))
                     finally:
                         shutil.rmtree(top, ignore_errors=True)
+
+    def test_nested_hotcopy_parent_created_during_preflight(self):
+        # Two jobs can pass preflight while their common parent is missing.
+        # Model the first job creating it just before the second job lists
+        # the environment. Stop before recursing if the guard regresses.
+        listdir = os.listdir
+        for options in ('', ' --no-database'):
+            with self.subTest(options=options):
+                parent = os.path.join(self.env.path, 'backups')
+                dest = os.path.join(parent, 'second')
+                root = os.fsencode(self.env.path)
+
+                def list_entries(path):
+                    if os.fsencode(path) == root and not os.path.exists(parent):
+                        os.mkdir(parent)
+                    if os.fsencode(path) == os.fsencode(dest):
+                        raise AssertionError('Reading the hotcopy output')
+                    return listdir(path)
+
+                try:
+                    with patch('os.listdir', side_effect=list_entries):
+                        rv, output = self.execute('hotcopy "%s"%s' %
+                                                  (dest, options))
+                    self.assertTrue(os.path.isdir(parent))
+                    self.assertNotEqual(0, rv, output)
+                    self.assertIn('outside the source environment', output)
+                    self.assertFalse(os.path.lexists(dest))
+                finally:
+                    shutil.rmtree(parent, ignore_errors=True)
+
+    def test_nested_hotcopy_uses_checked_root_listing(self):
+        parent = os.path.join(self.env.path, 'backups')
+        dest = os.path.join(parent, 'second')
+        listdir = os.listdir
+
+        def create_parent_then_copy(*args, **kwargs):
+            os.mkdir(parent)  # Another job, after the root listing.
+            return copytree(*args, **kwargs)
+
+        def guard(path):
+            if os.fsencode(path) == os.fsencode(dest):
+                raise AssertionError('Reading the hotcopy output')
+            return listdir(path)
+
+        with patch('trac.env.copytree', side_effect=create_parent_then_copy), \
+                patch('os.listdir', side_effect=guard):
+            rv, output = self.execute('hotcopy "%s"' % dest)
+        self.assertEqual(0, rv, output)
+        self.assertFalse(os.path.lexists(os.path.join(dest, 'backups')))
+        with closing(sqlite.connect(os.path.join(dest, 'db', 'trac.db'))) as db:
+            self.assertEqual([(2, 'kept')], db.execute(
+                'SELECT * FROM sample').fetchall())
 
     @unittest.skipIf(os.name == 'nt', 'Requires symbolic links')
     def test_hotcopy_rejects_destination_linked_into_source(self):

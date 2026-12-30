@@ -518,11 +518,13 @@ def makedirs(path, overwrite=False):
     os.makedirs(path)
 
 
-def copytree(src, dst, symlinks=False, skip=[], overwrite=False, skip_if=None):
+def copytree(src, dst, symlinks=False, skip=[], overwrite=False, skip_if=None,
+             root_entries=None):
     """Recursively copy a directory tree using copy2() (from shutil.copytree.)
 
     Added a `skip` parameter consisting of absolute paths
-    which we don't want to copy.
+    which we don't want to copy. `root_entries`, if given, is a previously
+    checked list of byte names from the source root.
     """
     def str_path(path):
         if isinstance(path, str):
@@ -535,8 +537,9 @@ def copytree(src, dst, symlinks=False, skip=[], overwrite=False, skip_if=None):
             os.unlink(path)
 
     skip = [str_path(f) for f in skip]
-    def copytree_rec(src, dst):
-        names = os.listdir(src)
+    def copytree_rec(src, dst, names=None):
+        if names is None:
+            names = os.listdir(src)
         makedirs(dst, overwrite=overwrite)
         errors = []
         for name in names:
@@ -569,7 +572,7 @@ def copytree(src, dst, symlinks=False, skip=[], overwrite=False, skip_if=None):
             errors.append((src, dst, str(why)))
         if errors:
             raise shutil.Error(errors)
-    copytree_rec(str_path(src), str_path(dst))
+    copytree_rec(str_path(src), str_path(dst), root_entries)
 
 
 def is_path_below(path, parent):

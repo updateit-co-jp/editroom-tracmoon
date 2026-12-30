@@ -1245,13 +1245,15 @@ class EnvironmentAdmin(Component):
         # are safe: copytree lists the environment before creating them.
         root = os.path.realpath(self.env.path)
         parent = os.path.dirname(os.path.realpath(dest))
+        top = None
+        nested_error = _("The hotcopy destination must be outside the "
+                         "source environment.")
         if is_path_below(parent, root):
-            while not os.path.lexists(parent):
-                parent = os.path.dirname(parent)
-            if not os.path.samefile(parent, root):
-                raise AdminCommandError(_(
-                    "The hotcopy destination must be outside the source "
-                    "environment."))
+            top = os.path.relpath(parent, root).split(os.sep)[0]
+            if top == os.curdir:
+                top = None  # Direct child of the environment.
+            elif os.path.lexists(os.path.join(root, top)):
+                raise AdminCommandError(nested_error)
 
         printout(_("Hotcopying %(src)s to %(dst)s ...",
                    src=path_to_unicode(self.env.path),
@@ -1408,9 +1410,19 @@ class EnvironmentAdmin(Component):
                            "checked in %(path)s: %(error)s. This backup "
                            "is incomplete.", path=self.env.attachments_dir,
                            error=str(journal_error)))
+            # A competing backup can create the previously absent parent
+            # while we wait for the DB lock. Validate the very listing
+            # that copytree will traverse, before it creates the destination.
+            entries = None
+            if top is not None:
+                entries = os.listdir(os.fsencode(self.env.path))
+                if (os.fsencode(os.path.normcase(top)) in
+                        map(os.path.normcase, entries) or
+                        os.path.lexists(os.path.join(root, top))):
+                    raise AdminCommandError(nested_error)
             try:
                 copytree(self.env.path, dest, symlinks=1, skip=skip,
-                         skip_if=skip_entry)
+                         skip_if=skip_entry, root_entries=entries)
             except shutil.Error as e:
                 retval = 1
                 printerr(_("The following errors happened while copying "
