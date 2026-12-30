@@ -1241,11 +1241,17 @@ class EnvironmentAdmin(Component):
         # A destination under an existing child directory would be visited
         # by copytree as part of the source, while holding the DB writer lock.
         # Resolve links before starting the transaction or creating files.
-        if is_path_below(os.path.realpath(dest),
-                         os.path.realpath(self.env.path)):
-            raise AdminCommandError(_(
-                "The hotcopy destination must be outside the source "
-                "environment."))
+        # Directories which are yet to be created in the environment itself
+        # are safe: copytree lists the environment before creating them.
+        root = os.path.realpath(self.env.path)
+        parent = os.path.dirname(os.path.realpath(dest))
+        if is_path_below(parent, root):
+            while not os.path.lexists(parent):
+                parent = os.path.dirname(parent)
+            if not os.path.samefile(parent, root):
+                raise AdminCommandError(_(
+                    "The hotcopy destination must be outside the source "
+                    "environment."))
 
         printout(_("Hotcopying %(src)s to %(dst)s ...",
                    src=path_to_unicode(self.env.path),

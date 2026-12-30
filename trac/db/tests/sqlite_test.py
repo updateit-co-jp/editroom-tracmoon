@@ -225,6 +225,26 @@ class SQLiteAdminTestCase(TracAdminTestCaseBase):
                     self._assert_nested_hotcopy_rejected(
                         os.path.join(parent, 'today'), options)
 
+    def test_hotcopy_to_new_directory_in_source(self):
+        # Nothing is copied twice: the environment is listed before the
+        # destination, or its missing parent, is created there.
+        for dest in ('today', os.path.join('backups', 'today')):
+            for no_db in (False, True):
+                with self.subTest(dest=dest, no_db=no_db):
+                    path = os.path.join(self.env.path, dest)
+                    top = os.path.join(self.env.path, dest.split(os.sep)[0])
+                    expected = sorted(os.listdir(self.env.path))
+                    try:
+                        rv, output = self.execute(
+                            'hotcopy "%s"%s' %
+                            (path, ' --no-database' if no_db else ''))
+                        self.assertEqual(0, rv, output)
+                        self.assertEqual(expected, sorted(os.listdir(path)))
+                        self.assertEqual([] if no_db else ['trac.db'],
+                                         os.listdir(os.path.join(path, 'db')))
+                    finally:
+                        shutil.rmtree(top, ignore_errors=True)
+
     @unittest.skipIf(os.name == 'nt', 'Requires symbolic links')
     def test_hotcopy_rejects_destination_linked_into_source(self):
         with TemporaryDirectory() as tmp:
