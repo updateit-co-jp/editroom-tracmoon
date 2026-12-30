@@ -309,6 +309,15 @@ the copy, hotcopy writes the SQL dump to a new private directory under the
 destination, prints that path, and exits non-zero. Use the reported file,
 not the old linked location, when restoring the database. PostgreSQL and
 MySQL dump files are readable and writable only by the owner on POSIX.
+
+When restoring a PostgreSQL 17 dump of the default ``public`` schema, the
+dump may contain ``CREATE SCHEMA public;``, although the newly created database
+already has that schema. This stops a restore with ``ON_ERROR_STOP=1``.
+Keep the original dump. On an isolated, empty restore target, verify that
+the existing schema is the expected empty ``public`` schema. If this is the
+conflict, change only that top-level statement in a working copy to
+``CREATE SCHEMA IF NOT EXISTS public;`` and repeat the restore into a fresh
+target with error checking enabled. Do not ignore other SQL errors.
 For a complete backup, stop all writers and take a coordinated backup of the database, the environment
 and the actual attachment tree, including hidden files and recovery
 journals. Restore them to separate storage and repoint links to the restored
