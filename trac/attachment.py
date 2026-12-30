@@ -40,7 +40,7 @@ from trac.attachment_storage import (
 from trac.config import BoolOption, IntOption
 from trac.core import *
 from trac.mimeview import *
-from trac.perm import IPermissionPolicy, PermissionError
+from trac.perm import IPermissionPolicy, PermissionCache, PermissionError
 from trac.resource import *
 from trac.search import search_to_sql, shorten_result
 from trac.util import content_disposition, create_zipinfo, file_or_std, \
@@ -549,18 +549,58 @@ class AttachmentModule(Component):
     def _download_as_zip(self, req, parent, attachments=None, opened_file=None):
         if attachments is None:
             attachments = self.viewable_attachments(web_context(req, parent))
-        total_size = sum(attachment.size for attachment in attachments)
-        if total_size > self.max_zip_size:
-            raise TracError(_("Maximum total attachment size: %(num)s",
-                              num=pretty_size(self.max_zip_size)),
-                            _("Download failed"))
+        max_size = self.max_zip_size
 
-        # With compressed data, integrity errors must be reported *before*
-        # sending a successful response. Keep the existing incremental ZIP
-        # path for lists containing only legacy uncompressed attachments.
-        verified_zip = any(a._stored is not None for a in attachments)
+        def check_size(size):
+            if size > max_size:
+                raise TracError(_("Maximum total attachment size: %(num)s",
+                                  num=pretty_size(max_size)),
+                                _("Download failed"))
 
-        def send_headers():
+        check_size(sum(a.size for a in attachments))
+        require_all = any(a._stored is not None for a in attachments)
+        # A listed plain file may become compressed (or change size) before
+        # it is opened. Do not start a successful response until the archive
+        # of the actual open revisions is complete. ZIP bytes stay on disk.
+        total_size = 0
+        missing = None
+        with TemporaryFile(prefix='trac-', suffix='.zip') as fileobj:
+            with ZipFile(fileobj, 'w', ZIP_DEFLATED) as zipfile:
+                for attachment in attachments:
+                    if opened_file is not None:
+                        source = nullcontext(opened_file)
+                    else:
+                        try:
+                            attachment, source, _perm = self._open_for_view(
+                                req, attachment)
+                        except ResourceNotFound as e:
+                            if require_all:
+                                raise
+                            missing = e
+                            continue  # Legacy-only ZIP skips missing files.
+                    with source as fd:
+                        if attachment._stored is not None:
+                            require_all = True
+                            if missing is not None:
+                                raise missing
+                        actual_size = os.fstat(fd.fileno()).st_size
+                        total_size += actual_size
+                        check_size(total_size)
+                        zipinfo = create_zipinfo(
+                            attachment.filename, mtime=attachment.date,
+                            comment=attachment.description)
+                        zipinfo.file_size = actual_size
+                        with zipfile.open(zipinfo, 'w') as entry:
+                            if attachment._stored is None:
+                                # Bound the copy even if a file is modified
+                                # in place after its initial size check.
+                                if actual_size != attachment.size:
+                                    raise TracError(_(
+                                        "Attachment content size differs "
+                                        "from its record"))
+                                copy_hash(fd, actual_size, entry)
+                            else:
+                                shutil.copyfileobj(fd, entry)
             req.send_response(200)
             req.send_header('Content-Type', 'application/zip')
             filename = 'attachments-%s-%s.zip' % \
@@ -568,53 +608,9 @@ class AttachmentModule(Component):
             req.send_header('Content-Disposition',
                             content_disposition('inline', filename))
             req.end_headers()
-
-        if not verified_zip:
-            send_headers()
-
-        def write_partial(fileobj, start):
-            end = fileobj.tell()
-            fileobj.seek(start, 0)
-            remaining = end - start
-            while remaining > 0:
-                chunk = fileobj.read(min(remaining, 4096))
+            fileobj.seek(0)
+            while chunk := fileobj.read(64 * 1024):
                 req.write(chunk)
-                remaining -= len(chunk)
-            fileobj.seek(end, 0)
-            return end
-
-        pos = 0
-        with TemporaryFile(prefix='trac-', suffix='.zip') as fileobj:
-            with ZipFile(fileobj, 'w', ZIP_DEFLATED) as zipfile:
-                for attachment in attachments:
-                    zipinfo = create_zipinfo(attachment.filename,
-                                             mtime=attachment.date,
-                                             comment=attachment.description)
-                    if opened_file is not None:
-                        source = nullcontext(opened_file)
-                    else:
-                        try:
-                            source = attachment.open()
-                        except ResourceNotFound:
-                            # A verified ZIP must contain every listed entry.
-                            # Legacy-only streams have already sent headers.
-                            if verified_zip:
-                                raise
-                            continue
-                    with source as fd:
-                        zipinfo.file_size = os.fstat(fd.fileno()).st_size
-                        with zipfile.open(zipinfo, 'w') as entry:
-                            if verified_zip and attachment._stored is None:
-                                # Legacy rows have no checksum, but do store
-                                # the logical size used by max_zip_size.
-                                copy_hash(fd, attachment.size, entry)
-                            else:
-                                shutil.copyfileobj(fd, entry)
-                    if not verified_zip:
-                        pos = write_partial(fileobj, pos)
-            if verified_zip:
-                send_headers()
-            write_partial(fileobj, pos)
         raise RequestDone
 
     def _render_list(self, req, parent):
@@ -626,20 +622,73 @@ class AttachmentModule(Component):
 
         return 'attachment.html', data
 
+    def _open_for_view(self, req, attachment):
+        """Return a revision, its open stream, and its permission context."""
+        original = attachment
+        original_record = attachment._stored
+        # A legacy pathname is mutable even across two plain revisions. Pin
+        # the descriptor and check it against the current row and pathname.
+        # Retry a concurrent switch without taking a DB writer lock.
+        for attempt in range(3):
+            fd = attachment.open()
+            try:
+                revision = getattr(attachment, '_opened_replacement',
+                                   attachment)
+                if revision._stored is None:
+                    current = Attachment(self.env, revision.resource)
+                    if current._stored is None:
+                        try:
+                            matches = os.path.samestat(os.fstat(fd.fileno()),
+                                                       os.stat(current.path))
+                        except FileNotFoundError:
+                            matches = False
+                    else:
+                        matches = False
+                    if not matches:
+                        fd.close()
+                        attachment = current
+                        continue
+                    if current.date != revision.date:
+                        revision = current
+
+                perm = req.perm(revision.resource)
+                if (original.date != revision.date or
+                        original_record != revision._stored):
+                    # The request's decision may reflect the previous author
+                    # or metadata. Check the new revision independently.
+                    perm.require('ATTACHMENT_VIEW')
+                    perm = PermissionCache(self.env, req.authname,
+                                           revision.resource)
+                    perm.require('ATTACHMENT_VIEW')
+                return revision, fd, perm
+            except BaseException:
+                fd.close()
+                raise
+        raise TracError(_("The attachment changed. Reload and try again."))
+
     def _render_view(self, req, attachment):
-        req.perm(attachment.resource).require('ATTACHMENT_VIEW')
-        can_delete = 'ATTACHMENT_DELETE' in req.perm(attachment.resource)
+        perm = req.perm(attachment.resource)
+        perm.require('ATTACHMENT_VIEW')
         format = req.args.get('format')
         encoding = req.args.get('encoding')
-        variant = (str(can_delete) if format in ('raw', 'txt', 'zip') else
-                   [can_delete, encoding])
-        req.check_modified(attachment.date, variant)
 
-        data = {'mode': 'view',
-                'title': get_resource_name(self.env, attachment.resource),
-                'attachment': attachment}
+        def variant(permission):
+            can_delete = 'ATTACHMENT_DELETE' in permission
+            return (str(can_delete) if format in ('raw', 'txt', 'zip') else
+                    [can_delete, encoding])
 
-        with attachment.open() as fd:
+        # A cache hit need not decode any data. On a miss, only emit an ETag
+        # after open(), since it can select a newer revision.
+        if req.get_header('If-None-Match'):
+            req.check_modified(attachment.date, variant(perm), early=True)
+
+        previous = attachment
+        attachment, stream, read_perm = self._open_for_view(req, attachment)
+        with stream as fd:
+            req.check_modified(attachment.date, variant(read_perm))
+            data = {'mode': 'view',
+                    'title': get_resource_name(self.env, attachment.resource),
+                    'attachment': attachment}
             if format == 'zip':
                 self._download_as_zip(req, attachment.resource.parent,
                                       [attachment], opened_file=fd)
@@ -667,7 +716,8 @@ class AttachmentModule(Component):
                     mime_type = mime_type + '; charset=' + charset
                 if attachment._stored is not None:
                     attachment._send_verified(req, fd, mime_type)
-                req.send_file(attachment.path, mime_type)
+                req.send_file(attachment.path, mime_type, source=fd,
+                              allow_xsendfile=attachment is previous)
 
             # add ''Plain Text'' alternate link if needed
             if self.render_unsafe_content and \
@@ -1659,12 +1709,15 @@ class Attachment(object):
         Keep the revision marker (`date`), which prevents this object from
         changing or deleting an attachment replaced in the meantime.
         """
-        state = row_state(self.env, self.storage_key)
-        stored = Stored(*state[2:]) if state and state[2] else None
-        if state is None or stored == self._stored:
+        try:
+            current = Attachment(self.env, self.resource)
+        except ResourceNotFound:
             return False
-        self._stored = stored
-        self.size = state[1]
+        if current._stored == self._stored:
+            return False
+        self._opened_replacement = current
+        self._stored = current._stored
+        self.size = current.size
         return True
 
     def _send_verified(self, req, stream, mimetype):
@@ -1673,7 +1726,8 @@ class Attachment(object):
         """
         last_modified = http_date(datetime.fromtimestamp(
             stream.attachment_mtime, localtz))
-        if last_modified == req.get_header('If-Modified-Since'):
+        if (req.get_header('If-None-Match') is None and
+                last_modified == req.get_header('If-Modified-Since')):
             req.send_response(304)
             req.send_header('Content-Length', 0)
             req.end_headers()

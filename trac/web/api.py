@@ -996,7 +996,7 @@ class Request(object):
         self._write = self._start_response(self._status, self._outheaders,
                                            exc_info)
 
-    def check_modified(self, datetime, extra=''):
+    def check_modified(self, datetime, extra='', *, early=False):
         """Check the request "If-None-Match" header against an entity tag.
 
         The entity tag is generated from the specified last modified time
@@ -1009,7 +1009,9 @@ class Request(object):
         If the generated tag matches the "If-None-Match" header of the request,
         this method sends a "304 Not Modified" response to the client.
         Otherwise, it adds the entity tag as an "ETag" header to the response
-        so that consecutive requests can be cached.
+        so that consecutive requests can be cached. With `early=True`,
+        a cache miss does not send the tag: a caller opening a possibly
+        newer revision can still select the tag for the final response.
         """
 
         # In <RFC9110 8.8.3. ETag>, the value enclosed with double quotes
@@ -1031,7 +1033,8 @@ class Request(object):
         etag = 'W/"%s/%s/%s"' % (authname, ts, extra)
         inm = self.get_header('If-None-Match')
         if not inm or inm != etag:
-            self.send_header('ETag', etag)
+            if not early:
+                self.send_header('ETag', etag)
         else:
             self.send_response(304)
             self.send_header('Content-Length', 0)
@@ -1085,22 +1088,27 @@ class Request(object):
         self.end_headers()
         raise RequestDone
 
-    def send_file(self, path, mimetype=None):
+    def send_file(self, path, mimetype=None, *, source=None,
+                  allow_xsendfile=True):
         """Send a local file to the browser.
 
         This method includes the "Last-Modified", "Content-Type" and
         "Content-Length" headers in the response, corresponding to the file
         attributes. It also checks the last modification time of the local file
         against the "If-Modified-Since" provided by the user agent, and sends a
-        "304 Not Modified" response if it matches.
+        "304 Not Modified" response if it matches. If supplied, `source`
+        is an already-open regular file; the caller retains ownership.
         """
-        if not os.path.isfile(path):
-            raise HTTPNotFound(_("File %(path)s not found", path=path))
-
-        stat = os.stat(path)
+        if source is None:
+            if not os.path.isfile(path):
+                raise HTTPNotFound(_("File %(path)s not found", path=path))
+            stat = os.stat(path)
+        else:
+            stat = os.fstat(source.fileno())
         mtime = datetime.fromtimestamp(stat.st_mtime, localtz)
         last_modified = http_date(mtime)
-        if last_modified == self.get_header('If-Modified-Since'):
+        if (self.get_header('If-None-Match') is None and
+                last_modified == self.get_header('If-Modified-Since')):
             self.send_response(304)
             self.send_header('Content-Length', 0)
             self.end_headers()
@@ -1114,7 +1122,12 @@ class Request(object):
         self.send_header('Content-Type', mimetype)
         self.send_header('Content-Length', stat.st_size)
         self.send_header('Last-Modified', last_modified)
-        use_xsendfile = getattr(self, 'use_xsendfile', False)
+        use_xsendfile = allow_xsendfile and getattr(self, 'use_xsendfile', False)
+        if use_xsendfile and source is not None:
+            try:
+                use_xsendfile = os.path.samestat(stat, os.stat(path))
+            except FileNotFoundError:
+                use_xsendfile = False
         if use_xsendfile:
             xsendfile_header = getattr(self, 'xsendfile_header', None)
             if xsendfile_header:
@@ -1124,9 +1137,20 @@ class Request(object):
         self.end_headers()
 
         if not use_xsendfile and self.method != 'HEAD':
-            fileobj = open(path, 'rb')
-            file_wrapper = self.environ.get('wsgi.file_wrapper', _FileWrapper)
-            self._response = file_wrapper(fileobj, 4096)
+            # The WSGI iterable owns its descriptor and outlives a caller's
+            # context manager. Never reopen a mutable attachment pathname.
+            if source is None:
+                fileobj = open(path, 'rb')
+            else:
+                fileobj = os.fdopen(os.dup(source.fileno()), 'rb')
+            try:
+                if source is not None:
+                    fileobj.seek(0)
+                wrapper = self.environ.get('wsgi.file_wrapper', _FileWrapper)
+                self._response = wrapper(fileobj, 4096)
+            except BaseException:
+                fileobj.close()
+                raise
         raise RequestDone
 
     def read(self, size=None):

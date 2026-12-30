@@ -90,17 +90,20 @@ class AttachmentStorageTestCase(unittest.TestCase):
                 'attachment', command, *args)
         return out.getvalue()
 
-    def _req(self, path, method='GET', headers=None, xsendfile=False):
-        req = MockRequest(self.env, path_info=path, method=method)
+    def _req(self, path, method='GET', headers=None, xsendfile=False,
+             authname=None):
+        req = MockRequest(self.env, path_info=path, method=method,
+                          authname=authname)
         for k, v in (headers or {}).items():
             req.environ['HTTP_' + k.upper().replace('-', '_')] = v
         req.use_xsendfile = xsendfile
         req.xsendfile_header = 'X-Sendfile'
         return req
 
-    def _download(self, method='GET', headers=None, xsendfile=False):
+    def _download(self, method='GET', headers=None, xsendfile=False,
+                  authname=None):
         req = self._req('/raw-attachment/wiki/Source/data.txt', method,
-                        headers, xsendfile)
+                        headers, xsendfile, authname)
         module = AttachmentModule(self.env)
         self.assertTrue(module.match_request(req))
         with self.assertRaises(RequestDone):
@@ -2251,6 +2254,154 @@ os._exit(23)
         with zipfile.ZipFile(io.BytesIO(req.response_sent.getvalue())) as z:
             self.assertEqual({'a.txt': PAYLOAD, 'b.txt': changed},
                              {name: z.read(name) for name in z.namelist()})
+
+    def test_zip_records_the_metadata_of_the_replacement_it_serves(self):
+        for compress in (True, False):
+            with self.subTest(compress=compress):
+                if not compress:
+                    self._disable()
+                before = self._insert('a.txt')
+                changed = self._fetch('a.txt')
+                changed.description = 'replacement description'
+                data = PAYLOAD + b'after'
+                opened = Attachment.open
+
+                def replace_then_open(attachment):
+                    changed._replace(before, io.BytesIO(data), len(data))
+                    return opened(attachment)
+
+                req = self._req('/zip-attachment/wiki/Source/')
+                module = AttachmentModule(self.env)
+                self.assertTrue(module.match_request(req))
+                with patch.object(Attachment, 'open', replace_then_open), \
+                        self.assertRaises(RequestDone):
+                    module.process_request(req)
+                with zipfile.ZipFile(req.response_sent) as z:
+                    self.assertEqual(data, z.read('a.txt'))
+                    self.assertEqual(b'replacement description',
+                                     z.getinfo('a.txt').comment)
+                self._fetch('a.txt').delete()
+
+    def test_zip_with_newly_compressed_entry_requires_all_entries(self):
+        self._disable()
+        self._insert('a.txt')
+        self._insert('b.txt')
+        self._enable()
+        opened = Attachment.open
+        module = AttachmentModule(self.env)
+
+        # Missing legacy entry can be encountered before or after the
+        # formerly plain entry that is now stored as zstd.
+        for missing, kept in (('a.txt', 'b.txt'), ('b.txt', 'a.txt')):
+            with self.subTest(missing=missing):
+                def replace_then_open(attachment):
+                    if attachment.filename == missing:
+                        raise ResourceNotFound('missing')
+                    current = self._fetch(kept)
+                    current._replace(self._fetch(kept), io.BytesIO(PAYLOAD),
+                                     len(PAYLOAD))
+                    return opened(attachment)
+
+                req = self._req('/zip-attachment/wiki/Source/')
+                self.assertTrue(module.match_request(req))
+                with patch.object(Attachment, 'open', replace_then_open), \
+                        self.assertRaises(ResourceNotFound):
+                    module.process_request(req)
+                self.assertEqual([], req.status_sent)
+                self.assertEqual(b'', req.response_sent.getvalue())
+                self._disable()
+                self._fetch(kept)._replace(self._fetch(kept),
+                                           io.BytesIO(PAYLOAD), len(PAYLOAD))
+                self._enable()
+
+    def test_zip_checks_the_actual_total_after_concurrent_replacement(self):
+        for plain in (False, True):
+            with self.subTest(initially_plain=plain):
+                if plain:
+                    self._disable()
+                else:
+                    self._enable()
+                before = self._insert('a.txt')
+                self._insert('b.txt')
+                self._enable()
+                self.env.config.set('attachment', 'max_zip_size',
+                                    str(2 * len(PAYLOAD)))
+                data = PAYLOAD + b'after'
+                opened = Attachment.open
+
+                def replace_then_open(attachment):
+                    if attachment.filename == 'a.txt':
+                        self._fetch('a.txt')._replace(before, io.BytesIO(data),
+                                                      len(data))
+                    return opened(attachment)
+
+                req = self._req('/zip-attachment/wiki/Source/')
+                module = AttachmentModule(self.env)
+                self.assertTrue(module.match_request(req))
+                with patch.object(Attachment, 'open', replace_then_open), \
+                        self.assertRaisesRegex(TracError, 'Maximum total'):
+                    module.process_request(req)
+                self.assertEqual([], req.status_sent)
+                self.assertEqual(b'', req.response_sent.getvalue())
+                for name in ('a.txt', 'b.txt'):
+                    self._fetch(name).delete()
+
+    def test_changed_content_wins_over_matching_http_date(self):
+        before = self._insert()
+        # A browser sends both validators. The date only has second
+        # precision, unlike the revision used by the ETag.
+        stamp = int(os.stat(before.path).st_mtime)
+        old = self._download()
+        data = PAYLOAD + b'after'
+        changed = self._fetch()
+        changed._replace(before, io.BytesIO(data), len(data))
+        os.utime(changed.path, (stamp, stamp))
+        req = self._download(headers={
+            'If-None-Match': old.headers_sent['ETag'],
+            'If-Modified-Since': old.headers_sent['Last-Modified']})
+        self.assertEqual('200', req.status_sent[0][:3])
+        self.assertEqual(data, req.response_sent.getvalue())
+        self.assertNotEqual(old.headers_sent['ETag'], req.headers_sent['ETag'])
+
+    def test_matching_etag_does_not_open_the_compressed_payload(self):
+        self._insert()
+        fetched = self._download(authname='anonymous')
+        with patch.object(Attachment, 'open',
+                          side_effect=AssertionError('unexpected read')):
+            cached = self._download(
+                headers={'If-None-Match': fetched.headers_sent['ETag']},
+                authname='anonymous')
+        self.assertTrue(cached.status_sent[0].startswith('304'))
+        self.assertEqual(b'', cached.response_sent.getvalue())
+
+    def test_raw_uses_the_etag_of_the_opened_replacement(self):
+        for compress in (True, False):
+            with self.subTest(compress=compress):
+                if not compress:
+                    self._disable()
+                before = self._insert()
+                old = self._download('HEAD', authname='anonymous')
+                data = PAYLOAD + b'after'
+                opened = Attachment.open
+
+                def replace_then_open(attachment):
+                    self._fetch()._replace(before, io.BytesIO(data), len(data))
+                    return opened(attachment)
+
+                with patch.object(Attachment, 'open', replace_then_open):
+                    raced = self._download(authname='anonymous')
+                latest = self._download('HEAD', authname='anonymous')
+                if raced._response is None:
+                    result = raced.response_sent.getvalue()
+                else:
+                    with closing(raced._response) as response:
+                        result = b''.join(response)
+                self.assertEqual(data, result)
+                self.assertNotEqual(old.headers_sent['ETag'],
+                                    raced.headers_sent['ETag'])
+                self.assertEqual(latest.headers_sent['ETag'],
+                                 raced.headers_sent['ETag'])
+                self._fetch().delete()
 
     def test_upload_without_access_to_private_storage(self):
         # E.g. trac-admin has created the directory as another user. Don't
