@@ -518,7 +518,7 @@ def makedirs(path, overwrite=False):
     os.makedirs(path)
 
 
-def copytree(src, dst, symlinks=False, skip=[], overwrite=False):
+def copytree(src, dst, symlinks=False, skip=[], overwrite=False, skip_if=None):
     """Recursively copy a directory tree using copy2() (from shutil.copytree.)
 
     Added a `skip` parameter consisting of absolute paths
@@ -541,7 +541,7 @@ def copytree(src, dst, symlinks=False, skip=[], overwrite=False):
         errors = []
         for name in names:
             srcname = os.path.join(src, name)
-            if srcname in skip:
+            if srcname in skip or (skip_if and skip_if(srcname)):
                 continue
             dstname = os.path.join(dst, name)
             try:

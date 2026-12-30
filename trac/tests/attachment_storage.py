@@ -4,8 +4,8 @@
 # Licensed under the Modified BSD License (see COPYING).
 
 import builtins
+from contextlib import closing, redirect_stdout
 import errno
-from contextlib import redirect_stdout
 import hashlib
 import io
 import json
@@ -114,6 +114,123 @@ class AttachmentStorageTestCase(unittest.TestCase):
             return connection.cnx.commit()
 
         return patch.object(PooledConnection, 'commit', fail, create=True)
+
+    def test_independent_sqlite_writer_during_upload_and_zstd_verification(self):
+        import sqlite3
+        from trac import attachment_storage
+        for mode in ('delete', 'wal'):
+            with self.subTest(mode=mode):
+                path = os.path.join(self.env.path, mode)
+                uri = 'sqlite:db/trac.db?journal_mode=' + mode
+                env = Environment(path, create=True,
+                                  options=[('trac', 'database', uri)])
+                try:
+                    page = WikiPage(env, 'Writer')
+                    page.text = 'fixture'
+                    page.save('tester', '')
+                    dbpath = os.path.join(path, 'db', 'trac.db')
+                    probes = []
+                    def write_other(stage):
+                        with closing(sqlite3.connect(dbpath, timeout=0)) as cn:
+                            cn.execute("INSERT INTO system VALUES (?,?)",
+                                       ('probe-' + stage, stage))
+                            cn.commit()
+                            probes.append(stage)
+
+                    class Source(io.BytesIO):
+                        def read(self, *args):
+                            if self.tell() == 0:
+                                write_other('copy')
+                            return super().read(*args)
+
+                    decode = attachment_storage.decode
+                    def verify(*args, **kwargs):
+                        if 'verify' not in probes:
+                            write_other('verify')
+                        return decode(*args, **kwargs)
+
+                    with patch.object(attachment_storage, 'decode', verify):
+                        a = Attachment(env, 'wiki', 'Writer')
+                        a.insert('data.txt', Source(PAYLOAD), len(PAYLOAD))
+                    self.assertEqual(['copy', 'verify'], probes)
+                    self.assertIsNotNone(a._stored)
+                    self._assert_payload(a)
+                    with closing(sqlite3.connect(dbpath)) as cn:
+                        self.assertEqual((mode,), cn.execute(
+                            'PRAGMA journal_mode').fetchone())
+                        self.assertEqual(('ok',), cn.execute(
+                            'PRAGMA integrity_check').fetchone())
+                finally:
+                    env.shutdown()
+
+    def test_hotcopy_during_prepare_does_not_publish_speculative_upload(self):
+        from trac import attachment_storage
+        path = os.path.join(self.env.path, 'live')
+        backup = os.path.join(self.env.path, 'backup')
+        env = Environment(path, create=True)
+        try:
+            a = Attachment(env, 'wiki', 'WikiStart')
+            a.insert('old.txt', io.BytesIO(PAYLOAD), len(PAYLOAD))
+            decode = attachment_storage.decode
+            def verify(*args, **kwargs):
+                if not os.path.exists(backup):
+                    with redirect_stdout(io.StringIO()):
+                        AdminCommandManager(env).execute_command('hotcopy', backup)
+                return decode(*args, **kwargs)
+            with patch.object(attachment_storage, 'decode', verify):
+                a = Attachment(env, 'wiki', 'WikiStart')
+                a.insert('new.txt', io.BytesIO(PAYLOAD), len(PAYLOAD))
+            self._assert_payload(a)
+        finally:
+            env.shutdown()
+        clone = Environment(backup)
+        try:
+            self.assertFalse(list(Path(clone.attachments_dir).rglob(
+                attachment_storage.UPLOAD_PREFIX + '*')))
+            self._assert_payload(Attachment(clone, 'wiki', 'WikiStart', 'old.txt'))
+            self.assertEqual(['old.txt'], [a.filename for a in
+                             Attachment.select(clone, 'wiki', 'WikiStart')])
+            a = Attachment(clone, 'wiki', 'WikiStart')
+            a.insert('new.txt', io.BytesIO(PAYLOAD), len(PAYLOAD),
+                     exact_filename=True)
+            self._assert_payload(a)
+        finally:
+            clone.shutdown()
+
+    def test_parent_deleted_during_upload_preparation(self):
+        env = self.env
+        class Source(io.BytesIO):
+            def read(self, *args):
+                if not self.tell():
+                    WikiPage(env, 'Source').delete()
+                return super().read(*args)
+        a = Attachment(env, 'wiki', 'Source')
+        with self.assertRaises(ResourceNotFound):
+            a.insert('data.txt', Source(PAYLOAD), len(PAYLOAD))
+        self.assertEqual([], list(Attachment.select(env, 'wiki', 'Source')))
+        self.assertFalse(any(p.is_file() for p in Path(env.attachments_dir).rglob('*')))
+
+    def test_same_name_won_by_later_upload_during_prepare(self):
+        for exact in (False, True):
+            name = 'test-%s.txt' % exact
+            later = Attachment(self.env, 'wiki', 'Source')
+            class Source(io.BytesIO):
+                def read(self, *args):
+                    if not self.tell():
+                        later.insert(name, io.BytesIO(PAYLOAD), len(PAYLOAD))
+                    return super().read(*args)
+            first = Attachment(self.env, 'wiki', 'Source')
+            with self.subTest(exact=exact):
+                if exact:
+                    with self.assertRaises(TracError):
+                        first.insert(name, Source(PAYLOAD * 2), len(PAYLOAD) * 2,
+                                     exact_filename=True)
+                else:
+                    first.insert(name, Source(PAYLOAD * 2), len(PAYLOAD) * 2)
+                    self.assertEqual('test-False.2.txt', first.filename)
+                    self._assert_payload(first, PAYLOAD * 2)
+                self._assert_payload(self._fetch(name))
+                self.assertEqual([], pending_journals(self.env))
 
     def test_default_compression_explicit_metadata_and_open(self):
         a = self._insert()

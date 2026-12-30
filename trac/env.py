@@ -1171,12 +1171,29 @@ class EnvironmentAdmin(Component):
         if prefix == 'sqlite':
             skip, sqlite_path = self._sqlite_hotcopy_paths(no_db)
 
+        # Matching private scratch is never referenced by a committed row
+        # or a recovery journal. It may appear or disappear while we copy.
+        from trac.attachment_storage import UPLOAD_PREFIX
+        attachroot = os.fsencode(self.env.attachments_dir)
+        prefix = os.fsencode(UPLOAD_PREFIX)
+
+        def skip_upload(path):
+            if not os.path.basename(path).startswith(prefix):
+                return False
+            parent = os.path.dirname(path)
+            if not is_path_below(parent, attachroot):
+                return False
+            parts = os.path.relpath(parent, attachroot).split(os.fsencode(os.sep))
+            return (parts == [b'.zstd-storage'] or len(parts) == 3 and
+                    len(parts[2]) == 40 and parts[1] == parts[2][:3])
+
         # Bogus statement to lock the database while copying files
         with self.env.db_transaction as db:
             db("UPDATE " + db.quote('system') +
                " SET name=NULL WHERE name IS NULL")
             try:
-                copytree(self.env.path, dest, symlinks=1, skip=skip)
+                copytree(self.env.path, dest, symlinks=1, skip=skip,
+                         skip_if=skip_upload)
             except shutil.Error as e:
                 retval = 1
                 printerr(_("The following errors happened while copying "

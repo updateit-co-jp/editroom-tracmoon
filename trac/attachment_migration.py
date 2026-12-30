@@ -11,7 +11,7 @@ from tempfile import mkstemp
 
 from trac.admin import AdminCommandError
 from trac.attachment_storage import (
-    AttachmentCompression, StorageTransition, compress_candidate,
+    AttachmentCompression, StorageTransition, UPLOAD_PREFIX, compress_candidate,
     decode, estimate_compressed_size, pending_journals, plain_hash,
     preserve_stat, reconcile,
     remove_owned, row_state, set_record, skip_reason, stat_identity,
@@ -273,6 +273,10 @@ def recover(env, args):
             orphans = [name for name in os.listdir(directory)
                        if (name.endswith('.zst') or name.endswith('.tmp'))
                        and name not in referenced]
+            for name in sorted(os.listdir(directory)):
+                if name.startswith(UPLOAD_PREFIX):
+                    printout("Unpublished upload staging directory "
+                             "(retained): %r" % name)
             if orphans:
                 printout("Unreferenced storage files (retained, inspect after "
                          "reconciling all manifests): %r" % sorted(orphans))
@@ -292,7 +296,11 @@ def recover(env, args):
                         os.path.join(parent, name)):
                     dirs.remove(name)
             for name in files:
-                if name.startswith('.zstd-reverse-'):
+                if name.startswith(UPLOAD_PREFIX):
+                    printout("Unpublished upload staging file (retained): %r" %
+                             os.path.relpath(os.path.join(parent, name),
+                                             env.attachments_dir))
+                elif name.startswith('.zstd-reverse-'):
                     printout("Retained reverse staging file (inspect): %r" %
                              os.path.relpath(os.path.join(parent, name),
                                              env.attachments_dir))

@@ -9,6 +9,7 @@ The attachment row and public name remain unchanged. A companion DB row
 selects an explicitly identified zstd generation; no file contents, extension
 or magic bytes are used to guess the storage format.
 """
+from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass
 import hashlib
 import io
@@ -18,7 +19,7 @@ import re
 import shutil
 import stat
 import sys
-from tempfile import TemporaryFile
+from tempfile import TemporaryDirectory, TemporaryFile
 from uuid import uuid4
 
 from trac.config import BoolOption, ConfigurationError, IntOption, ListOption
@@ -188,10 +189,11 @@ def plain_hash(path, size):
         return copy_hash(stream, size)
 
 
-def decode(env, record, size, output=None, *, with_mtime=False):
+def decode(env, record, size, output=None, *, with_mtime=False,
+           source_path=None):
     """Read and verify the complete logical payload, optionally copying it."""
     zstd = require_zstd()
-    with checked_open(record.path(env)) as source:
+    with checked_open(source_path or record.path(env)) as source:
         source_stat = os.fstat(source.fileno())
         if source_stat.st_size != record.stored_size:
             raise TracError(_("Compressed attachment size does not match "
@@ -315,13 +317,13 @@ def estimate_compressed_size(source_path, key, size, level):
             else size)
 
 
-def _write_generation(env, source_path, key, size, level):
+def _write_generation(env, source_path, key, size, level, directory=None):
     """Create a durable candidate, verify decompressed hash and size.
 
     Return None if the candidate saves no space. The source is untouched.
     """
     zstd = require_zstd()
-    directory = storage_dir(env, create=True)
+    directory = directory or storage_dir(env, create=True)
     sync_dir(env.attachments_dir)
     token = uuid4().hex
     stage = os.path.join(directory, token + '.tmp')
@@ -356,7 +358,7 @@ def _write_generation(env, source_path, key, size, level):
         installed = True
         sync_dir(directory)
         record = Stored(token, digest, compressed.st_size)
-        decode(env, record, size)
+        decode(env, record, size, source_path=target)
         return record
     except BaseException:
         # No DB reference has been installed. This path was created solely
@@ -380,6 +382,54 @@ def compress_candidate(env, source_path, key, size, policy):
         return None, reason
     record = _write_generation(env, source_path, key, size, policy[1])
     return record, None if record else 'no size reduction'
+
+
+UPLOAD_PREFIX = '.trac-upload-'
+
+
+@contextmanager
+def prepared_upload(env, directory, key, fileobj, size, policy):
+    """Prepare private, verified files on their respective target volumes.
+
+    Filenames beginning with UPLOAD_PREFIX are not attachment paths. Only
+    uncommitted scratch may live here; recovery must never refer to it.
+    """
+    with ExitStack() as stack:
+        def scratch(parent):
+            return stack.enter_context(TemporaryDirectory(
+                dir=parent, prefix=UPLOAD_PREFIX))
+        # Create the plaintext in its actual destination directory, so it
+        # inherits the same ACL as an ordinary uncompressed attachment
+        # (in particular, not the restricted DACL of a Windows temp dir).
+        raw = os.path.join(directory, UPLOAD_PREFIX + uuid4().hex)
+
+        def discard_raw():
+            try:
+                os.unlink(raw)
+            except FileNotFoundError:
+                pass  # It was published by rename.
+
+        with open(raw, 'xb') as stream:
+            stack.callback(discard_raw)
+            shutil.copyfileobj(fileobj, stream)
+            stream.flush()
+            if os.fstat(stream.fileno()).st_size != size:
+                raise TracError(_("Attachment upload size has changed."))
+            os.fsync(stream.fileno())
+        record = staged = verified = None
+        if not skip_reason(policy, key[2], size) and not is_redirected(directory):
+            folder = scratch(storage_dir(env, create=True))
+            record = _write_generation(env, raw, key, size, policy[1], folder)
+            if record:
+                staged = os.path.join(folder, record.generation + '.zst')
+                verified = stat_identity(staged)
+        yield raw, record, staged, verified
+
+
+def candidate_fits(record, key, size, policy):
+    # A filename collision can change the final suffix or overhead.
+    return (record is not None and not skip_reason(policy, key[2], size) and
+            record.stored_size + _metadata_overhead(key) < size)
 
 
 def remove_owned(path, expected):
@@ -469,7 +519,7 @@ class StorageTransition:
     the durable DB row with the recorded before/after states.
     """
     def __init__(self, env, key, old_state, new_state, old_path, new_path,
-                 *, inserted=False, pending_new=None):
+                 *, inserted=False, pending_new=None, verified_new=None):
         self.env = env
         self.key = tuple(key)
         self.old_state = old_state
@@ -494,8 +544,15 @@ class StorageTransition:
                       plain_hash(old_path, self.old_identity[2])
                       if old_state is not None and self.old_identity is not None
                       else None)
-        new_digest = (_digest_state(env, pending_new or new_path, new_state)
-                      if new_state is not None else None)
+        if verified_new is not None:
+            # The private candidate was decoded and verified before it was
+            # renamed on the same volume. Recheck its identity after rename.
+            if new_state[2] is None or self.new_identity != verified_new:
+                raise TracError(_("Verified attachment generation changed"))
+            new_digest = new_state[3]
+        else:
+            new_digest = (_digest_state(env, pending_new or new_path, new_state)
+                          if new_state is not None else None)
         directory = storage_dir(env, create=True)
         self.journal = os.path.join(directory, uuid4().hex + '.json')
         payload = dict(key=self.key, before=old_state, after=new_state,

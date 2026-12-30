@@ -33,9 +33,9 @@ import stat
 from trac.admin import AdminCommandError, IAdminCommandProvider, PrefixList, \
                        console_datetime_format, get_dir_list
 from trac.attachment_storage import (
-    AttachmentCompression, Stored, StorageTransition, compress_candidate,
-    opened_payload, preserve_access, remove_owned, row_state, set_record,
-    stat_identity, sync_dir)
+    AttachmentCompression, Stored, StorageTransition, candidate_fits,
+    compress_candidate, opened_payload, prepared_upload, preserve_access,
+    remove_owned, row_state, set_record, stat_identity, sync_dir)
 from trac.config import BoolOption, IntOption
 from trac.core import *
 from trac.mimeview import *
@@ -1077,67 +1077,62 @@ class Attachment(object):
                               id=self.parent_id))
 
         dir = self.path
-        if not os.access(dir, os.F_OK):
-            os.makedirs(dir)
-        path = None
-        inserted = False
+        os.makedirs(dir, exist_ok=True)
+        path = candidate_path = verified = change = None
+        registered = inserted = False
         transaction = self.env.db_transaction
+        key = self.parent_realm, self.parent_id, filename
         try:
-            with transaction as db:
+            with prepared_upload(self.env, dir, key, fileobj, self.size,
+                                 policy) as (raw, candidate, staged, verified), \
+                    transaction as db:
+                # Acquire SQLite's writer before publishing any path which
+                # hotcopy includes. No payload-sized operation precedes the
+                # commit from here; an enclosing transaction keeps its own
+                # atomicity (e.g. a new ticket with attachments).
+                db("UPDATE attachment SET time=time WHERE 1=0")
+                if not resource_exists(self.env, parent_resource):
+                    raise ResourceNotFound(
+                        _("%(parent)s doesn't exist, can't create attachment",
+                          parent=get_resource_name(self.env, parent_resource)))
                 filename, targetfile = self._create_unique_file(
                     dir, filename, exact_filename=exact_filename)
-                # Closing a buffered file can still fail. It must happen
-                # before committing the corresponding database record.
                 with targetfile:
                     path = os.path.join(dir, self._get_hashed_filename(filename))
+                self.filename = filename
+                try:
                     db("INSERT INTO attachment VALUES (%s,%s,%s,%s,%s,%s,%s)",
                        (self.parent_realm, self.parent_id, filename, self.size,
                         to_utimestamp(t), self.description, self.author))
-                    # Code unaware of this table may have deleted an earlier
-                    # attachment of the same name.
-                    set_record(db, (self.parent_realm, self.parent_id,
-                                    filename), None)
-                    shutil.copyfileobj(fileobj, targetfile)
-                    targetfile.flush()
-                    if os.fstat(targetfile.fileno()).st_size != self.size:
-                        db.require_rollback()
-                        raise TracError(_("Attachment upload size has changed."))
-                    os.fsync(targetfile.fileno())
-                self._file_stat = os.lstat(path)
-                self._insert_path = path
-                self.filename = filename
-                try:
-                    candidate, reason = compress_candidate(
-                        self.env, path, self.storage_key, self.size, policy)
+                    os.replace(raw, path)  # our exclusive reservation
+                    self._file_stat = os.lstat(path)
+                    self._insert_path = path
+                    if candidate_fits(candidate, self.storage_key, self.size,
+                                      policy):
+                        target = candidate.path(self.env)
+                        if os.path.lexists(target):
+                            raise TracError(_("Attachment generation already exists"))
+                        os.rename(staged, target)
+                        candidate_path = target
+                        sync_dir(os.path.dirname(target))
+                        sync_dir(dir)
+                        change = StorageTransition(
+                            self.env, self.storage_key, None,
+                            [to_utimestamp(t), self.size, *candidate.values()],
+                            path, target, inserted=True, verified_new=verified)
+                        db.on_completion(change.finish, after_rollback=True)
+                        registered = True
+                        self._insert_change = change
+                        self._stored = candidate
+                    # Also clear stale pointers when publishing plain bytes.
+                    set_record(db, self.storage_key, self._stored)
                 except BaseException:
                     db.require_rollback()
                     raise
-                if candidate is not None:
-                    try:
-                        # Keep the raw upload durable as recovery evidence.
-                        sync_dir(os.path.dirname(path))
-                        change = StorageTransition(
-                            self.env, self.storage_key, None,
-                            [to_utimestamp(self.date), self.size,
-                             *candidate.values()], path,
-                            candidate.path(self.env), inserted=True)
-                    except BaseException:
-                        remove_owned(candidate.path(self.env),
-                                     stat_identity(candidate.path(self.env)))
-                        db.require_rollback()
-                        raise
-                    db.on_completion(change.finish, after_rollback=True)
-                    self._insert_change = change
-                    self._stored = candidate
-                    try:
-                        set_record(db, self.storage_key, candidate)
-                    except BaseException:
-                        db.require_rollback()
-                        raise
                 self.env.log.info("New attachment: %s by %s", self.title,
                                   self.author)
                 inserted = True
-        except Exception:
+        except BaseException:
             # A failed commit is not proof of rollback. The record might have
             # been stored, and must then keep its file.
             if inserted:
@@ -1147,7 +1142,14 @@ class Attachment(object):
                                        "attachment %s was not stored. Its "
                                        "file is kept at %s", self.title,
                                        path, exc_info=True)
+            elif change is not None:
+                # Once registered, only the transaction finalizer knows
+                # whether to clean up or retain the recovery evidence.
+                if not registered:
+                    change.finish('rollback')
             elif path is not None:
+                if candidate_path:
+                    remove_owned(candidate_path, verified)
                 try:
                     os.unlink(path)
                 except OSError:
