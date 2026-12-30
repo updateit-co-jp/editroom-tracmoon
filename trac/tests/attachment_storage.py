@@ -643,6 +643,39 @@ class AttachmentStorageTestCase(unittest.TestCase):
         finally:
             new.shutdown()
 
+    def test_hotcopy_refuses_pending_recovery_before_copying(self):
+        path = os.path.join(self.env.path, 'live')
+        backup = os.path.join(self.env.path, 'backup')
+        env = Environment(path, create=True)
+        try:
+            a = Attachment(env, 'wiki', 'WikiStart')
+            a.insert('old.txt', io.BytesIO(PAYLOAD), len(PAYLOAD))
+            stage, _ = _plain_candidate(a)
+            before = a._storage_state()
+            change = StorageTransition(env, a.storage_key, before,
+                                       [*before[:2], None, None, None],
+                                       a.path, a.legacy_path, pending_new=stage)
+            change.publish_pending(offline=True)  # no database switch
+            cmd = AdminCommandManager(env)
+            with redirect_stdout(io.StringIO()):
+                for db_args in ((), ('--no-database',)):
+                    with self.assertRaisesRegex(AdminCommandError,
+                                                'attachment recover --dry-run'):
+                        cmd.execute_command('hotcopy', backup, *db_args)
+                    self.assertFalse(os.path.lexists(backup))
+                cmd.execute_command('attachment', 'recover', '--dry-run')
+                cmd.execute_command('attachment', 'recover', '--apply')
+                self.assertEqual(0, cmd.execute_command('hotcopy', backup))
+            self.assertEqual([], pending_journals(env))
+            restored = Environment(backup)
+            try:
+                self._assert_payload(Attachment(restored, *a.storage_key))
+                self.assertEqual([], pending_journals(restored))
+            finally:
+                restored.shutdown()
+        finally:
+            env.shutdown()
+
     def test_fail_stop_reverse_and_hotcopy(self):
         path = os.path.join(self.env.path, 'persistent-fixture')
         persistent = Environment(path, create=True)

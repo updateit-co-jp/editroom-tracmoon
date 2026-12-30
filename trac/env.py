@@ -1173,7 +1173,7 @@ class EnvironmentAdmin(Component):
 
         # Matching private scratch is never referenced by a committed row
         # or a recovery journal. It may appear or disappear while we copy.
-        from trac.attachment_storage import UPLOAD_PREFIX
+        from trac.attachment_storage import UPLOAD_PREFIX, pending_journals
         attachroot = os.fsencode(self.env.attachments_dir)
         upload_prefix = os.fsencode(UPLOAD_PREFIX)
 
@@ -1192,6 +1192,16 @@ class EnvironmentAdmin(Component):
         with self.env.db_transaction as db:
             db("UPDATE " + db.quote('system') +
                " SET name=NULL WHERE name IS NULL")
+            # A recovery journal identifies files by inode as well as
+            # size, mtime and digest. copytree cannot preserve those
+            # identities. Check while holding the SQLite writer lock,
+            # before creating DEST; external DBs need stopped writers.
+            if pending_journals(self.env):
+                raise AdminCommandError(_(
+                    "Attachment recovery is pending. Retry hotcopy when no "
+                    "attachment write is in progress. If still pending, "
+                    "stop writers and run attachment recover --dry-run on "
+                    "the source environment."))
             try:
                 copytree(self.env.path, dest, symlinks=1, skip=skip,
                          skip_if=skip_upload)

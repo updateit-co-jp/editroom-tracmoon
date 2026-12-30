@@ -278,6 +278,13 @@ If a storage transition is interrupted, inspect it with
 ``attachment recover --dry-run``, followed by ``--apply`` only when all
 environment writers are stopped. This only reconciles verified recovery records;
 unreferenced files and ambiguous states are kept for inspection.
+Hotcopy (including ``--no-database``) refuses to copy an environment
+with pending storage journals: file copies do not preserve the file
+identities needed to replay the journals. Retry after current writes finish.
+If journals persist, stop writers. Preserve the database and files together
+for investigation before applying recovery on the source; a file-level
+copy of the evidence is not a restorable hotcopy. Retry hotcopy after
+recovery succeeds. Do not delete the journals to bypass this check.
 See the `upgrade guide <https://updateit-co-jp.github.io/editroom-tracmoon/upgrade.html>`__
 for the administrative migration and recovery procedure.
 
