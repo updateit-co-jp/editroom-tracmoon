@@ -1281,6 +1281,17 @@ class EnvironmentAdmin(Component):
                 # resulting copy complete, even if its links are portable.
                 return set(), e
 
+        # Unlike symbolic links, directory junctions look like directories
+        # to copytree. Do not descend into their targets, which can be on a
+        # different volume or even lead back to the environment.
+        skipped_junctions = []
+
+        def skip_entry(path):
+            if os.path.isjunction(path):
+                skipped_junctions.append(os.fsdecode(path))
+                return True
+            return skip_upload(path)
+
         @contextmanager
         def lock_for_copy():
             deadline = time.monotonic() + 5
@@ -1311,7 +1322,7 @@ class EnvironmentAdmin(Component):
                            error=str(journal_error)))
             try:
                 copytree(self.env.path, dest, symlinks=1, skip=skip,
-                         skip_if=skip_upload)
+                         skip_if=skip_entry)
             except shutil.Error as e:
                 retval = 1
                 printerr(_("The following errors happened while copying "
@@ -1336,6 +1347,10 @@ class EnvironmentAdmin(Component):
                 printout(_("Backing up database ..."))
                 sql_backup = os.path.join(dest, 'db',
                                           '%s-db-backup.sql' % prefix)
+                if os.path.join(self.env.path, 'db') in skipped_junctions:
+                    # Write the dump inside the copy, not through the
+                    # junction. Other files at its target remain omitted.
+                    os.mkdir(os.path.dirname(sql_backup))
                 self.env.backup(sql_backup)
 
         if not retval:
@@ -1350,6 +1365,13 @@ class EnvironmentAdmin(Component):
                            "redirect these links before using the copy:"))
                 for path in unresolved:
                     printerr('  %s' % path)
+
+        if skipped_junctions:
+            retval = 1
+            printerr(_("Directory junctions were not copied. Back up their "
+                       "targets separately before using this copy:"))
+            for path in sorted(skipped_junctions):
+                printerr('  %s' % path)
 
         printout(_("Hotcopy done."))
         return 1 if journal_error is not None else retval

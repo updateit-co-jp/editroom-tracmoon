@@ -301,7 +301,10 @@ lists these links and exits with a non-zero status, because the copy does
 not contain the attachments they refer to. If Trac cannot inspect the
 recovery records or copy part of the attachment tree, it reports the error,
 still attempts the requested database backup, and exits non-zero. Do not use
-this partial copy as a complete backup. For a complete backup, stop all
+this partial copy as a complete backup. On Windows, directory junctions
+are listed and omitted without copying their targets. Back up those targets
+separately; hotcopy returns non-zero if it had to omit any.
+For a complete backup, stop all
 writers and take a coordinated backup of the database, the environment
 and the actual attachment tree, including hidden files and recovery
 journals. Restore them to separate storage and repoint links to the restored

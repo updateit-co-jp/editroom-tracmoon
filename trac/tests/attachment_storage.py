@@ -4,7 +4,7 @@
 # Licensed under the Modified BSD License (see COPYING).
 
 import builtins
-from contextlib import closing, redirect_stderr, redirect_stdout
+from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import replace
 import errno
 import hashlib
@@ -1186,6 +1186,81 @@ os._exit(23)
         os.unlink(a.path)
         with self.assertRaises(ResourceNotFound):
             a.open()
+
+    def _check_hotcopy_junction(self, create_junction):
+        import sqlite3
+        base = Path(self.env.path)
+        src, dst = base / 'live', base / 'copy'
+        env = Environment(str(src), create=True)
+        try:
+            tree = src / 'files' / 'attachments'
+            tree.mkdir(parents=True)
+            link, target = tree / 'linked', base / 'external'
+            target.mkdir()
+            (target / 'must-not-copy').write_bytes(b'not part of environment')
+            with create_junction(link, target):
+                errors = io.StringIO()
+                with redirect_stdout(io.StringIO()), redirect_stderr(errors):
+                    rc = AdminCommandManager(env).execute_command('hotcopy',
+                                                                  str(dst))
+                self.assertEqual(1, rc)
+                self.assertIn(str(link), errors.getvalue())
+                self.assertFalse(os.path.lexists(dst / 'files' / 'attachments'
+                                                / 'linked'))
+                self.assertTrue((dst / 'conf' / 'trac.ini').is_file())
+                with closing(sqlite3.connect(
+                        (dst / 'db' / 'trac.db').as_uri() + '?mode=ro',
+                        uri=True)) as db:
+                    self.assertGreater(db.execute('SELECT count(*) FROM wiki')
+                                       .fetchone()[0], 0)
+        finally:
+            env.shutdown()
+
+    def test_hotcopy_excludes_junction_before_copying_its_target(self):
+        @contextmanager
+        def mock_junction(link, target):
+            link.mkdir()
+            # On other platforms emulate a junction that copytree would
+            # otherwise treat as a normal directory.
+            native = os.path.isjunction
+            with patch('os.path.isjunction', side_effect=lambda path:
+                       Path(os.fsdecode(path)) == link or native(path)):
+                yield
+
+        self._check_hotcopy_junction(mock_junction)
+
+    def test_hotcopy_dumps_external_db_if_db_directory_is_a_junction(self):
+        base = Path(self.env.path)
+        src, dst = base / 'live', base / 'copy'
+        env = Environment(str(src), create=True)
+        try:
+            # A SQLite transaction supplies the test lock; use a stub
+            # file-producing dump in place of the external DB client.
+            with env.db_transaction, patch.object(env, 'backup', side_effect=
+                    lambda path: Path(path).write_bytes(b'dump')), \
+                    patch('os.path.isjunction', side_effect=lambda path:
+                          Path(os.fsdecode(path)) == src / 'db'), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                env.config.set('trac', 'database', 'postgres:///fixture')
+                rc = AdminCommandManager(env).execute_command('hotcopy', str(dst))
+            self.assertEqual(1, rc)
+            self.assertEqual(b'dump', (dst / 'db' / 'postgres-db-backup.sql')
+                             .read_bytes())
+            self.assertFalse((dst / 'db' / 'trac.db').exists())
+        finally:
+            env.shutdown()
+
+    @unittest.skipUnless(os.name == 'nt', 'requires a Windows junction')
+    def test_hotcopy_excludes_real_windows_junction(self):
+        @contextmanager
+        def junction(link, target):
+            subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J',
+                            str(link), str(target)], check=True,
+                           capture_output=True)
+            self.assertTrue(os.path.isjunction(link))
+            yield
+
+        self._check_hotcopy_junction(junction)
 
     def test_move_onto_compressed_attachment(self):
         self._insert()
