@@ -5,6 +5,7 @@
 
 import builtins
 from contextlib import closing, redirect_stderr, redirect_stdout
+from dataclasses import replace
 import errno
 import hashlib
 import io
@@ -16,6 +17,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from types import SimpleNamespace
@@ -382,6 +384,59 @@ class AttachmentStorageTestCase(unittest.TestCase):
         self.env.config.set('attachment', 'compression_level', '19')
         self.assertEqual(original, self._fetch()._stored)
         self._assert_payload(self._fetch())
+
+    def test_read_only_generation_store_uses_private_temporary_file(self):
+        a = self._insert()
+        directory = storage_dir(self.env)
+        for denied in (errno.EROFS, errno.EACCES, errno.EPERM):
+            with self.subTest(denied=denied):
+                files = []
+
+                def create(*args, **kwargs):
+                    if 'dir' in kwargs:
+                        self.assertEqual(directory, kwargs['dir'])
+                        raise OSError(denied, 'read-only storage')
+                    tmp = tempfile.TemporaryFile(*args, **kwargs)
+                    files.append(tmp)
+                    return tmp
+
+                with patch('tempfile.tempdir', self.env.path), \
+                        patch('trac.attachment_storage.TemporaryFile', create):
+                    with a.open() as stream:
+                        self.assertEqual(PAYLOAD, stream.read())
+                        self.assertEqual(0, stream.seek(0))
+                        if os.name == 'posix':
+                            st = os.fstat(stream.fileno())
+                            self.assertEqual(0, st.st_mode & 0o077)
+                            self.assertEqual(0, st.st_nlink)
+                    # Even when verification fails, no partial read stream
+                    # or scratch data may survive the attempt.
+                    damaged = self._fetch()
+                    damaged._stored = replace(damaged._stored, sha256='0' * 64)
+                    with self.assertRaisesRegex(TracError, 'checksum'):
+                        damaged.open()
+                    self.assertEqual(2, len(files))
+                    self.assertTrue(all(stream.closed for stream in files))
+
+    def test_read_scratch_does_not_redirect_other_failures(self):
+        a = self._insert()
+        with patch('trac.attachment_storage.TemporaryFile',
+                   side_effect=OSError(errno.ENOSPC, 'no space')) as create:
+            with self.assertRaises(OSError) as caught:
+                a.open()
+            self.assertEqual(errno.ENOSPC, caught.exception.errno)
+            create.assert_called_once_with(prefix='read-',
+                                           dir=storage_dir(self.env))
+        # A permission error opening the attachment itself is not a
+        # permission error creating scratch. Never retry it via fallback.
+        denied = builtins.PermissionError(errno.EACCES, 'denied')
+        with patch('trac.attachment_storage.TemporaryFile',
+                   wraps=tempfile.TemporaryFile) as create, \
+                patch('trac.attachment_storage.checked_open', side_effect=denied):
+            with self.assertRaises(builtins.PermissionError):
+                a.open()
+            create.assert_called_once_with(prefix='read-',
+                                           dir=storage_dir(self.env))
 
     def test_ignore_suffixes_and_real_zstd_original(self):
         encoded = zstd.compress(random.Random(7).randbytes(30000))

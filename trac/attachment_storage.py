@@ -212,9 +212,17 @@ def decode(env, record, size, output=None, *, with_mtime=False,
 
 def opened_payload(env, record, size):
     # A verified, seekable file supports MIME sniffing, preview, ZIP and
-    # CLI callers. Keep scratch bytes on the attachment filesystem, not
-    # in RAM. TemporaryFile is private and closes even on exceptions.
-    stream = TemporaryFile(prefix='read-', dir=storage_dir(env))
+    # CLI callers. Prefer the attachment filesystem so normal readers
+    # don't consume system temp space. A read-only mount or service user
+    # should still be able to read a generation it can open. Never retry
+    # a full disk, a failed read, or a verification error elsewhere.
+    directory = storage_dir(env)
+    try:
+        stream = TemporaryFile(prefix='read-', dir=directory)
+    except OSError as e:
+        if e.errno not in (errno.EROFS, errno.EACCES, errno.EPERM):
+            raise
+        stream = TemporaryFile(prefix='trac-attachment-read-')
     try:
         _, stream.attachment_mtime = decode(env, record, size, stream,
                                            with_mtime=True)
