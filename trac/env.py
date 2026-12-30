@@ -1192,16 +1192,19 @@ class EnvironmentAdmin(Component):
         with self.env.db_transaction as db:
             db("UPDATE " + db.quote('system') +
                " SET name=NULL WHERE name IS NULL")
-            # A recovery journal identifies files by inode as well as
-            # size, mtime and digest. copytree cannot preserve those
-            # identities. Check while holding the SQLite writer lock,
-            # before creating DEST; external DBs need stopped writers.
-            if pending_journals(self.env):
-                raise AdminCommandError(_(
-                    "Attachment recovery is pending. Retry hotcopy when no "
-                    "attachment write is in progress. If still pending, "
-                    "stop writers and run attachment recover --dry-run on "
-                    "the source environment."))
+            # A committed upload may still be removing its original file.
+            # Let it finish, rather than copy files which are disappearing.
+            pending = set(pending_journals(self.env))
+            deadline = time.monotonic() + 5
+            while pending and time.monotonic() < deadline:
+                time.sleep(0.05)
+                pending &= set(pending_journals(self.env))
+            if pending:
+                # An interrupted change. Both of its files are copied, and
+                # recovery also works in the copy. Never omit the backup.
+                printerr(_("Attachment recovery is pending. It is included "
+                           "in the copy; run attachment recover --dry-run "
+                           "to inspect it."))
             try:
                 copytree(self.env.path, dest, symlinks=1, skip=skip,
                          skip_if=skip_upload)

@@ -4,7 +4,7 @@
 # Licensed under the Modified BSD License (see COPYING).
 
 import builtins
-from contextlib import closing, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 import errno
 import hashlib
 import io
@@ -16,6 +16,8 @@ import stat
 import struct
 import subprocess
 import sys
+import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -658,38 +660,131 @@ class AttachmentStorageTestCase(unittest.TestCase):
         finally:
             new.shutdown()
 
-    def test_hotcopy_refuses_pending_recovery_before_copying(self):
-        path = os.path.join(self.env.path, 'live')
-        backup = os.path.join(self.env.path, 'backup')
-        env = Environment(path, create=True)
-        try:
-            a = Attachment(env, 'wiki', 'WikiStart')
-            a.insert('old.txt', io.BytesIO(PAYLOAD), len(PAYLOAD))
+    def test_hotcopy_includes_pending_recovery(self):
+        def reverse(env, a):
             stage, _ = _plain_candidate(a)
             before = a._storage_state()
             change = StorageTransition(env, a.storage_key, before,
                                        [*before[:2], None, None, None],
-                                       a.path, a.legacy_path, pending_new=stage)
+                                       a.path, a.legacy_path,
+                                       pending_new=stage)
             change.publish_pending(offline=True)  # no database switch
-            cmd = AdminCommandManager(env)
-            with redirect_stdout(io.StringIO()):
-                for db_args in ((), ('--no-database',)):
-                    with self.assertRaisesRegex(AdminCommandError,
-                                                'attachment recover --dry-run'):
-                        cmd.execute_command('hotcopy', backup, *db_args)
-                    self.assertFalse(os.path.lexists(backup))
-                cmd.execute_command('attachment', 'recover', '--dry-run')
-                cmd.execute_command('attachment', 'recover', '--apply')
-                self.assertEqual(0, cmd.execute_command('hotcopy', backup))
-            self.assertEqual([], pending_journals(env))
-            restored = Environment(backup)
-            try:
-                self._assert_payload(Attachment(restored, *a.storage_key))
-                self.assertEqual([], pending_journals(restored))
-            finally:
-                restored.shutdown()
+
+        def reverse_staged(env, a):
+            stage, _ = _plain_candidate(a)
+            before = a._storage_state()
+            StorageTransition(env, a.storage_key, before,
+                              [*before[:2], None, None, None],
+                              a.path, a.legacy_path, pending_new=stage)
+
+        def insert(env, a):
+            with patch.object(StorageTransition, 'finish'):
+                Attachment(env, 'wiki', 'WikiStart').insert(
+                    'new.txt', io.BytesIO(PAYLOAD * 2), len(PAYLOAD) * 2)
+
+        def delete(env, a):
+            with patch.object(StorageTransition, 'finish'):
+                a.delete()
+
+        for interrupt in (reverse, reverse_staged, insert, delete):
+            with self.subTest(interrupt=interrupt.__name__):
+                path = os.path.join(self.env.path, interrupt.__name__)
+                backup = path + '-backup'
+                env = Environment(path, create=True)
+                try:
+                    a = Attachment(env, 'wiki', 'WikiStart')
+                    a.insert('old.txt', io.BytesIO(PAYLOAD), len(PAYLOAD))
+                    interrupt(env, a)
+                    self.assertEqual(1, len(pending_journals(env)))
+                    err = io.StringIO()
+                    with redirect_stdout(io.StringIO()), \
+                            redirect_stderr(err), \
+                            patch('time.monotonic', side_effect=[0, 9]):
+                        self.assertEqual(0, AdminCommandManager(env)
+                                            .execute_command('hotcopy',
+                                                             backup))
+                    self.assertIn('attachment recover', err.getvalue())
+                finally:
+                    env.shutdown()
+                restored = Environment(backup)
+                try:
+                    with redirect_stdout(io.StringIO()):
+                        for mode in ('--dry-run', '--apply'):
+                            AdminCommandManager(restored).execute_command(
+                                'attachment', 'recover', mode)
+                    self.assertEqual([], pending_journals(restored))
+                    names = {a.filename: a for a in Attachment.select(
+                             restored, 'wiki', 'WikiStart')}
+                    self.assertEqual({insert: {'old.txt', 'new.txt'},
+                                      delete: set()}.get(interrupt,
+                                                         {'old.txt'}),
+                                     set(names))
+                    for name, a in names.items():
+                        self._assert_payload(
+                            a, PAYLOAD * (2 if name == 'new.txt' else 1))
+                    files = [p for p in
+                             Path(restored.attachments_dir).rglob('*')
+                             if p.is_file() and p.name != '.migration-lock']
+                    self.assertEqual(len(names), len(files))
+                finally:
+                    restored.shutdown()
+
+    def test_recover_in_copy_rejects_different_content(self):
+        self._insert()
+        a = self._fetch()
+        stage, _ = _plain_candidate(a)
+        before = a._storage_state()
+        change = StorageTransition(self.env, a.storage_key, before,
+                                   [*before[:2], None, None, None],
+                                   a.path, a.legacy_path, pending_new=stage)
+        change.publish_pending(offline=True)
+        os.unlink(a.legacy_path)
+        Path(a.legacy_path).write_bytes(b'x' * len(PAYLOAD))
+        with self.assertRaises(AdminCommandError):
+            self._command('recover', '--apply')
+        self.assertEqual(1, len(pending_journals(self.env)))
+        self.assertTrue(os.path.exists(a.legacy_path))
+        self._assert_payload(self._fetch())
+
+    def test_hotcopy_waits_for_cleanup_of_committed_upload(self):
+        path = os.path.join(self.env.path, 'live')
+        backup = os.path.join(self.env.path, 'backup')
+        env = Environment(path, create=True)
+        cleaning = threading.Event()
+        finish = StorageTransition.finish
+
+        def slow_finish(change, outcome):
+            cleaning.set()
+            time.sleep(0.5)
+            finish(change, outcome)
+
+        def upload():
+            Attachment(env, 'wiki', 'WikiStart').insert(
+                'data.txt', io.BytesIO(PAYLOAD), len(PAYLOAD))
+
+        try:
+            thread = threading.Thread(target=upload)
+            err = io.StringIO()
+            with patch.object(StorageTransition, 'finish', slow_finish):
+                thread.start()
+                try:
+                    self.assertTrue(cleaning.wait(10))
+                    with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                        self.assertEqual(0, AdminCommandManager(env)
+                                            .execute_command('hotcopy',
+                                                             backup))
+                finally:
+                    thread.join()
+            self.assertEqual('', err.getvalue())
         finally:
             env.shutdown()
+        restored = Environment(backup)
+        try:
+            self.assertEqual([], pending_journals(restored))
+            self._assert_payload(Attachment(restored, 'wiki', 'WikiStart',
+                                            'data.txt'))
+        finally:
+            restored.shutdown()
 
     def test_fail_stop_reverse_and_hotcopy(self):
         path = os.path.join(self.env.path, 'persistent-fixture')
@@ -1104,22 +1199,21 @@ os._exit(23)
                 self.assertEqual([], pending_journals(self.env))
 
     @unittest.skipUnless(hasattr(os, 'chown'), 'POSIX ownership')
-    def test_plain_replace_does_not_restore_a_different_owner(self):
-        # No hard links: rollback will restore a copied inode. That copy
-        # must be able to represent the *old* owner's access exactly.
+    def test_plain_replace_of_another_owner_without_hard_link(self):
+        # Linux with fs.protected_hardlinks denies linking such a file.
         self._disable()
-        a = self._insert()
-        original_inode = os.lstat(a.path).st_ino
-        old_date = a.date
-        with self._foreign_owner(a.path):
-            old_owner = os.lstat(a.path).st_uid
-            with patch('os.link', side_effect=OSError(errno.EPERM, 'no links')), \
-                    self._commit_error(False), self.assertRaises(TracError):
+        path = self._insert().path
+        os.chmod(path, 0o640)
+        denied = builtins.PermissionError(errno.EPERM, 'no links')
+        with self._foreign_owner(path), patch('os.link', side_effect=denied):
+            with self._commit_error(False), self.assertRaises(TracError):
                 self._replace(PAYLOAD * 2)
-            self.assertEqual(old_owner, os.lstat(a.path).st_uid)
-        self.assertEqual(old_date, self._fetch().date)
         self._assert_payload(self._fetch())
-        self.assertEqual(original_inode, os.lstat(a.path).st_ino)
+        self.assertEqual(0o640, stat.S_IMODE(os.lstat(path).st_mode))
+        with self._foreign_owner(path), patch('os.link', side_effect=denied):
+            self._replace(PAYLOAD * 2)
+        self._assert_payload(self._fetch(), PAYLOAD * 2)
+        self.assertEqual(0o640, stat.S_IMODE(os.lstat(path).st_mode))
 
     @unittest.skipUnless(hasattr(os, 'chown'), 'POSIX ownership')
     def test_migration_refuses_attachment_of_another_owner(self):

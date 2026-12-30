@@ -797,6 +797,8 @@ def reconcile(env, journal, apply=False):
         if os.path.normcase(os.path.realpath(directory)) != \
                 os.path.normcase(os.path.abspath(directory)):
             raise TracError(_("Staged attachment recovery path redirected"))
+    # The raw file of an insertion has the content of the new generation.
+    old_digest = data['new_digest'] if data['inserted'] else data['old_digest']
     current = row_state(env, key)
     # A deleted attachment's name can be in use again. Its generation, which
     # is never reused, proves the deletion once no record refers to it.
@@ -806,7 +808,7 @@ def reconcile(env, journal, apply=False):
         if after is not None and _digest_state(env, new, after) != \
                 data['new_digest']:
             raise TracError(_("Current attachment checksum mismatch"))
-        removals = [(old, data['old_identity'])]
+        removals = [(old, data['old_identity'], before, old_digest)]
         outcome = 'committed'
     elif current == before:
         # The file may have been missing before the change already.
@@ -815,22 +817,27 @@ def reconcile(env, journal, apply=False):
                  plain_hash(old, data['old_identity'][2])) != \
                 data['old_digest']:
             raise TracError(_("Original attachment checksum mismatch"))
-        removals = [(new, data['new_identity'])]
+        removals = [(new, data['new_identity'], after, data['new_digest'])]
         if data['inserted']:
-            removals.append((old, data['old_identity']))
+            removals.append((old, data['old_identity'], before, old_digest))
         outcome = 'rolled back'
     else:
         raise TracError(_("Attachment recovery state is ambiguous; "
                           "all files retained"))
     if stage:
-        removals.append((stage, data['new_identity']))
+        removals.append((stage, data['new_identity'], None, data['new_digest']))
     observed = []
-    for path, expected in removals:
+    for path, expected, state, digest in removals:
         if path and expected is not None:
             check_unreferenced(env, path)
             actual = stat_identity(path)
-            # The device number is not stable across a reboot.
-            if actual is not None and actual[1:] != tuple(expected[1:]):
+            # The device number is not stable across a reboot, and a restored
+            # backup has other inodes. There, the content is the identity.
+            if actual is not None and actual[1:] != tuple(expected[1:]) and \
+                    (digest is None or digest != (
+                        _digest_state(env, path, state)
+                        if state is not None and state[2] is not None else
+                        plain_hash(path, expected[2]))):
                 raise TracError(_("Attachment recovery path changed"))
             observed.append((path, actual))
     if apply:

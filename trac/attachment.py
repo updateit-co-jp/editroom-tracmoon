@@ -34,9 +34,9 @@ from trac.admin import AdminCommandError, IAdminCommandProvider, PrefixList, \
                        console_datetime_format, get_dir_list
 from trac.attachment_storage import (
     AttachmentAccessError, AttachmentCompression, Stored, StorageTransition,
-    candidate_fits, compress_candidate, copy_hash, opened_payload, prepared_upload,
-    preserve_access, remove_owned, row_state, set_record, stat_identity,
-    sync_dir)
+    candidate_fits, compress_candidate, copy_hash, opened_payload,
+    prepared_upload, preserve_access, remove_owned, row_state, set_record,
+    stat_identity, sync_dir)
 from trac.config import BoolOption, IntOption
 from trac.core import *
 from trac.mimeview import *
@@ -1291,12 +1291,15 @@ class Attachment(object):
                                 open(backup, 'xb') as saved:
                             shutil.copyfileobj(source, saved)
                             saved.flush()
-                            # Unlike a newly uploaded replacement, a rollback
-                            # copy must retain the original access exactly.
                             # copystat alone does not transfer ownership and
-                            # may silently skip extended attributes.
+                            # may silently skip extended attributes. Linux
+                            # denies hard links to files of another owner, so
+                            # requiring the owner would refuse to replace
+                            # them. If restored, the copy has the same owner
+                            # as the replacement would have had.
                             shutil.copystat(path, backup)
-                            preserve_access(path, backup, old_info)
+                            preserve_access(path, backup, old_info,
+                                            strict=False)
                             os.fsync(saved.fileno())
 
                 # When commit fails or its outcome can't be established,
