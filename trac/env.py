@@ -1254,7 +1254,7 @@ class EnvironmentAdmin(Component):
         upload_prefix = os.fsencode(UPLOAD_PREFIX)
 
         raw_upload = re.compile(re.escape(upload_prefix) +
-                                rb'[0-9a-f]{32}-([0-9a-f]{40})')
+                                rb'([0-9a-f]{20})[0-9a-f]{12}')
         unknown_uploads = []
 
         def skip_upload(path):
@@ -1272,23 +1272,29 @@ class EnvironmentAdmin(Component):
             # A realm, hash bucket, or resource directory may itself be a
             # link. Identify the real resource directory, not just the
             # basename: unrelated files elsewhere must remain in the copy.
-            # Only inspect realm names, not all resources or attachment rows;
-            # the first upload for a resource has no committed row yet.
+            # Only inspect one hash bucket per realm, not all resources or
+            # attachment rows; the first upload for a resource has no
+            # committed row yet.
             m = raw_upload.fullmatch(name)
             if m:
-                resource = m[1]
+                resource = m[1]  # The start of its hash.
                 try:
-                    realms = os.listdir(attachroot)
+                    for realm in os.listdir(attachroot):
+                        bucket = os.path.join(attachroot, realm, resource[:3])
+                        try:
+                            entries = os.listdir(bucket)
+                        except (FileNotFoundError, NotADirectoryError):
+                            continue
+                        for entry in entries:
+                            if entry.startswith(resource) and \
+                                    os.path.normcase(os.path.realpath(
+                                        os.path.join(bucket, entry))) == parent:
+                                return True
                 except FileNotFoundError:
                     return False
                 except OSError:
                     unknown_uploads.append(os.fsdecode(path))
                     return True
-                for realm in realms:
-                    folder = os.path.join(attachroot, realm, resource[:3],
-                                          resource)
-                    if os.path.normcase(os.path.realpath(folder)) == parent:
-                        return True
             return False
 
         def inspect_journals():

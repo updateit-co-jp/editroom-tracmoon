@@ -251,6 +251,51 @@ class AttachmentStorageTestCase(unittest.TestCase):
         finally:
             clone.shutdown()
 
+    def test_upload_staging_name_is_not_longer_than_stored_name(self):
+        # Otherwise uploads fail on Windows if the path of the environment
+        # leaves room for the attachment, but not for its staging file.
+        attachment = Attachment(self.env, 'wiki', 'Source')
+        folder = Path(attachment.legacy_path)
+        names = []
+
+        class Upload(io.BytesIO):
+            def read(stream, size=-1):
+                names.extend(p.name for p in folder.iterdir())
+                return super().read(size)
+
+        attachment.insert('foo.docx', Upload(PAYLOAD), len(PAYLOAD))
+        staging, = set(names)
+        self.assertTrue(staging.startswith(UPLOAD_PREFIX))
+        stored = Path(attachment.legacy_path).name
+        self.assertLessEqual(len(staging), len(stored))
+
+    def test_hotcopy_reports_upload_which_cannot_be_identified(self):
+        base = Path(self.env.path)
+        src, dest = base / 'live', base / 'copy'
+        env = Environment(str(src), create=True)
+        try:
+            attachroot = os.fsencode(env.attachments_dir)
+            os.makedirs(attachroot, exist_ok=True)
+            name = UPLOAD_PREFIX + '0' * 32
+            (src / 'htdocs' / name).write_bytes(b'unknown')
+            listdir = os.listdir
+
+            def deny(path='.'):
+                if path == attachroot:
+                    raise builtins.PermissionError(errno.EACCES, 'denied')
+                return listdir(path)
+            err = io.StringIO()
+            with patch('os.listdir', deny), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(err):
+                rc = AdminCommandManager(env).execute_command(
+                    'hotcopy', str(dest))
+            self.assertEqual(1, rc)
+            self.assertIn(name, err.getvalue())
+            self.assertFalse((dest / 'htdocs' / name).exists())
+            self.assertTrue((dest / 'db' / 'trac.db').exists())
+        finally:
+            env.shutdown()
+
     def test_hotcopy_excludes_aborted_upload_in_relocated_resource(self):
         base = Path(self.env.path)
         for link_at in ('realm', 'bucket', 'resource'):
