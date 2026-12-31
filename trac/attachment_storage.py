@@ -144,6 +144,12 @@ def sync_dir(path):
         fd = os.open(path, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
         try:
             os.fsync(fd)
+        except OSError as e:
+            # Some filesystems (e.g. shared folders of virtual machines)
+            # can't sync a directory at all. Don't refuse attachments there.
+            # An actual I/O error must still be reported.
+            if e.errno not in (errno.EINVAL, errno.ENOTSUP):
+                raise
         finally:
             os.close(fd)
 
@@ -226,6 +232,11 @@ def decode(env, record, size, output=None, *, with_mtime=False,
     return (digest, source_stat.st_mtime) if with_mtime else digest
 
 
+# Has a visible name while it is open on Windows, and briefly on filesystems
+# without unnamed temporary files. Not a part of the stored attachments.
+READ_PREFIX = 'read-'
+
+
 def opened_payload(env, record, size):
     # A verified, seekable file supports MIME sniffing, preview, ZIP and
     # CLI callers. Prefer the attachment filesystem so normal readers
@@ -234,7 +245,7 @@ def opened_payload(env, record, size):
     # a full disk, a failed read, or a verification error elsewhere.
     directory = storage_dir(env)
     try:
-        stream = TemporaryFile(prefix='read-', dir=directory)
+        stream = TemporaryFile(prefix=READ_PREFIX, dir=directory)
     except OSError as e:
         if e.errno not in (errno.EROFS, errno.EACCES, errno.EPERM):
             raise

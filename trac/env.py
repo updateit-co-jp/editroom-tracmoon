@@ -1267,9 +1267,11 @@ class EnvironmentAdmin(Component):
 
         # Matching private scratch is never referenced by a committed row
         # or a recovery journal. It may appear or disappear while we copy.
-        from trac.attachment_storage import UPLOAD_PREFIX, pending_journals
+        from trac.attachment_storage import READ_PREFIX, UPLOAD_PREFIX, \
+                                            pending_journals
         attachroot = os.fsencode(self.env.attachments_dir)
         upload_prefix = os.fsencode(UPLOAD_PREFIX)
+        read_prefix = os.fsencode(READ_PREFIX)
 
         # Recognise both earlier formats too: after an interrupted upload,
         # its private scratch may outlive the process which created it.
@@ -1373,6 +1375,14 @@ class EnvironmentAdmin(Component):
         sqlite_skip = {canonical_entry(os.fsencode(p)) for p in skip}
         sqlite_names = {os.path.basename(p) for p in sqlite_skip}
 
+        def is_read_scratch(path):
+            # The decompressed content of an attachment being viewed. Readers
+            # are not blocked by the database lock.
+            parent, name = os.path.split(path)
+            return name.startswith(read_prefix) and \
+                os.path.normcase(os.path.realpath(parent)) == \
+                os.path.join(attachroot, b'.zstd-storage')
+
         def skip_entry(path):
             if os.path.isjunction(path) and is_cyclic(path):
                 skipped_junctions.append(os.fsdecode(path))
@@ -1380,7 +1390,7 @@ class EnvironmentAdmin(Component):
             name = os.path.normcase(os.path.basename(path))
             if name in sqlite_names and canonical_entry(path) in sqlite_skip:
                 return True
-            return skip_upload(path)
+            return is_read_scratch(path) or skip_upload(path)
 
         @contextmanager
         def lock_for_copy():

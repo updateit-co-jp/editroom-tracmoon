@@ -2847,6 +2847,67 @@ migration.convert(Environment(sys.argv[1]), False, ('--apply',))
         self.assertEqual([], list(Path(backup).rglob(UPLOAD_PREFIX + '*')))
         self.assertEqual(1, len(list(Path(backup).rglob('*.zst'))))
 
+    def test_hotcopy_skips_content_of_attachment_being_read(self):
+        path = os.path.join(self.env.path, 'live')
+        backup = os.path.join(self.env.path, 'backup')
+        env = Environment(path, create=True)
+        try:
+            a = Attachment(env, 'wiki', 'WikiStart')
+            a.insert('data.txt', io.BytesIO(PAYLOAD), len(PAYLOAD))
+            unrelated = os.path.join(env.path, 'files', 'read-me')
+            Path(unrelated).write_bytes(b'not a scratch file')
+            # The scratch file always has a name on Windows. Elsewhere it
+            # only has one briefly, if at all.
+            with patch('trac.attachment_storage.TemporaryFile',
+                       tempfile.NamedTemporaryFile), \
+                    a.open() as stream:
+                self.assertEqual(
+                    1, len(list(Path(storage_dir(env)).glob('read-*'))))
+                with redirect_stdout(io.StringIO()), \
+                        redirect_stderr(io.StringIO()) as err:
+                    status = AdminCommandManager(env).execute_command(
+                        'hotcopy', backup)
+                self.assertEqual(PAYLOAD, stream.read())
+        finally:
+            env.shutdown()
+        self.assertEqual(('', 0), (err.getvalue(), status))
+        self.assertEqual(['read-me'],
+                         [p.name for p in Path(backup).rglob('read-*')])
+        env = Environment(backup)
+        try:
+            with Attachment(env, 'wiki', 'WikiStart', 'data.txt').open() as f:
+                self.assertEqual(PAYLOAD, f.read())
+        finally:
+            env.shutdown()
+
+    @unittest.skipIf(os.name == 'nt', 'directories are not synced on Windows')
+    def test_file_system_which_cannot_sync_directories(self):
+        fsync = os.fsync
+        code = None
+
+        def failing_fsync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(code, os.strerror(code))
+            fsync(fd)
+
+        with patch('os.fsync', failing_fsync):
+            for code in (errno.EINVAL, errno.ENOTSUP):
+                with self.subTest(code=code):
+                    a = self._insert()
+                    self.assertIsNotNone(a._stored)
+                    a._replace(self._fetch(), io.BytesIO(PAYLOAD + b'new'),
+                               len(PAYLOAD) + 3)
+                    self._assert_payload(self._fetch(), PAYLOAD + b'new')
+                    self._fetch().delete()
+                    self.assertEqual([], os.listdir(storage_dir(self.env)))
+            # The disk is failing. That's not a missing feature.
+            code = errno.EIO
+            with self.assertRaises(OSError) as caught:
+                self._insert()
+            self.assertEqual(errno.EIO, caught.exception.errno)
+        self.assertEqual([], list(Attachment.select(self.env, 'wiki',
+                                                    'Source')))
+
     def test_open_after_concurrent_replacement(self):
         # A list of attachments, e.g. of a ZIP download, still refers to the
         # representations which another process has replaced since.
