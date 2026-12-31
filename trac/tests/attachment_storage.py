@@ -1739,6 +1739,36 @@ os._exit(23)
         finally:
             reopened.shutdown()
 
+    def test_redirected_migration_output_survives_a_killed_process(self):
+        path = os.path.join(self.env.path, 'killed')
+        env = Environment(path, create=True)
+        try:
+            page = WikiPage(env, 'TestPage')
+            page.text = 'page'
+            page.save('tester', 'fixture')
+            env.config.set('attachment', 'compression_enabled', 'false')
+            for name in ('a.txt', 'b.txt'):
+                Attachment(env, 'wiki', 'TestPage').insert(
+                    name, io.BytesIO(PAYLOAD), len(PAYLOAD))
+        finally:
+            env.shutdown()
+        code = """
+import os,sys
+from trac import attachment_migration as migration
+from trac.env import Environment
+compress = migration.compress_candidate
+def stop_at_second(env, path, key, *args):
+    if key[2] == 'b.txt':
+        os._exit(23)  # like a signal: buffered output is lost
+    return compress(env, path, key, *args)
+migration.compress_candidate = stop_at_second
+migration.convert(Environment(sys.argv[1]), False, ('--apply',))
+"""
+        result = subprocess.run([sys.executable, '-c', code, path],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(23, result.returncode, result.stderr)
+        self.assertRegex(result.stdout, r"(?m)^CONVERTED .*'a\.txt'\)")
+
     def test_same_size_migration_hash_mismatch_keeps_original(self):
         self._disable()
         a = self._insert()

@@ -17,7 +17,7 @@ from trac.attachment_storage import (
     remove_owned, row_state, set_record, skip_reason, stat_identity,
     storage_dir, storage_path_exists)
 from trac.core import TracError
-from trac.util.text import printout
+from trac.util.text import printfout
 
 
 def _arguments(args, allow_limit=True):
@@ -162,9 +162,9 @@ def convert(env, reverse, args):
     policy = AttachmentCompression(env).policy()
     apply, limit = _arguments(args)
     direction = 'decompress' if reverse else 'compress'
-    printout("%s: %s; compression=%s level=%d; "
-             "all writers must be stopped for --apply" %
-             ('APPLY' if apply else 'DRY RUN', direction, policy[0], policy[1]))
+    printfout("%s: %s; compression=%s level=%d; "
+              "all writers must be stopped for --apply" %
+              ('APPLY' if apply else 'DRY RUN', direction, policy[0], policy[1]))
     total = eligible = changed = skipped = errors = logical = physical = 0
     peak = savings = estimated_savings = 0
     with _maintenance_lock(env) if apply else nullcontext():
@@ -202,7 +202,7 @@ def convert(env, reverse, args):
                              skip_reason(policy, a.filename, a.size)
                 if reason:
                     skipped += 1
-                    printout("SKIP %r: %s" % (key, reason))
+                    printfout("SKIP %r: %s" % (key, reason))
                     continue
                 estimate = a.size
                 if not apply and not reverse:
@@ -210,16 +210,16 @@ def convert(env, reverse, args):
                         a.path, a.storage_key, a.size, policy[1])
                     if estimate >= a.size:
                         skipped += 1
-                        printout("SKIP %r: no size reduction" % (key,))
+                        printfout("SKIP %r: no size reduction" % (key,))
                         continue
                 eligible += 1
                 required = _temporary_bytes(a.size, reverse)
                 peak = max(peak, required)
                 if not apply:
                     estimated_savings += old_id[2] - estimate
-                    printout("CANDIDATE %r logical=%d stored=%d "
-                             "estimated_stored=%d temporary<=%d bytes (estimate)" %
-                             (key, a.size, old_id[2], estimate, required))
+                    printfout("CANDIDATE %r logical=%d stored=%d "
+                              "estimated_stored=%d temporary<=%d bytes (estimate)" %
+                              (key, a.size, old_id[2], estimate, required))
                 else:
                     converting = True
                     destination = (os.path.dirname(a.legacy_path) if reverse
@@ -236,35 +236,35 @@ def convert(env, reverse, args):
                             env, a.path, a.storage_key, a.size, policy)
                         if record is None:
                             skipped += 1
-                            printout("SKIP %r: %s" % (key, reason))
+                            printfout("SKIP %r: %s" % (key, reason))
                             continue
                         new_path = record.path(env)
                         new_id = stat_identity(new_path)
                     _switch(a, record, new_path, new_id, old_id, stage)
                     changed += 1
                     savings += old_id[2] - new_id[2]
-                    printout("CONVERTED %r logical=%d before=%d after=%d "
-                             "sha256=%s" %
-                             (key, a.size, old_id[2], new_id[2],
-                              record.sha256 if record else a._stored.sha256))
+                    printfout("CONVERTED %r logical=%d before=%d after=%d "
+                              "sha256=%s" %
+                              (key, a.size, old_id[2], new_id[2],
+                               record.sha256 if record else a._stored.sha256))
                 if limit is not None and (changed if apply else eligible) >= limit:
                     break
             except (OSError, EOFError, TracError) as exc:
                 errors += 1
-                printout("ERROR %r: %s" % (key, exc))
+                printfout("ERROR %r: %s" % (key, exc))
                 # An attachment rejected by the read-only checks is unchanged
                 # and must not keep the others from being converted. Don't
                 # proceed past a failed conversion, however.
                 if converting:
                     break
-        printout("scanned=%d/%d eligible=%d converted=%d skipped=%d "
-                 "errors=%d logical_bytes=%d stored_bytes=%d "
-                 "temporary_peak_estimate=%d estimated_payload_savings=%s "
-                 "measured_payload_savings=%s" %
-                 (total, len(keys), eligible, changed, skipped, errors,
-                  logical, physical, peak,
-                  'not estimated' if apply else estimated_savings,
-                  savings if apply else 'not measured'))
+        printfout("scanned=%d/%d eligible=%d converted=%d skipped=%d "
+                  "errors=%d logical_bytes=%d stored_bytes=%d "
+                  "temporary_peak_estimate=%d estimated_payload_savings=%s "
+                  "measured_payload_savings=%s" %
+                  (total, len(keys), eligible, changed, skipped, errors,
+                   logical, physical, peak,
+                   'not estimated' if apply else estimated_savings,
+                   savings if apply else 'not measured'))
     if errors:
         raise AdminCommandError("Attachment conversion has errors; "
                                 "inspect the report and retained originals.")
@@ -278,11 +278,11 @@ def recover(env, args):
         for journal in pending_journals(env):
             try:
                 key, outcome = reconcile(env, journal, apply)
-                printout("%s %r: %s" %
-                         ('RECOVERED' if apply else 'RECOVERABLE', key, outcome))
+                printfout("%s %r: %s" %
+                          ('RECOVERED' if apply else 'RECOVERABLE', key, outcome))
             except (OSError, ValueError, KeyError, TracError) as exc:
                 errors += 1
-                printout("RETAINED %r: %s" % (journal, exc))
+                printfout("RETAINED %r: %s" % (journal, exc))
         directory = storage_dir(env)
         if os.path.isdir(directory):
             referenced = {row[0] + '.zst' for row in
@@ -294,11 +294,11 @@ def recover(env, args):
                        and name not in referenced]
             for name in sorted(os.listdir(directory)):
                 if name.startswith(UPLOAD_PREFIX):
-                    printout("Unpublished upload staging directory "
-                             "(retained): %r" % name)
+                    printfout("Unpublished upload staging directory "
+                              "(retained): %r" % name)
             if orphans:
-                printout("Unreferenced storage files (retained, inspect after "
-                         "reconciling all manifests): %r" % sorted(orphans))
+                printfout("Unreferenced storage files (retained, inspect after "
+                          "reconciling all manifests): %r" % sorted(orphans))
         # A fail-stop before journaling a reverse conversion can leave a
         # private raw stage alongside a still-valid compressed generation.
         # Legacy replacement recovery dirs are also diagnostic only here.
@@ -307,21 +307,21 @@ def recover(env, args):
             for name in list(dirs):
                 if name.startswith('.replace-') or \
                         name.startswith('.attachment-change-'):
-                    printout("Retained recovery directory (inspect): %r" %
-                             os.path.relpath(os.path.join(parent, name),
-                                             env.attachments_dir))
+                    printfout("Retained recovery directory (inspect): %r" %
+                              os.path.relpath(os.path.join(parent, name),
+                                              env.attachments_dir))
                     dirs.remove(name)
                 elif name == '.zstd-storage' or os.path.islink(
                         os.path.join(parent, name)):
                     dirs.remove(name)
             for name in files:
                 if name.startswith(UPLOAD_PREFIX):
-                    printout("Unpublished upload staging file (retained): %r" %
-                             os.path.relpath(os.path.join(parent, name),
-                                             env.attachments_dir))
+                    printfout("Unpublished upload staging file (retained): %r" %
+                              os.path.relpath(os.path.join(parent, name),
+                                              env.attachments_dir))
                 elif name.startswith('.zstd-reverse-'):
-                    printout("Retained reverse staging file (inspect): %r" %
-                             os.path.relpath(os.path.join(parent, name),
-                                             env.attachments_dir))
+                    printfout("Retained reverse staging file (inspect): %r" %
+                              os.path.relpath(os.path.join(parent, name),
+                                              env.attachments_dir))
     if errors:
         raise AdminCommandError("Some recovery records need manual inspection.")
