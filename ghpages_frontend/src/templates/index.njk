@@ -6,21 +6,7 @@
 -#}
 {% extends "base.njk" %}
 
-{% macro guideList(guides) %}
-<ul class="guide-list">
-  {% for guide in guides %}
-  <li>
-    <a class="guide-row" href="{{ guide.output }}">
-      <span class="guide-row-main">
-        <span class="guide-row-title">{{ guide.title }}</span>
-        <span class="guide-row-summary">{{ guide.summary }}</span>
-      </span>
-      <span class="card-arrow" aria-hidden="true">›</span>
-    </a>
-  </li>
-  {% endfor %}
-</ul>
-{% endmacro %}
+{% from "guide-list.njk" import guideList %}
 
 {% block content %}
 {% set rel = site.release %}

@@ -1,0 +1,10 @@
+{
+  "src/docs/https.rst": "29dcfd275c4f136fa77588a654d4fc9b349e4a4327b69642a1bec266a6a5b739",
+  "src/docs/install.rst": "661d11710f2d24597c1be2090b673979e2d2d2abe8c13f1cdf88c6a27546c600",
+  "src/docs/mcp.rst": "b99d2cd7ecbf339f38989b5427c025e09bb6f487490198fd1a8aac53dc87a418",
+  "src/docs/migration-1.6.rst": "19dfd020147ced1ebcee07bc3fc6cdc747dd79708c4b0b4ab76fe5b2a173a8e3",
+  "src/docs/public-search.rst": "ab321ff3123e7bc5962d2b2891224cf042a5f77fc1b7fb29a012272bb5a5f5aa",
+  "src/docs/svn-ticket-comments.rst": "f04418217a7122dded87297ac5ec0529fb81ca2bff7e8b98da7626b74e04e9f5",
+  "src/docs/upgrade.rst": "c4bb3ac752dc6d95dca6bc3b821101e5f2492469a54393373542a688d42c5103",
+  "src/templates/index.njk": "32e64b2e3402d013db01eaed4628d42130b1faaaca00f551ec11120958f6400e"
+}

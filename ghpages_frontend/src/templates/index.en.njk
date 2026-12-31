@@ -1,0 +1,128 @@
+{# Copyright (c) 2026 update it, Inc. All rights reserved.
+
+   This program and the accompanying materials are made available under the
+   terms of the Modified BSD License which accompanies this distribution in
+   COPYING and is available at https://trac.edgewall.org/wiki/TracLicense.
+-#}
+{% extends "base.njk" %}
+
+{% from "guide-list.njk" import guideList %}
+
+{% block content %}
+{% set rel = site.release %}
+{% set tagUrl = site.releasesUrl + '/tag/' + rel.tag %}
+{% set assetUrl = site.releasesUrl + '/download/' + rel.tag + '/' %}
+
+<section class="hero">
+  <div class="wrap intro">
+    <div>
+      <h1><span>Issues and Wiki,</span> <span>all in one place</span></h1>
+      <p class="lead">{{ site.name }} is a fork of Trac, the issue tracking and Wiki tool, independently maintained by update it, Inc. It is based on upstream Trac 1.7.1.</p>
+      <div class="actions">
+        <a class="button" href="install.html">Installation guide</a>
+        <a class="source" href="#download">See downloads ↓</a>
+      </div>
+      <p class="fine">Current {{ rel.kind | lower }}: <a href="{{ tagUrl }}" rel="noopener">{{ rel.tag }}</a>.</p>
+    </div>
+    <svg class="moon" viewBox="-41 -41 82 82" aria-hidden="true" focusable="false">
+      <path fill="#d9a12b" d="M-1.99-39.95A40 40 0 1 0 32.89 22.77A36 36 0 0 1-1.99-39.95Z"/>
+      <path d="M6-6 16 4 34-18" fill="none" stroke="#d9a12b" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+  </div>
+</section>
+
+<section class="wrap section" id="features">
+  <span id="about"></span>
+  <h2 id="features-heading">What you can do with {{ site.name }}</h2>
+  <table class="feature-table" aria-labelledby="features-heading">
+    <thead>
+      <tr><th scope="col">Feature</th><th scope="col">{{ site.name }}</th></tr>
+    </thead>
+    <tbody>
+      <tr><th scope="row">Core features</th><td>Ticket management, a Wiki, and Git / Subversion repository integration are available through the web interface. See the upstream <a href="https://trac.edgewall.org/wiki/TracGuide" rel="noopener">TracGuide</a> for detailed usage.</td></tr>
+      <tr><th scope="row">Installation</th><td>Install using uv and a wheel. For Linux environments without network access, use the offline bundle containing dependency wheels.</td></tr>
+      <tr><th scope="row">Migration from upstream</th><td>Migrate data from upstream Trac 1.6.x, following a guide that includes <a href="migration-1.6.html">rehearsal and rollback procedures</a>.</td></tr>
+      <tr><th scope="row">Display and editing</th><td>Supports dark mode, editing ticket comments in Markdown, and pasting images into comments.</td></tr>
+      <tr><th scope="row">Attachment compression</th><td>New attachments are stored using lossless zstd compression to reduce storage use. Compression can be <a href="install.html#attachment-storage">disabled in configuration</a>. Existing attachments are not converted automatically; use the <a href="upgrade.html#attachment-migration">administration commands to convert them</a>.</td></tr>
+      <tr><th scope="row">MCP</th><td>A read-only MCP server that respects Trac permissions is available. It is disabled by default; <a href="mcp.html">enable it only in environments where needed</a>.</td></tr>
+      <tr><th scope="row">Automatic SVN comments</th><td>Use the ticket number at the beginning of a commit to <a href="svn-ticket-comments.html">append the revision to a ticket comment</a>.</td></tr>
+      <tr><th scope="row">Runtime requirements</th><td>Requires Python 3.14 or later with the standard <code>compression.zstd</code> module. Python 3.13 and earlier are not supported.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="wrap row" id="download">
+  <div><p class="kicker">{{ rel.kind }}</p><h2>Download</h2></div>
+  <div>
+    <table class="dl-table">
+      <thead>
+        <tr><th scope="col">Type</th><th scope="col">Version</th><th scope="col">Get it</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>wheel ({{ rel.kind }})</td>
+          <td><code>{{ rel.version }}</code></td>
+          <td><a href="{{ assetUrl }}trac-{{ rel.version }}-py3-none-any.whl" rel="noopener">Download wheel</a></td>
+        </tr>
+        <tr>
+          <td>Offline bundle (Linux / CPython 3.14)</td>
+          <td><code>{{ rel.version }}</code></td>
+          <td><a href="{{ assetUrl }}trac-bundle-{{ rel.version }}-linux-cp314.zip" rel="noopener">Download ZIP</a></td>
+        </tr>
+        <tr>
+          <td>Source code</td>
+          <td>main branch</td>
+          <td><a href="{{ site.repoUrl }}" rel="noopener">GitHub repository</a></td>
+        </tr>
+      </tbody>
+    </table>
+    <p class="fine">Released on {{ rel.date }}. Wheel version: {{ rel.version }}.</p>
+    <p class="fine">To update from an earlier version, switch to Python 3.14 or later and run <code>trac-admin &lt;environment&gt; upgrade</code> for every environment. Read the <a href="upgrade.html">upgrade guide</a> first and back up the database and files as a matching set.</p>
+  </div>
+</section>
+
+<section class="wrap row" id="news">
+  <div><p class="kicker">{{ rel.tag }}</p><h2>Main changes from upstream Trac 1.6</h2></div>
+  <div>
+    <ul class="plain-list">
+      <li>Support for dark mode and Markdown ticket editing.</li>
+      <li>Attach multiple files when creating a ticket; insert images into the body by dragging and dropping or pasting.</li>
+      <li>Store attachments using lossless zstd compression to reduce disk use.</li>
+      <li>Added a read-only MCP server that respects Trac permissions, and automatic SVN commit comments on tickets.</li>
+      <li>Offline installation on Linux without network access, using a bundle containing dependency wheels.</li>
+      <li>Improved security by hashing login cookies, preventing pages from being embedded on other sites, and verifying SMTP server certificates.</li>
+      <li>Using docutils 0.23.1 or later prevents XSS involving reStructuredText image alternative text (CVE-2026-144966).</li>
+      <li>Prevented loss of original attachments or inconsistencies between the database and files when adding or replacing attachments fails.</li>
+      <li>SQLite backups and hotcopy now include committed WAL updates; <code>convert_db</code> no longer overwrites existing files.</li>
+      <li>Fixed unexpected date/time changes such as due dates when adding a comment, unnecessary notifications during batch editing, and pagination issues in search, timeline, and reports.</li>
+      <li>Improved keyboard operation and reduced processing overhead for permission checks, repository listings and history, and Wiki listings and history.</li>
+      <li>Removed jQuery and jQuery UI (plugins using them must be rewritten).</li>
+    </ul>
+    <p class="fine"><a href="{{ tagUrl }}" rel="noopener">Read the changes and release notes (Japanese) ↗</a></p>
+  </div>
+</section>
+
+<section class="wrap row" id="docs">
+  <div><p class="kicker">Documentation</p><h2>Installation, migration, and upgrade</h2></div>
+  <div>{{ guideList(site.setupGuides) }}</div>
+</section>
+
+<section class="wrap row" id="optional-guides">
+  <div><p class="kicker">Documentation</p><h2>Features to enable only when needed</h2></div>
+  <div>
+    <p>These features are not enabled during standard installation or migration. Configure them after installation or migration, only in environments where they are needed.</p>
+    {{ guideList(site.optionalGuides) }}
+  </div>
+</section>
+
+<section class="wrap row" id="links">
+  <div><p class="kicker">Related information</p><h2>License and upstream Trac</h2></div>
+  <div>
+    <p id="license">{{ site.name }} is distributed under the Modified BSD License. See <a href="https://raw.githubusercontent.com/updateit-co-jp/editroom-tracmoon/refs/heads/main/COPYING" rel="noopener">COPYING</a> for the complete text.</p>
+    <ul class="link-list">
+      <li><a href="https://trac.edgewall.org/" rel="noopener">Upstream Trac (trac.edgewall.org)</a></li>
+      <li><a href="https://trac.edgewall.org/wiki/MailingList" rel="noopener">Upstream Trac mailing list</a></li>
+    </ul>
+  </div>
+</section>
+{% endblock %}
