@@ -22,7 +22,6 @@ from datetime import datetime
 from tempfile import TemporaryFile, mkdtemp
 from uuid import uuid4
 from zipfile import ZipFile, ZIP_DEFLATED
-import errno
 import filecmp
 import hashlib
 import json

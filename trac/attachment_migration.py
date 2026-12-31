@@ -15,7 +15,7 @@ from trac.attachment_storage import (
     decode, estimate_compressed_size, pending_journals, plain_hash,
     preserve_stat, reconcile,
     remove_owned, row_state, set_record, skip_reason, stat_identity,
-    storage_dir, sync_dir)
+    storage_dir)
 from trac.core import TracError
 from trac.util.text import printout
 

@@ -33,8 +33,8 @@ from trac.admin.api import AdminCommandManager, AdminCommandError
 from trac.attachment import Attachment, AttachmentModule
 from trac.attachment_migration import _plain_candidate, convert, recover
 from trac.attachment_storage import (
-    AttachmentCompression, StorageTransition, UPLOAD_PREFIX, pending_journals,
-    exchange_files, plain_hash, row_state, stat_identity, storage_dir)
+    StorageTransition, UPLOAD_PREFIX, estimate_compressed_size,
+    exchange_files, pending_journals, plain_hash, row_state, stat_identity, storage_dir)
 from trac.config import Configuration, ConfigurationError
 from trac.core import TracError
 from trac.db.api import DatabaseManager
@@ -601,6 +601,33 @@ class AttachmentStorageTestCase(unittest.TestCase):
                         .startswith('image/png'))
         noise = random.Random(3).randbytes(100000)
         self.assertIsNone(self._insert('photo.jpg', noise)._stored)
+
+    def test_dry_run_agrees_with_apply_on_the_allocation_unit(self):
+        self._disable()
+        # Smaller, but not by a whole block. Then smaller by many blocks.
+        small = random.Random(5).randbytes(1500) + b'x' * 2000
+        self.assertIsNone(self._insert('small.png', small)._stored)
+        self._insert('large.png')
+        unit = os.statvfs(self.env.attachments_dir).f_frsize \
+               if hasattr(os, 'statvfs') else 0
+        path = self._fetch('small.png').path
+        if unit != 4096 or os.stat(path).st_blocks * 512 != unit:
+            self.skipTest('requires allocation units of 4096 bytes')
+        self._enable()
+        for option in ('--dry-run', '--apply'):
+            with self.subTest(option=option):
+                output = self._command('compress', option)
+                self.assertRegex(output, r"SKIP .*'small\.png'\): "
+                                         r"no size reduction")
+                self.assertRegex(output, r"(CANDIDATE|CONVERTED) "
+                                         r".*'large\.png'\)")
+        # An allocation unit unrelated to the size of the source, e.g. of a
+        # network or a compressing filesystem, says nothing about the result.
+        key = 'wiki', 'Source', 'small.png'
+        with patch('os.fstatvfs', return_value=os.statvfs_result(
+                (1 << 20, 1 << 20) + (0,) * 8)):
+            self.assertLess(estimate_compressed_size(path, key, len(small), 1),
+                            len(small))
 
     def test_incompressible_falls_back_without_generation(self):
         content = random.Random(19).randbytes(100000)

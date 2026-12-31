@@ -390,7 +390,8 @@ def estimate_compressed_size(source_path, key, size, level):
     """Measure compression output in a counting sink, without writing data.
 
     Includes a conservative DB metadata allowance in the acceptance check,
-    but cannot predict filesystem allocation or DB growth.
+    and the allocation unit where it explains the size of the source on disk.
+    Cannot predict the actual filesystem allocation or DB growth.
     """
     class Counter(io.RawIOBase):
         count = 0
@@ -413,6 +414,13 @@ def estimate_compressed_size(source_path, key, size, level):
             copy_hash(source, size, writer)
         if identity(os.lstat(source_path)) != identity(before):
             raise TracError(_("Attachment changed during compression estimate"))
+        blocks = getattr(before, 'st_blocks', None)
+        if blocks is not None and hasattr(os, 'fstatvfs'):
+            # Converting rejects a generation which occupies as many blocks.
+            unit = os.fstatvfs(source.fileno()).f_frsize
+            if unit and blocks * 512 == -(-size // unit) * unit and \
+                    -(-counter.count // unit) * unit >= blocks * 512:
+                return size
     return (counter.count if counter.count + _metadata_overhead(key) < size
             else size)
 
