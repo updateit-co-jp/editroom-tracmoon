@@ -31,10 +31,12 @@ CHUNK = 128 * 1024
 # Cap both encoder window and decoder window; the user's level is a preset,
 # not a request for an unbounded memory allocation.
 WINDOW_LOG = 27
+# PNG, JPEG and GIF are not listed: screenshots often get noticeably smaller,
+# and a file which doesn't is stored uncompressed anyway.
 DEFAULT_IGNORE = (
     '.zst,.zstd,.zip,.gz,.gzip,.tgz,.bz2,.tbz,.tbz2,.xz,.txz,.tzst,'
     '.7z,.rar,.lz4,.lzma,.br,.z,.svgz,.jar,.war,.apk,.epub,.docx,.docm,'
-    '.xlsx,.xlsm,.pptx,.pptm,.odt,.ods,.odp,.jpg,.jpeg,.png,.gif,.webp,'
+    '.xlsx,.xlsm,.pptx,.pptm,.odt,.ods,.odp,.webp,'
     '.avif,.heic,.heif,.mp3,.aac,.m4a,.ogg,.opus,.flac,.mp4,.m4v,.mov,'
     '.webm,.mkv')
 _TOKEN = re.compile(r'[0-9a-f]{32}\Z')

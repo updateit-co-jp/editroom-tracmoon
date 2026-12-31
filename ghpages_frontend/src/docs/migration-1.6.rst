@@ -506,7 +506,7 @@ OS ユーザーが異なる場合は、OS 管理者が新環境側の所有者�
    [attachment]
    compression_enabled = true
    compression_level = 1
-   compression_ignore_extensions = .zst,.zstd,.zip,.gz,.gzip,.tgz,.bz2,.tbz,.tbz2,.xz,.txz,.tzst,.7z,.rar,.lz4,.lzma,.br,.z,.svgz,.jar,.war,.apk,.epub,.docx,.docm,.xlsx,.xlsm,.pptx,.pptm,.odt,.ods,.odp,.jpg,.jpeg,.png,.gif,.webp,.avif,.heic,.heif,.mp3,.aac,.m4a,.ogg,.opus,.flac,.mp4,.m4v,.mov,.webm,.mkv
+   compression_ignore_extensions = .zst,.zstd,.zip,.gz,.gzip,.tgz,.bz2,.tbz,.tbz2,.xz,.txz,.tzst,.7z,.rar,.lz4,.lzma,.br,.z,.svgz,.jar,.war,.apk,.epub,.docx,.docm,.xlsx,.xlsm,.pptx,.pptm,.odt,.ods,.odp,.webp,.avif,.heic,.heif,.mp3,.aac,.m4a,.ogg,.opus,.flac,.mp4,.m4v,.mov,.webm,.mkv
 
 未設定でも有効です。新規添付・同名置換を未圧縮にするには ``compression_enabled = false`` とします。
 無効にしても圧縮済みの添付は読めます。レベルは圧縮率の百分率ではなく整数です。
@@ -519,6 +519,7 @@ OS ユーザーが異なる場合は、OS 管理者が新環境側の所有者�
 除外リストを指定すると既定リストを置き換えます。カンマ区切り・大文字小文字を区別しない末尾一致で、
 例として ``.gz`` は ``archive.tar.GZ`` にも一致します。明示的な空値は「拡張子による除外なし」です。
 除外対象は元の内容を保存し、除外外でも容量が減らない添付は未圧縮のままです。
+PNG・JPEG・GIF は、画面のスクリーンショットなどで容量が減ることがあるため、既定では除外しません。
 設定を保存してサービスを再起動しても、過去の添付を自動で変換したり、設定したレベルで圧縮し直したりはしません。
 
 本家 Trac 1.6.x のファイルを直接圧縮してはいけません。Python 3.14 以上で上記の zstd 検査に

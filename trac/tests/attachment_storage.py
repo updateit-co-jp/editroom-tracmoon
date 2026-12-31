@@ -25,6 +25,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
+import zlib
 
 from compression import zstd
 
@@ -563,7 +564,7 @@ class AttachmentStorageTestCase(unittest.TestCase):
             a = self._insert('ARCHIVE.tar.ZST', encoded)
             self.assertIsNone(a._stored)
             self._assert_payload(a, encoded)
-            self._insert('something.JPG')
+            self._insert('something.WEBP')
             self._insert('presentation.pptx')
         self.env.config.set('attachment', 'compression_ignore_extensions',
                             ' .TaR.gZ, .ZIP, .zip, ,')
@@ -575,6 +576,31 @@ class AttachmentStorageTestCase(unittest.TestCase):
         a = self._insert('text.zip')
         self.assertIsNotNone(a._stored)
         self._assert_payload(self._fetch('ARCHIVE.tar.ZST'), encoded)
+
+    def test_images_are_compressed_by_default_if_smaller(self):
+        def chunk(kind, data):
+            return struct.pack('>I', len(data)) + kind + data + \
+                   struct.pack('>I', zlib.crc32(kind + data))
+
+        # Like a screenshot, saved with little effort: repeated rows.
+        rows = (b'\0' + bytes(range(240)) * 4) * 200
+        png = (b'\x89PNG\r\n\x1a\n' +
+               chunk(b'IHDR', struct.pack('>IIBBBBB', 320, 200, 8, 2, 0, 0, 0)) +
+               chunk(b'IDAT', zlib.compress(rows, 0)) + chunk(b'IEND', b''))
+        for name in ('shot.png', 'shot.JPG', 'shot.jpeg', 'shot.gif'):
+            with self.subTest(name=name):
+                a = self._insert(name, png)
+                self.assertIsNotNone(a._stored)
+                self._assert_payload(self._fetch(name), png)
+        req = self._req('/raw-attachment/wiki/Source/shot.png')
+        module = AttachmentModule(self.env)
+        self.assertTrue(module.match_request(req))
+        self.assertRaises(RequestDone, module.process_request, req)
+        self.assertEqual(png, req.response_sent.getvalue())
+        self.assertTrue(req.headers_sent['Content-Type']
+                        .startswith('image/png'))
+        noise = random.Random(3).randbytes(100000)
+        self.assertIsNone(self._insert('photo.jpg', noise)._stored)
 
     def test_incompressible_falls_back_without_generation(self):
         content = random.Random(19).randbytes(100000)
