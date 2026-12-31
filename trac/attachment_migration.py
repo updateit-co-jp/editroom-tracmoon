@@ -15,7 +15,7 @@ from trac.attachment_storage import (
     decode, estimate_compressed_size, pending_journals, plain_hash,
     preserve_stat, reconcile,
     remove_owned, row_state, set_record, skip_reason, stat_identity,
-    storage_dir)
+    storage_dir, storage_path_exists)
 from trac.core import TracError
 from trac.util.text import printout
 
@@ -189,6 +189,9 @@ def convert(env, reverse, args):
                 logical += a.size
                 physical += old_id[2]
                 if a._stored is not None:
+                    if reverse and storage_path_exists(a.legacy_path):
+                        raise TracError("Legacy attachment path exists; "
+                                        "reconcile before reverse conversion")
                     decode(env, a._stored, a.size)
                     reason = None if reverse else 'already compressed'
                 else:

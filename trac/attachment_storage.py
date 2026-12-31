@@ -610,6 +610,32 @@ def remove_unreferenced(env, path, expected):
     remove_owned(path, expected)
 
 
+def storage_path_exists(path):
+    """Check a proposed storage name without hiding filesystem errors.
+
+    A compressed name still needs to be usable for reverse conversion.
+    lstat may stop at a missing resource directory before inspecting the
+    final component. In that case also check that component on the nearest
+    existing ancestor, without creating a directory or a temporary file.
+    """
+    probe = path
+    while True:
+        try:
+            os.lstat(probe)
+            return probe == path
+        except OSError as exc:
+            if exc.errno == errno.ENAMETOOLONG or \
+                    getattr(exc, 'winerror', None) == 206:
+                raise TracError(_("Attachment storage path is too long. "
+                                  "Shorten the filename or extension.")) from exc
+            if not isinstance(exc, FileNotFoundError):
+                raise
+        parent, name = os.path.split(probe)
+        if os.path.isdir(parent) or parent == os.path.dirname(parent):
+            return False
+        probe = os.path.join(os.path.dirname(parent), name)
+
+
 def stat_identity(path):
     try:
         st = os.lstat(path)
@@ -704,7 +730,7 @@ class StorageTransition:
         self.new_path = new_path
         self.pending_new = pending_new
         if (pending_new is not None or unpublished is not None) and \
-                os.path.lexists(new_path):
+                storage_path_exists(new_path):
             raise TracError(_("Attachment storage path already exists; "
                               "inspect the recovery records"))
         self.inserted = inserted
@@ -979,7 +1005,22 @@ def reconcile(env, journal, apply=False):
             if path == legacy and current is not None and current[2] is None:
                 continue
             check_unreferenced(env, path)
-            actual = stat_identity(path)
+            try:
+                actual = stat_identity(path)
+            except OSError as e:
+                # Older compressed rows could name a plaintext destination
+                # whose basename exceeds NAME_MAX. Only skip that impossible
+                # file after verifying the rolled-back compressed source.
+                # ENAMETOOLONG for the full path alone is not proof.
+                if (e.errno != errno.ENAMETOOLONG or path != new or
+                        path != legacy or outcome != 'rolled back' or
+                        before is None or before[2] is None or
+                        not hasattr(os, 'pathconf')):
+                    raise
+                limit = os.pathconf(os.path.dirname(path), 'PC_NAME_MAX')
+                if 0 < limit < len(os.fsencode(os.path.basename(path))):
+                    continue
+                raise
             # The device number is not stable across a reboot, and a restored
             # backup has other inodes. There, the content is the identity.
             if actual is not None and actual[1:] != tuple(expected[1:]) and \

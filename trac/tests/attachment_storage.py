@@ -557,6 +557,81 @@ class AttachmentStorageTestCase(unittest.TestCase):
             create.assert_called_once_with(prefix='read-',
                                            dir=storage_dir(self.env))
 
+    def _long_storage_names(self):
+        if not hasattr(os, 'pathconf'):
+            self.skipTest('needs the filesystem component limit')
+        limit = os.pathconf(self.env.path, 'PC_NAME_MAX')
+        if not 42 <= limit <= 255:
+            self.skipTest('requires a bounded filesystem component limit')
+        # Trac keeps the ASCII extension after its 40-byte digest. Both
+        # original names fit the filesystem (and a VARCHAR(255) DB key).
+        valid = '資料.' + 'a' * (limit - 41)
+        return valid, valid + 'a'
+
+    def test_legacy_path_limit_on_compressed_add_and_move(self):
+        valid, invalid = self._long_storage_names()
+        a = self._insert(valid)
+        self.assertIsNotNone(a._stored)
+        with self.assertRaisesRegex(TracError, 'too long'):
+            self._insert(invalid)
+        # The destination resource has no attachment directory yet.
+        with self.assertRaisesRegex(TracError, 'too long'):
+            a.move('wiki', 'Destination', invalid)
+        self.assertEqual([valid], [row[0] for row in self.env.db_query(
+            "SELECT filename FROM attachment")])
+        self._command('decompress', '--apply')
+        self._assert_payload(self._fetch(valid))
+
+    def test_reverse_of_preexisting_unrepresentable_name(self):
+        _valid, invalid = self._long_storage_names()
+        a = self._insert()
+        # Earlier versions of this branch could register a compressed row
+        # without ever creating, or checking, its legacy pathname.
+        with self.env.db_transaction as db:
+            for table in ('attachment', 'attachment_storage'):
+                db("UPDATE " + table + " SET filename=%s WHERE filename=%s",
+                   (invalid, a.filename))
+        for mode in ('--dry-run', '--apply'):
+            with self.assertRaises(AdminCommandError):
+                self._command('decompress', mode)
+            self.assertEqual([], pending_journals(self.env))
+        self._disable()
+        original = self._fetch(invalid)
+        with self.assertRaises(TracError):
+            self._fetch(invalid)._replace(original, io.BytesIO(b'x'), 1)
+        self.assertEqual([], pending_journals(self.env))
+        self._assert_payload(original)
+        original.move(new_filename='復旧.txt')
+        self._command('decompress', '--apply')
+        self._assert_payload(self._fetch('復旧.txt'))
+
+    def test_recover_failed_reverse_with_overlong_legacy_basename(self):
+        _valid, invalid = self._long_storage_names()
+        a = self._insert()
+        with self.env.db_transaction as db:
+            for table in ('attachment', 'attachment_storage'):
+                db("UPDATE " + table + " SET filename=%s WHERE filename=%s",
+                   (invalid, a.filename))
+        a = self._fetch(invalid)
+        # Build the journal written by older code, before the OS refused
+        # its attempt to install the plaintext. The DB still owns the zstd.
+        before = a._storage_state()
+        stage, _ = _plain_candidate(a)
+        with patch('trac.attachment_storage.storage_path_exists',
+                   return_value=False):
+            change = StorageTransition(
+                self.env, a.storage_key, before, [*before[:2], None, None, None],
+                a.path, a.legacy_path, pending_new=stage)
+        with self.assertRaises(OSError):
+            change.publish_pending(offline=True)
+        self.assertIn('rolled back', self._command('recover', '--dry-run'))
+        self.assertTrue(os.path.isfile(stage))
+        self.assertTrue(os.path.isfile(change.journal))
+        self.assertIn('rolled back', self._command('recover', '--apply'))
+        self.assertFalse(os.path.lexists(stage))
+        self.assertEqual([], pending_journals(self.env))
+        self._assert_payload(self._fetch(invalid))
+
     def test_ignore_suffixes_and_real_zstd_original(self):
         encoded = zstd.compress(random.Random(7).randbytes(30000))
         with patch('trac.attachment_storage._write_generation',

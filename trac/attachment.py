@@ -36,7 +36,7 @@ from trac.attachment_storage import (
     AttachmentAccessError, AttachmentCompression, Stored, StorageTransition,
     candidate_fits, copy_sized, exchange_files, identity,
     opened_payload, prepared_upload, preserve_access, row_state,
-    set_record, stat_identity, sync_dir)
+    set_record, stat_identity, storage_path_exists, sync_dir)
 from trac.config import BoolOption, IntOption
 from trac.core import *
 from trac.db.api import DatabaseManager
@@ -1865,7 +1865,7 @@ class Attachment(object):
                               'is invalid', att=self.filename, title=new_title))
 
         # A compressed attachment has no file at the destination path.
-        if os.path.exists(new_path) or self.env.db_query("""
+        if storage_path_exists(new_path) or self.env.db_query("""
                 SELECT 1 FROM attachment
                 WHERE type=%s AND id=%s AND filename=%s
                 """, (new_realm, new_id, new_filename)):
@@ -1964,7 +1964,7 @@ class Attachment(object):
         for name in candidates:
             key = self.parent_realm, self.parent_id, name
             path = os.path.join(dir, self._get_hashed_filename(name))
-            if os.path.lexists(path):
+            if storage_path_exists(path):
                 continue
             values = (*key, self.size, to_utimestamp(self.date),
                       self.description, self.author)
