@@ -57,9 +57,10 @@
       <tr><th scope="row">導入方法</th><td>uv と wheel で導入します。ネットワークに接続できない Linux 環境には、依存 wheel を同梱したオフラインバンドルを使えます。</td></tr>
       <tr><th scope="row">本家からの移行</th><td>本家 Trac 1.6.x のデータを、<a href="migration-1.6.html">リハーサルと切り戻しの手順つき</a>で移せます。</td></tr>
       <tr><th scope="row">表示と編集</th><td>ダークモード、Markdown でのチケットコメント編集、コメントへの画像の貼り付けに対応しています。</td></tr>
+      <tr><th scope="row">添付の圧縮</th><td>新しい添付ファイルを zstd で可逆圧縮して保存し、容量を抑えます。<a href="install.html#attachment-storage">設定で無効</a>にもできます。既存の添付は自動では変換せず、<a href="upgrade.html#attachment-migration">管理コマンドで変換</a>します。</td></tr>
       <tr><th scope="row">MCP</th><td>Trac の権限に従う読み取り専用の MCP サーバーを使えます。既定では無効で、<a href="mcp.html">必要な環境だけで有効</a>にします。</td></tr>
       <tr><th scope="row">SVN 自動追記</th><td>コミットの先頭に書いたチケット番号を使い、<a href="svn-ticket-comments.html">リビジョンをチケットのコメントに追記</a>できます。</td></tr>
-      <tr><th scope="row">動作環境</th><td>添付圧縮を含む版は、標準の <code>compression.zstd</code> を備えた Python 3.14 以上が必要です。<a href="install.html#attachment-storage">設定</a>と<a href="upgrade.html#attachment-migration">既存添付の移行手順</a>は、ダウンロードする版のリリースノートとあわせて確認してください。</td></tr>
+      <tr><th scope="row">動作環境</th><td>標準の <code>compression.zstd</code> を備えた Python 3.14 以上が必要です。Python 3.13 以前では動きません。</td></tr>
     </tbody>
   </table>
 </section>
@@ -74,12 +75,12 @@
       <tbody>
         <tr>
           <td>wheel（{{ rel.kind }}）</td>
-          <td><code>{{ rel.tag }}</code></td>
+          <td><code>{{ rel.version }}</code></td>
           <td><a href="{{ assetUrl }}trac-{{ rel.version }}-py3-none-any.whl" rel="noopener">wheel をダウンロード</a></td>
         </tr>
         <tr>
           <td>オフラインバンドル（Linux / CPython 3.14）</td>
-          <td><code>{{ rel.tag }}</code></td>
+          <td><code>{{ rel.version }}</code></td>
           <td><a href="{{ assetUrl }}trac-bundle-{{ rel.version }}-linux-cp314.zip" rel="noopener">ZIP をダウンロード</a></td>
         </tr>
         <tr>
@@ -90,25 +91,27 @@
       </tbody>
     </table>
     <p class="fine">公開日は {{ rel.date }}、wheel の版は {{ rel.version }} です。</p>
+    <p class="fine">以前の版から更新する場合は、Python 3.14 以上への切り替えと、全環境での <code>trac-admin &lt;環境&gt; upgrade</code> が必要です。先に<a href="upgrade.html">アップグレード手順</a>を確認し、DB とファイルを一組でバックアップしてください。</p>
   </div>
 </section>
 
 <section class="wrap row" id="news">
-  <div><p class="kicker">{{ rel.tag }}</p><h2>今回の{{ rel.kind }}の主な内容</h2></div>
+  <div><p class="kicker">{{ rel.tag }}</p><h2>{{ rel.version }} の主な内容</h2></div>
   <div>
     <ul class="plain-list">
       <li>添付ファイルを zstd で可逆圧縮して保存し、既存の添付を変換・復旧する管理コマンドを追加</li>
-      <li>新規チケットの保存前の添付画像プレビューと、画像タグに使う添付画像の一覧選択に対応</li>
-      <li>依存 wheel を同梱したオフラインバンドルで、ネットワークに接続できない Linux 環境への導入に対応</li>
       <li>ダークモード、Markdown でのチケットコメント編集、コメントへの画像貼り付けに対応</li>
+      <li>新規チケットの保存前の添付画像プレビューと、画像タグに使う添付画像の一覧選択に対応</li>
       <li>Trac の権限に従う MCP サーバーと、SVN コミットをチケットへ自動追記する機能を追加</li>
-      <li>書式ボタンの Tab 順、添付・ソースの行番号やリビジョン列、ソース一覧の Enter 操作など、キーボード操作を改善</li>
+      <li>依存 wheel を同梱したオフラインバンドルで、ネットワークに接続できない Linux 環境への導入に対応</li>
+      <li>docutils 0.23.1 以上を必須とし、reStructuredText の画像の代替テキストによる XSS（CVE-2026-144966）を防止</li>
+      <li>添付の差し替え・保存の失敗や DB のロールバックで、添付が失われたり DB の記録だけが残ったりする問題を修正</li>
       <li>SQLite のバックアップ・hotcopy に WAL の確定済み更新を含め、<code>convert_db</code> は既存ファイルを上書きしないように変更</li>
-      <li>添付の差し替え・保存失敗時に、成功扱いや DB だけが残る状態を防止</li>
       <li>チケットのコメント追加で期限・日時が変わる問題、一括編集の不要な通知、検索・タイムライン・SQL レポートのページ移動や出力の不具合を修正</li>
+      <li>書式ボタンの Tab 順、添付・ソースの行番号やリビジョン列、ソース一覧の Enter 操作など、キーボード操作を改善</li>
       <li>SVN の一覧・履歴、MCP のコメント一覧、Wiki 履歴・ページ一覧の性能改善</li>
     </ul>
-    <p class="fine"><a href="{{ tagUrl }}" rel="noopener">{{ rel.kind }}のリリースページ ↗</a></p>
+    <p class="fine"><a href="{{ tagUrl }}" rel="noopener">変更点と注意事項をリリースページで見る ↗</a></p>
   </div>
 </section>
 

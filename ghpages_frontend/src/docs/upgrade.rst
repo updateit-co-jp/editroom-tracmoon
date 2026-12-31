@@ -13,12 +13,23 @@ uv で運用している Trac を配布 wheel で更新する手順です。
   更新先の wheel とリリースノートを取得します。戻すときに備えて旧 wheel と依存パッケージも確保します。
 - `UPGRADE.rst（英語の原文） <https://github.com/updateit-co-jp/editroom-tracmoon/blob/main/UPGRADE.rst>`__ の
   ``pip`` の手順は、このフォークの運用対象外です。この手順書の ``uv pip`` と ``uv run --no-project`` を使ってください。
-- 添付圧縮を含む版には標準の ``compression.zstd`` が利用できる Python 3.14 以上が必要です。Python 3.13 の仮想環境は引き継げません。この手順では uv 管理の Python 3.14 を使います。
+- trac moon 1.8.0 以降には、標準の ``compression.zstd`` が利用できる Python 3.14 以上が必要です。Python 3.13 の仮想環境は引き継げません。この手順では uv 管理の Python 3.14 を使います。
   更新時に Python も切り替える場合は、事前に別の作業ディレクトリに Python 3.14 の仮想環境を
   用意し、新しい wheel と必要な依存パッケージを入れてください。
 - プラグイン、データベースドライバー、Subversion の Python バインディングを使っている場合は、
   更新先の Trac と Python で動作する組み合わせを確認します。
   本番のバックアップを復元した検証環境で、更新と復旧を試してから作業します。
+- jQuery と jQuery UI は同梱していません。``jQuery`` や ``$`` を使うプラグインと ``site_head.html`` は、
+  標準の DOM 関数などに書き換えてください。詳細は
+  `RELEASE-1.8.rst（英語） <https://github.com/updateit-co-jp/editroom-tracmoon/blob/v1.8.0.release/RELEASE-1.8.rst>`__ を参照してください。
+- docutils を導入している環境では、docutils を 0.23.1 以上に更新してください。古い版には、reStructuredText の
+  画像の代替テキストによる XSS（CVE-2026-144966）があります。Trac を ``rest`` オプションなしで更新しても、
+  導入済みの docutils は更新されません。Trac の更新後に
+  ``uv pip install --python .venv/bin/python --upgrade "docutils>=0.23.1"`` を実行します。
+- ``tracd`` の Digest 認証を使い、リバースプロキシが公開 URL のパスの先頭部分を取り除いて転送している場合は、
+  ``tracd`` の起動引数に ``--digest-public-url`` を追加してください。設定しないと、更新後にログインできません。
+  たとえば ``https://trac.example.org/trac/login`` を ``/login`` に転送している場合は、
+  ``--digest-public-url=https://trac.example.org/trac`` を指定します。
 
 - 外部 SMTP サーバーで認証する場合は ``[notification] use_tls = true`` が必要です。
   SMTP サーバーが STARTTLS に対応していることを確認してください。
@@ -131,7 +142,7 @@ MySQL で v46 から v47 への更新を中断した場合は、書込みを止�
 ---------------------------------------
 
 設定対象は各プロジェクトの ``conf/trac.ini`` の既存の ``[attachment]`` セクションです。
-この例は既定値です。リリースノートで添付圧縮の対応版か確認してから使用してください。
+trac moon 1.8.0 以降で使用できます。この例は既定値です。
 変換・逆変換・復旧の管理コマンドも、必ず Trac サービスと同じ OS ユーザーで実行します。
 保存用ディレクトリはそのユーザーのみがアクセスできるように作成されます。
 
