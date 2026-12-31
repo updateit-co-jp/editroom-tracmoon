@@ -122,4 +122,5 @@ PY
 # Even without extras, Trac must provide the named time zones that existing
 # environments have in trac.ini. Check the installed base wheel.
 "$check_venv/bin/python" -I "$src/contrib/check-named-timezone.py"
+"$check_venv/bin/python" -I "$src/contrib/check-attachment-storage.py"
 echo "PASS py$pyver (work dir: $work)"

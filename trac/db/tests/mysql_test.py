@@ -14,6 +14,7 @@
 import itertools
 import unittest
 
+from trac.core import TracError
 from trac.db.api import DatabaseManager, get_column_names
 from trac.db.mysql_backend import MySQLConnector
 from trac.db.schema import Table, Column, Index
@@ -205,11 +206,61 @@ class MySQLConnectionTestCase(unittest.TestCase):
         self.assertEqual([('42', 1), ('42', 1), ('43', 0), ('43', 0)], rows)
 
 
+class MySQLAttachmentStorageUpgradeTestCase(unittest.TestCase):
+
+    def setUp(self):
+        self.env = EnvironmentStub()
+        self.manager = DatabaseManager(self.env)
+        self.manager.set_database_version(46)
+        self.expected = self.schema_sql()
+
+    def tearDown(self):
+        self.env.reset_db()
+
+    def schema_sql(self):
+        with self.env.db_query as db:
+            cursor = db.cursor()
+            cursor.execute("SHOW CREATE TABLE attachment_storage")
+            return cursor.fetchone()[1]
+
+    def assert_retry_succeeds(self):
+        self.manager.upgrade(47)
+        self.assertEqual(47, self.manager.get_database_version())
+        self.assertEqual(self.expected, self.schema_sql())
+
+    def test_retry_after_index_creation(self):
+        self.assert_retry_succeeds()
+
+    def test_retry_after_table_creation(self):
+        self.env.db_transaction("DROP INDEX attachment_storage_generation_idx"
+                                " ON attachment_storage")
+        self.assert_retry_succeeds()
+
+    def test_refuse_unexpected_schema(self):
+        self.env.db_transaction("ALTER TABLE attachment_storage"
+                                " ADD COLUMN unexpected INT")
+        before = self.schema_sql()
+        with self.assertRaisesRegex(TracError, 'Unexpected.*schema'):
+            self.manager.upgrade(47)
+        self.assertEqual(46, self.manager.get_database_version())
+        self.assertEqual(before, self.schema_sql())
+
+    def test_refuse_unexpected_rows(self):
+        self.env.db_transaction("INSERT INTO attachment_storage"
+                                " (type,id,filename) VALUES ('w','x','y')")
+        with self.assertRaisesRegex(TracError, 'Unexpected rows'):
+            self.manager.upgrade(47)
+        self.assertEqual(46, self.manager.get_database_version())
+        self.assertEqual([('w', 'x', 'y')], self.env.db_query(
+            "SELECT type,id,filename FROM attachment_storage"))
+
+
 def test_suite():
     suite = unittest.TestSuite()
     suite.addTest(makeSuite(MySQLTableAlterationSQLTest))
     if get_dburi().startswith('mysql:'):
         suite.addTest(makeSuite(MySQLConnectionTestCase))
+        suite.addTest(makeSuite(MySQLAttachmentStorageUpgradeTestCase))
     return suite
 
 

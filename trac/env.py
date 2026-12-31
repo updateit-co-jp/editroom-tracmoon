@@ -17,14 +17,17 @@
 
 """Trac Environment model and related APIs."""
 
+from collections import deque
 from contextlib import closing, contextmanager
 import hashlib
 import os.path
+import re
 import setuptools
 import shutil
 import sys
 import time
-from configparser import RawConfigParser
+from configparser import Error as ConfigParserError, RawConfigParser
+from pathlib import Path
 from subprocess import PIPE, Popen
 from tempfile import mkdtemp
 from urllib.parse import urlsplit
@@ -258,6 +261,10 @@ class Environment(Component, ComponentManager):
                              populated with default data and Wiki pages
                              when created.
         """
+        # zstd support is optional in CPython builds. Fail before creating
+        # or modifying an environment when the required codec is unavailable.
+        from trac.attachment_storage import require_zstd
+        require_zstd()
         ComponentManager.__init__(self)
 
         self.path = os.path.normpath(os.path.normcase(path))
@@ -1129,7 +1136,9 @@ class EnvironmentAdmin(Component):
         # The live main file alone may miss committed changes in the WAL.
         root = os.path.realpath(self.env.path)
         resolved = os.path.realpath(db_path)
-        paths = {os.path.normpath(db_path)}
+        # Even an external DB may appear in the tree under a junction. Its
+        # real basename can differ from the configured file symlink.
+        paths = {os.path.normpath(db_path), resolved}
         relative = None
         if is_path_below(resolved, root):
             relative = os.path.relpath(resolved, root)
@@ -1141,13 +1150,96 @@ class EnvironmentAdmin(Component):
 
         # copytree preserves symlinks. Never write the snapshot through a
         # copied link or through a relative path outside of the backup.
-        if relative is None or not is_path_below(db_path, self.env.path) or \
-                os.path.relpath(db_path, self.env.path) != relative:
-            raise AdminCommandError(_(
-                "Hotcopy requires a regular SQLite database inside the "
-                "environment. Back up the database separately and use "
-                "--no-database."))
-        return skip, relative
+        if relative is not None and is_path_below(db_path, self.env.path):
+            configured = os.path.relpath(db_path, self.env.path)
+            if configured == relative:
+                return skip, relative
+            if os.path.normcase(configured) == os.path.normcase(relative):
+                # Windows realpath returns the spelling on disk. Accept an
+                # ordinary path, but not a link to a case-only variant in a
+                # directory with case sensitivity enabled.
+                entry = Path(self.env.path)
+                for part in Path(configured).parts:
+                    entry /= part
+                    if entry.is_symlink() or entry.is_junction():
+                        break
+                else:
+                    return skip, relative
+        raise AdminCommandError(_(
+            "Hotcopy requires a regular SQLite database inside the "
+            "environment. Back up the database separately and use "
+            "--no-database."))
+
+    @staticmethod
+    def _hotcopy_unresolved_links(env_path):
+        """List the links in the attachment tree of a copied environment
+        which don't lead to data *within that copy*.
+
+        copytree preserves links, not their referents. In particular an
+        absolute link to the live environment is not independent of it.
+        """
+        root = Path(env_path).resolve()
+        unresolved = []
+
+        def resolve_link(path):
+            """Return the target, or `None` if it isn't in the copy."""
+            parts = deque((path.name,))
+            parent = path.parent
+            hops = 0
+            while parts:
+                part = parts.popleft()
+                if part == '..':
+                    if parent == root:
+                        return None
+                    parent = parent.parent
+                    continue
+                target = parent / part
+                if target.is_junction():
+                    return None  # Junctions name an absolute target.
+                if target.is_symlink():
+                    hops += 1
+                    link = target.readlink()
+                    if link.anchor or hops > 40:
+                        return None
+                    # Keep ".." in order: a previous component can be a link.
+                    parts.extendleft(reversed(link.parts))
+                else:
+                    parent = target
+            # A missing component followed by '..' must not turn a
+            # dangling link into an apparently valid target.
+            return parent if path.exists() else None
+
+        directory = root
+        for name in ('files', 'attachments'):
+            path = directory / name
+            if path.is_symlink() or path.is_junction():
+                directory = resolve_link(path)
+                if directory is None:
+                    return [path]
+            elif path.exists():
+                directory = path
+            else:
+                return []  # No attachments directory in a fresh environment.
+        todo = [directory]
+        seen = set()
+        while todo:
+            directory = todo.pop()
+            if directory in seen:
+                continue
+            seen.add(directory)
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    path = Path(entry.path)
+                    if entry.is_symlink() or entry.is_junction():
+                        target = resolve_link(path)
+                        if target is None or target == directory or \
+                                target in directory.parents:
+                            unresolved.append(path)
+                        elif target.is_dir():
+                            todo.append(target)
+                    elif entry.is_dir(follow_symlinks=False):
+                        todo.append(path)
+        return sorted(unresolved)
 
     def _do_hotcopy(self, dest, no_db=None):
         if no_db not in (None, '--no-database'):
@@ -1158,34 +1250,215 @@ class EnvironmentAdmin(Component):
             raise TracError(_("hotcopy can't overwrite existing '%(dest)s'",
                               dest=path_to_unicode(dest)))
 
+        # A destination under an existing child directory would be visited
+        # by copytree as part of the source, while holding the DB writer lock.
+        # Resolve links before starting the transaction or creating files.
+        # Directories which are yet to be created in the environment itself
+        # are safe: copytree lists the environment before creating them.
+        root = os.path.realpath(self.env.path)
+        parent = os.path.dirname(os.path.realpath(dest))
+        top = None
+        nested_error = _("The hotcopy destination must be outside the "
+                         "source environment.")
+        if is_path_below(parent, root):
+            top = os.path.relpath(parent, root).split(os.sep)[0]
+            if top == os.curdir:
+                top = None  # Direct child of the environment.
+            elif os.path.lexists(os.path.join(root, top)):
+                raise AdminCommandError(nested_error)
+
         printout(_("Hotcopying %(src)s to %(dst)s ...",
                    src=path_to_unicode(self.env.path),
                    dst=path_to_unicode(dest)))
-        prefix = self.env.config.get('trac', 'database').split(':', 1)[0]
+        connection_uri = DatabaseManager(self.env).connection_uri
+        prefix = connection_uri.split(':', 1)[0]
         skip = []
         sqlite_path = None
         if prefix == 'sqlite':
             skip, sqlite_path = self._sqlite_hotcopy_paths(no_db)
 
-        # Bogus statement to lock the database while copying files
-        with self.env.db_transaction as db:
-            db("UPDATE " + db.quote('system') +
-               " SET name=NULL WHERE name IS NULL")
+        # Matching private scratch is never referenced by a committed row
+        # or a recovery journal. It may appear or disappear while we copy.
+        from trac.attachment_storage import READ_PREFIX, UPLOAD_PREFIX, \
+                                            pending_journals
+        attachroot = os.fsencode(self.env.attachments_dir)
+        upload_prefix = os.fsencode(UPLOAD_PREFIX)
+        read_prefix = os.fsencode(READ_PREFIX)
+
+        # Recognise both earlier formats too: after an interrupted upload,
+        # its private scratch may outlive the process which created it.
+        raw_upload = re.compile(
+            re.escape(upload_prefix) + rb'(?:'
+            rb'([0-9a-f]{12})[0-9a-f]{15}|'
+            rb'([0-9a-f]{20})[0-9a-f]{12}|'
+            rb'[0-9a-f]{32}-([0-9a-f]{40}))')
+        unknown_uploads = []
+
+        def skip_upload(path):
+            name = os.path.basename(path)
+            if not name.startswith(upload_prefix):
+                return False
+            # The environment itself can be opened through a symbolic link.
+            parent = os.path.normcase(os.path.realpath(os.path.dirname(path)))
+            if is_path_below(parent, attachroot):
+                parts = os.path.relpath(parent, attachroot).split(
+                    os.fsencode(os.sep))
+                if (parts == [b'.zstd-storage'] or len(parts) == 3 and
+                        len(parts[2]) == 40 and parts[1] == parts[2][:3]):
+                    return True
+            # A realm, hash bucket, or resource directory may itself be a
+            # link. Identify the real resource directory, not just the
+            # basename: unrelated files elsewhere must remain in the copy.
+            # Only inspect one hash bucket per realm, not all resources or
+            # attachment rows; the first upload for a resource has no
+            # committed row yet.
+            m = raw_upload.fullmatch(name)
+            if m:
+                resource = m[m.lastindex]  # Its resource hash prefix.
+                try:
+                    for realm in os.listdir(attachroot):
+                        bucket = os.path.join(attachroot, realm, resource[:3])
+                        try:
+                            entries = os.listdir(bucket)
+                        except (FileNotFoundError, NotADirectoryError):
+                            continue
+                        for entry in entries:
+                            if entry.startswith(resource) and \
+                                    os.path.normcase(os.path.realpath(
+                                        os.path.join(bucket, entry))) == parent:
+                                return True
+                except FileNotFoundError:
+                    return False
+                except OSError:
+                    unknown_uploads.append(os.fsdecode(path))
+                    return True
+            return False
+
+        def inspect_journals():
+            # A store reached through a symbolic link which leaves the
+            # environment is not part of this snapshot. Do not list its
+            # recovery directory; the rest can still be saved. The files
+            # below a directory junction are copied, so do inspect those.
+            root = os.path.realpath(self.env.path)
+            source = self.env.path
+            for part in ('files', 'attachments'):
+                source = os.path.join(source, part)
+                if os.path.islink(source) and \
+                        not is_path_below(os.path.realpath(source), root):
+                    return set(), _("attachment files are outside the "
+                                    "environment")
             try:
-                copytree(self.env.path, dest, symlinks=1, skip=skip)
+                return set(pending_journals(self.env)), None
+            except (OSError, TracError) as e:
+                # An unreadable or unsupported attachment store is not a
+                # reason to lose the database backup too. Never call the
+                # resulting copy complete, even if its links are portable.
+                return set(), e
+
+        # Unlike symbolic links, directory junctions look like directories
+        # to copytree, which copies the files of their targets. That makes
+        # the copy independent, also of another volume. Only omit those
+        # which lead back to a directory being copied, or to the copy.
+        skipped_junctions = []
+
+        destination = os.path.realpath(os.fsencode(dest))
+
+        def is_cyclic(path):
+            target = os.path.realpath(path)
+            if (is_path_below(destination, target) or
+                    is_path_below(target, destination)):
+                return True
+            root = os.path.normpath(os.fsencode(self.env.path))
+            parent = os.path.normpath(path)
+            while parent != root:
+                parent = os.path.dirname(parent)
+                if is_path_below(os.path.realpath(parent), target):
+                    return True
+            return False
+
+        # The lexical skip list handles the normal tree, but copying the
+        # contents of a junction can reach the same live SQLite directory
+        # under another name. Compare canonical parents only for matching
+        # basenames, leaving ordinary attachment traversal inexpensive.
+        def canonical_entry(path):
+            parent, name = os.path.split(path)
+            return os.path.normcase(os.path.join(os.path.realpath(parent), name))
+
+        sqlite_skip = {canonical_entry(os.fsencode(p)) for p in skip}
+        sqlite_names = {os.path.basename(p) for p in sqlite_skip}
+
+        def is_read_scratch(path):
+            # The decompressed content of an attachment being viewed. Readers
+            # are not blocked by the database lock.
+            parent, name = os.path.split(path)
+            return name.startswith(read_prefix) and \
+                os.path.normcase(os.path.realpath(parent)) == \
+                os.path.join(attachroot, b'.zstd-storage')
+
+        def skip_entry(path):
+            if os.path.isjunction(path) and is_cyclic(path):
+                skipped_junctions.append(os.fsdecode(path))
+                return True
+            name = os.path.normcase(os.path.basename(path))
+            if name in sqlite_names and canonical_entry(path) in sqlite_skip:
+                return True
+            return is_read_scratch(path) or skip_upload(path)
+
+        @contextmanager
+        def lock_for_copy():
+            deadline = time.monotonic() + 5
+            while True:
+                with self.env.db_transaction as db:
+                    db("UPDATE " + db.quote('system') +
+                       " SET name=NULL WHERE name IS NULL")
+                    pending, error = inspect_journals()
+                    if not pending or time.monotonic() >= deadline:
+                        if pending:
+                            printerr(_("Attachment recovery is pending. It is "
+                                       "included in the copy; run attachment "
+                                       "recover --dry-run to inspect it."))
+                        yield error
+                        return
+                # Wait *without* SQLite's writer lock. Then re-acquire the
+                # lock and recheck, including any intervening new journals.
+                while pending and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                    current, _error = inspect_journals()
+                    pending.intersection_update(current)
+
+        with lock_for_copy() as journal_error:
+            if journal_error is not None:
+                printerr(_("Attachment recovery records could not be "
+                           "checked in %(path)s: %(error)s. This backup "
+                           "is incomplete.", path=self.env.attachments_dir,
+                           error=str(journal_error)))
+            # A competing backup can create the previously absent parent
+            # while we wait for the DB lock. Validate the very listing
+            # that copytree will traverse, before it creates the destination.
+            entries = None
+            if top is not None:
+                entries = os.listdir(os.fsencode(self.env.path))
+                if (os.fsencode(os.path.normcase(top)) in
+                        map(os.path.normcase, entries) or
+                        os.path.lexists(os.path.join(root, top))):
+                    raise AdminCommandError(nested_error)
+            try:
+                copytree(self.env.path, dest, symlinks=1, skip=skip,
+                         skip_if=skip_entry, root_entries=entries)
             except shutil.Error as e:
                 retval = 1
                 printerr(_("The following errors happened while copying "
                            "the environment:"))
                 for src, dst, err in e.args[0]:
+                    src = path_to_unicode(src)
                     if src in err:
                         printerr('  %s' % err)
                     else:
-                        printerr("  %s: '%s'" % (err, path_to_unicode(src)))
+                        printerr("  %s: '%s'" % (err, src))
             else:
                 retval = 0
 
-            if sqlite_path and not retval:
+            if sqlite_path:
                 target = os.path.join(dest, sqlite_path)
                 if not is_path_below(os.path.realpath(target),
                                      os.path.realpath(dest)):
@@ -1194,12 +1467,111 @@ class EnvironmentAdmin(Component):
                 self.env.backup(target)
             elif prefix != 'sqlite' and not no_db:
                 printout(_("Backing up database ..."))
-                sql_backup = os.path.join(dest, 'db',
-                                          '%s-db-backup.sql' % prefix)
-                self.env.backup(sql_backup)
+                if not self._hotcopy_database_dump(dest, prefix):
+                    retval = 1
+
+        # Read the copied configuration only after releasing the live DB lock.
+        if sqlite_path and not self._hotcopy_uses_sqlite_snapshot(dest, target):
+            retval = 1
+            printerr(_("SQLite snapshot saved at %(path)s. Before "
+                       "opening the copy, set [trac] database in its "
+                       "own local configuration to this snapshot using "
+                       "an environment-relative path; keep the URI "
+                       "options. The copied setting can open the "
+                       "source database.", path=target))
+
+        # An independent problem elsewhere in the copy must not suppress
+        # the instructions for these links. No live database lock is held.
+        try:
+            unresolved = self._hotcopy_unresolved_links(dest)
+        except OSError as e:
+            retval = 1
+            printerr(_("Could not check all attachment links in the copy: "
+                       "%(error)s", error=str(e)))
+        else:
+            if unresolved:
+                retval = 1
+                printerr(_("These attachment paths are not independent of "
+                           "the copy. Back up their targets separately and "
+                           "redirect the links before using the copy:"))
+                for path in unresolved:
+                    printerr('  %s' % path)
+
+        if unknown_uploads:
+            retval = 1
+            printerr(_("These possible temporary attachment files could "
+                       "not be identified and were not copied:"))
+            for path in sorted(unknown_uploads):
+                printerr('  %s' % path)
+
+        if skipped_junctions:
+            retval = 1
+            printerr(_("These directory junctions lead back to the "
+                       "environment or to the copy, and were not copied:"))
+            for path in sorted(skipped_junctions):
+                printerr('  %s' % path)
 
         printout(_("Hotcopy done."))
-        return retval
+        return 1 if journal_error is not None else retval
+
+    @staticmethod
+    def _hotcopy_uses_sqlite_snapshot(dest, target):
+        # Relative [inherit] paths can resolve to a different configuration
+        # after copying. Read the effective setting *there*. Never open the
+        # copied Environment or connect to the configured database to test it.
+        try:
+            conf = os.path.realpath(os.path.join(dest, 'conf'))
+            config = Configuration(os.path.join(conf, 'trac.ini'))
+            if not config.exists:
+                return False
+            uri = config.get('trac', 'database')
+            if not uri.startswith('sqlite:'):
+                return False
+            configured = parse_connection_uri(uri)[1]['path']
+            return (configured != ':memory:' and not os.path.isabs(configured)
+                    and os.path.normcase(os.path.realpath(
+                        os.path.join(dest, configured))) ==
+                    os.path.normcase(os.path.realpath(target)))
+        except (ConfigParserError, OSError, RecursionError, TracError, ValueError):
+            # A broken or cyclic copied configuration isn't usable. Keep the
+            # snapshot and don't print parser errors (they can contain secrets).
+            return False
+
+    def _hotcopy_database_dump(self, dest, prefix):
+        # A connector may append a suffix (PostgreSQL writes .sql.gz).
+        # Never hand the dumper a path through a link copied from the live
+        # tree: create the dump privately, then use its actual filename.
+        root = Path(dest).resolve()
+        stage = Path(mkdtemp(prefix='hotcopy-db-', dir=root))
+        keep = False
+        try:
+            dumped = Path(self.env.backup(str(stage / ('%s-db-backup.sql'
+                                                       % prefix))))
+            if dumped.parent != stage or dumped.is_symlink() or not \
+                    dumped.is_file():
+                raise AdminCommandError(_("Unexpected database dump output."))
+            # pg_dump and mysqldump may create a world-readable file under
+            # a typical umask. Keep the dump private when it leaves stage.
+            if os.name != 'nt':
+                dumped.chmod(0o600)
+            keep = True
+            target = root / 'db' / dumped.name
+            try:
+                if not target.is_symlink() and target.resolve().is_relative_to(
+                        root) and (not target.exists() or target.is_file()):
+                    target.parent.mkdir(exist_ok=True)
+                    os.replace(dumped, target)
+                    keep = False
+                    return True
+            except OSError as e:
+                printerr(_("Could not install the database dump: %(error)s",
+                           error=str(e)))
+            printerr(_("Database dump kept separately in the copy at "
+                       "%(path)s; use this file when restoring.", path=dumped))
+            return False
+        finally:
+            if not keep:
+                shutil.rmtree(stage)
 
     def _do_upgrade(self, no_backup=None):
         if no_backup not in (None, '-b', '--no-backup'):

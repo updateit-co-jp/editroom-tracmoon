@@ -10,7 +10,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "Trac"
-requires-python = ">=3.13"
+requires-python = ">=3.14"
 dynamic = [
     "version",
     "description",

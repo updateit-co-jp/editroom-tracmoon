@@ -232,6 +232,7 @@ Trac は Subversion のリポジトリを直接読むためです。
    uv python install 3.14
    uv python find 3.14 --managed-python
    uv venv --no-project --python 3.14 --managed-python .venv
+   .venv/bin/python -I -c "from compression import zstd; assert zstd.decompress(zstd.compress(b'trac')) == b'trac'"
    uv pip install --python .venv/bin/python /home/trac/udi-custom-trac/"trac-X.Y.Z-py3-none-any.whl[markdown]" Babel passlib
    uv pip check --python .venv/bin/python
    uv run --no-project trac-admin --version
@@ -344,8 +345,12 @@ API 連携など、対象環境に書き込む経路を止めます。
 リポジトリのキャッシュと実際のリビジョンが合わず、変更履歴の表示で同期エラーになります。
 
 旧環境の OS ユーザーで、手順 1 の変数を設定したシェルから次を実行します。
-``hotcopy`` の行き先には、まだ存在しないディレクトリを指定してください。
-稼働中の SQLite や Subversion を、整合した状態でコピーする方法です。
+``hotcopy`` の行き先には、元の Trac 環境の外にある、まだ存在しないディレクトリを指定してください。
+リンクを経由する場合も、コピー先の実体が元の環境内にないことを確認します。
+MySQL/InnoDB ではダンプが ``hotcopy`` のロックを待つことがあるため、下の ``hotcopy`` コマンドの末尾に
+``--no-database`` を付けてファイルを取得します。DB は下記の ``mysqldump`` 例で別途取得し、
+両方の完了まで全書込みとスキーマ変更を停止します。
+
 
 .. code-block:: sh
 
@@ -363,6 +368,9 @@ API 連携など、対象環境に書き込む経路を止めます。
 - **SQLite** で DB が環境内にある場合、通常はこのコピーに DB ファイルも含まれます。
   ``[trac] database`` に絶対パスを指定した場合や環境外へのシンボリックリンクがある場合は、
   書き込み停止中に実ファイルも別途保存します。
+- **添付の保存先がシンボリックリンクの場合**、旧版の ``hotcopy`` が成功しても、コピーに実データが
+  含まれるとは限りません。全書込みの停止中に添付の実ディレクトリも保存し、移行先に独立して復元します。
+  移行先でリンクの参照先を確認し、本番の実体を共有したまま起動・変換・復旧しないでください。
 - **PostgreSQL / MySQL** では Trac のバックアップ結果を確認し、復元に使う DB のダンプを確保します。
   DB 管理者がダンプを別途取得する例は下にあります。クライアントツールと接続設定を用意してください。
 - 環境外の htpasswd・htdigest、共有設定、継承したテンプレートやプラグイン、リポジトリとフック、
@@ -385,7 +393,7 @@ MySQL での取得・復元例です。移行先に元の文字セットと照�
 
 .. code-block:: sh
 
-   mysqldump -h old-db -u trac -p --single-transaction trac_old > "$backup_dir/project.mysql.sql"
+   mysqldump -h old-db -u trac -p --single-transaction --skip-lock-tables trac_old > "$backup_dir/project.mysql.sql"
    mysql -h new-db -u trac -p trac_new < /path/to/project.mysql.sql
 
 各コマンドの終了ステータスと出力を確認します。利用中の DB のバージョンに対応した手順は
@@ -484,6 +492,60 @@ OS ユーザーが異なる場合は、OS 管理者が新環境側の所有者�
 - リポジトリのキャッシュ再同期が必要な場合は、パスと読み取り権限を確認してから
   ``uv run --no-project trac-admin "$REH/projects/<project>" repository resync <リポジトリ名>`` を実行します。
   リビジョン数が多いと時間がかかります。
+
+移行先プロジェクトの添付保存
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+設定対象は各プロジェクトの ``conf/trac.ini`` の既存の ``[attachment]`` セクションです。
+この例は既定値です。リリースノートで添付圧縮の対応版か確認してから使用してください。
+変換・逆変換・復旧の管理コマンドも、必ず Trac サービスと同じ OS ユーザーで実行します。
+保存用ディレクトリはそのユーザーのみがアクセスできるように作成されます。
+
+.. code-block:: ini
+
+   [attachment]
+   compression_enabled = true
+   compression_level = 1
+   compression_ignore_extensions = .zst,.zstd,.zip,.gz,.gzip,.tgz,.bz2,.tbz,.tbz2,.xz,.txz,.tzst,.7z,.rar,.lz4,.lzma,.br,.z,.svgz,.jar,.war,.apk,.epub,.docx,.docm,.xlsx,.xlsm,.pptx,.pptm,.odt,.ods,.odp,.webp,.avif,.heic,.heif,.mp3,.aac,.m4a,.ogg,.opus,.flac,.mp4,.m4v,.mov,.webm,.mkv
+
+未設定でも有効です。新規添付・同名置換を未圧縮にするには ``compression_enabled = false`` とします。
+無効にしても圧縮済みの添付は読めます。レベルは圧縮率の百分率ではなく整数です。
+独自プラグイン等が ``Attachment.path`` を直接開く、物理ファイルサイズを取得する、
+またはそのパスを外部Webサーバーへ渡す場合は注意が必要です。圧縮済み添付の ``Attachment.path`` は
+内部の圧縮済み実体を指します。元内容には ``Attachment.open()``、元サイズには ``Attachment.size`` を使い、
+導入前に適合性を確認してください。
+``attachment`` テーブルを SQL で直接変更したり、添付ファイルを直接移動・削除したりするプラグインやスクリプトは、
+圧縮済み添付には使えません。対応が切れ、添付を開けなくなるか、圧縮されたままのデータを配信するおそれがあります。
+``Attachment.move()``、``reparent_all()``、``delete()`` を使ってください。
+``Attachment.insert()`` に渡す ``size`` は、ストリームの現在位置から読み取れるバイト数と一致させてください。
+一致しない場合（``None`` や ``0`` による省略を含む）は、圧縮の有無にかかわらず登録を拒否します。
+対応までは新規圧縮を無効化できます（圧縮済みの添付は設定だけでは旧形式に戻りません）。
+``1`` ～ ``22`` のうち、実行環境の zstd がサポートする整数を指定します。
+通常は ``1`` を使い、高くする前に保存時間とメモリを測定してください。
+除外リストを指定すると既定リストを置き換えます。カンマ区切り・大文字小文字を区別しない末尾一致で、
+例として ``.gz`` は ``archive.tar.GZ`` にも一致します。明示的な空値は「拡張子による除外なし」です。
+除外対象は元の内容を保存し、除外外でも容量が減らない添付は未圧縮のままです。
+PNG・JPEG・GIF は、画面のスクリーンショットなどで容量が減ることがあるため、既定では除外しません。
+設定を保存してサービスを再起動しても、過去の添付を自動で変換したり、設定したレベルで圧縮し直したりはしません。
+
+本家 Trac 1.6.x のファイルを直接圧縮してはいけません。Python 3.14 以上で上記の zstd 検査に
+成功した環境を使い、手順 4 で復元・upgrade したコピー先だけを対象にします。
+複数環境がある場合は、それぞれの ``conf/trac.ini`` と DB 接続先を確認してください。
+まず書込みが止まったリハーサル用の 1 環境を選びます。
+
+.. code-block:: sh
+
+   admin=/home/trac/udi-custom-trac/.venv/bin/trac-admin
+   env=/var/trac-rehearsal/projects/project1
+   "$admin" "$env" attachment compress --dry-run
+
+`添付の設定と既存添付の移行 <upgrade.html#attachment-migration>`__ に従い、同時点の DB と files の
+バックアップ、復元試験、必要容量とスキップ理由を確認してから ``--apply`` に進みます。
+中断・エラー時は原本と復旧情報を保持し、`添付変換の中断・復旧 <upgrade.html#attachment-recovery>`__ に従って確認します。
+通常サービスは停止済みか自動検知しないため、変換・復旧中の全書込みの停止は管理者が確認します。
+復旧できない記録・未参照ファイルは推測で削除せず、内容ハッシュ・サイズ・件数が確認できるまで書込みを再開しません。
+本番コピーは手順 6 で取り直すため、移行する場合はその時点のコピーについても同じ確認を行います。
+切戻し時は手順 7 のとおり、移行元の旧 DB と files を組で使用します。
 
 旧開発版で移行済みの環境で Markdown ヘルプだけを補う場合
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

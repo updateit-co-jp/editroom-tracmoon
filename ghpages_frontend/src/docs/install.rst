@@ -13,7 +13,7 @@ Ubuntu の仮想マシンで、配布 wheel から Trac を新規導入する手
 動作環境と準備
 ----------------------------
 
-- Trac は Python 3.13 以上に対応しています。ここでは開発環境と同じ Python 3.14 を uv で導入します。
+- 添付圧縮を含む版には、標準の ``compression.zstd`` が利用できる Python 3.14 以上が必要です。ここでは Python 3.14 を uv で導入します。
   Ubuntu 24.04 などで標準の Python が 3.12 以下でも、OS の Python はそのまま使えます。
 - サービス用 OS ユーザー ``trac`` をホームディレクトリ ``/home/trac`` 付きで用意します。
   uv の導入、wheel のインストール、Trac の管理コマンドはすべてこのユーザーで実行します。
@@ -34,17 +34,20 @@ wheel のパスは実際のダウンロード先とファイル名に置き換�
    cd ~/udi-custom-trac
    uv python install 3.14
    uv venv --no-project --python 3.14 --managed-python .venv
+   .venv/bin/python -I -c "from compression import zstd; assert zstd.decompress(zstd.compress(b'trac')) == b'trac'"
    uv pip install --python .venv/bin/python "/path/to/trac-X.Y.Z-py3-none-any.whl[markdown]" Babel
    uv run --no-project python --version
    uv run --no-project tracd --version
 
 このディレクトリには実行用の ``.venv`` を置きます。以降の ``uv run --no-project`` は
 別の仮想環境を有効にしていない状態でここから実行し、wheel を導入した ``.venv`` を使います。
+上の zstd 検査に失敗した場合は導入を中止し、libzstd 対応の Python で仮想環境を作り直します。
+Python のバージョン番号だけではこの任意モジュールの有無は判定できません。
 Babel は Trac の日本語表示に必要です。
 地域名のタイムゾーン（``Asia/Tokyo`` など）に必要な pytz は、Trac wheel の必須依存として自動的に導入されます。
 wheel のパスに付けた ``[markdown]`` は、チケットの説明・コメントを Markdown でも編集できるようにする
 オプションで、``markdown-it-py`` を同じ仮想環境に入れます。
-``trac.ini`` の設定は不要で、``markdown-it-py`` があれば Markdown モードが有効になります。
+Markdown 用の ``trac.ini`` 設定は不要で、``markdown-it-py`` があれば Markdown モードが有効になります。
 Trac Wiki 形式だけで使う場合は ``[markdown]`` を外しても動作します。
 PostgreSQL や MySQL を使う場合は、対応する Python ドライバーも同じ仮想環境に入れます。
 
@@ -105,6 +108,7 @@ pip を含む準備用の仮想環境を作り、
    mkdir -p ~/udi-custom-trac
    cd ~/udi-custom-trac
    uv venv --no-project --python "$HOME/offline/python/bin/python3.14" .venv
+   .venv/bin/python -I -c "from compression import zstd; assert zstd.decompress(zstd.compress(b'trac')) == b'trac'"
    uv pip install --python .venv/bin/python --no-index --find-links ~/offline/wheelhouse \
        "$HOME/offline/wheelhouse/trac-X.Y.Z-py3-none-any.whl[markdown]" Babel passlib 'bcrypt<4.1.0'
    uv pip check --python .venv/bin/python
@@ -156,6 +160,49 @@ Markdown モードが使える状態か、次のコマンドで確認できま�
 .. code-block:: sh
 
    uv run --no-project tracd --hostname 127.0.0.1 --port 8000 --single-env "$PWD/project"
+
+.. _attachment-storage:
+
+添付の保存設定
+----------------------------
+
+設定対象は各プロジェクトの ``conf/trac.ini`` の既存の ``[attachment]`` セクションです。
+この例は既定値です。リリースノートで添付圧縮の対応版か確認してから使用してください。
+
+.. code-block:: ini
+
+   [attachment]
+   compression_enabled = true
+   compression_level = 1
+   compression_ignore_extensions = .zst,.zstd,.zip,.gz,.gzip,.tgz,.bz2,.tbz,.tbz2,.xz,.txz,.tzst,.7z,.rar,.lz4,.lzma,.br,.z,.svgz,.jar,.war,.apk,.epub,.docx,.docm,.xlsx,.xlsm,.pptx,.pptm,.odt,.ods,.odp,.webp,.avif,.heic,.heif,.mp3,.aac,.m4a,.ogg,.opus,.flac,.mp4,.m4v,.mov,.webm,.mkv
+
+未設定でも有効です。新規添付・同名置換を未圧縮にするには ``compression_enabled = false`` とします。
+無効にしても圧縮済みの添付は読めます。レベルは圧縮率の百分率ではなく整数です。
+独自プラグイン等が ``Attachment.path`` を直接開く、物理ファイルサイズを取得する、
+またはそのパスを外部Webサーバーへ渡す場合は注意が必要です。圧縮済み添付の ``Attachment.path`` は
+内部の圧縮済み実体を指します。元内容には ``Attachment.open()``、元サイズには ``Attachment.size`` を使い、
+導入前に適合性を確認してください。
+``attachment`` テーブルを SQL で直接変更したり、添付ファイルを直接移動・削除したりするプラグインやスクリプトは、
+圧縮済み添付には使えません。対応が切れ、添付を開けなくなるか、圧縮されたままのデータを配信するおそれがあります。
+``Attachment.move()``、``reparent_all()``、``delete()`` を使ってください。
+``Attachment.insert()`` に渡す ``size`` は、ストリームの現在位置から読み取れるバイト数と一致させてください。
+一致しない場合（``None`` や ``0`` による省略を含む）は、圧縮の有無にかかわらず登録を拒否します。
+対応までは新規圧縮を無効化できます（圧縮済みの添付は設定だけでは旧形式に戻りません）。
+``1`` ～ ``22`` のうち、実行環境の zstd がサポートする整数を指定します。
+通常は ``1`` を使い、高くする前に保存時間とメモリを測定してください。
+除外リストを指定すると既定リストを置き換えます。カンマ区切り・大文字小文字を区別しない末尾一致で、
+例として ``.gz`` は ``archive.tar.GZ`` にも一致します。明示的な空値は「拡張子による除外なし」です。
+除外対象は元の内容を保存し、除外外でも容量が減らない添付は未圧縮のままです。
+設定変更だけでは過去の添付を変換したり圧縮し直したりしません。
+添付本体はファイルとして保存し、SQLite などの DB には管理情報だけを保存します。
+圧縮済み添付のダウンロードでは X-Sendfile を使わず、内容を検証して、展開済みの一時ファイルから返します。
+通常は添付の保存先に一時ファイルを作ります。読み取り専用マウントや書込み権限がないために作れない場合だけ、
+Python の一時ディレクトリ（サービスの ``TMPDIR`` 等で指定）を使います。元の添付の読取り権限は必要です。
+一時ファイルの作成先には、同時に読み出す添付の展開後サイズの合計分の空き容量を確保してください。
+読み取り専用で運用する場合は、サービス専用で十分な容量のある一時ディレクトリを指定してください。
+容量不足や検証エラーでは別の保存先へ切り替えません。
+POSIX 環境でハードリンクが使えないファイルシステムでは、圧縮済み添付を未圧縮でオンライン置換できない場合があります。
+その場合はサービスを停止して、`既存添付の移行手順 <upgrade.html#attachment-migration>`__ に沿って先に未圧縮へ変換します。
 
 Markdown モードを使う
 ------------------------------------------------------

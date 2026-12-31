@@ -28,6 +28,7 @@ import posixpath
 import random
 import re
 import shutil
+import stat
 import sys
 import string
 import struct
@@ -518,11 +519,13 @@ def makedirs(path, overwrite=False):
     os.makedirs(path)
 
 
-def copytree(src, dst, symlinks=False, skip=[], overwrite=False):
+def copytree(src, dst, symlinks=False, skip=[], overwrite=False, skip_if=None,
+             root_entries=None):
     """Recursively copy a directory tree using copy2() (from shutil.copytree.)
 
     Added a `skip` parameter consisting of absolute paths
-    which we don't want to copy.
+    which we don't want to copy. `root_entries`, if given, is a previously
+    checked list of byte names from the source root.
     """
     def str_path(path):
         if isinstance(path, str):
@@ -535,32 +538,39 @@ def copytree(src, dst, symlinks=False, skip=[], overwrite=False):
             os.unlink(path)
 
     skip = [str_path(f) for f in skip]
-    def copytree_rec(src, dst):
-        names = os.listdir(src)
+    def copytree_rec(src, dst, names=None):
+        if names is None:
+            names = os.listdir(src)
         makedirs(dst, overwrite=overwrite)
         errors = []
         for name in names:
             srcname = os.path.join(src, name)
-            if srcname in skip:
+            if srcname in skip or (skip_if and skip_if(srcname)):
                 continue
             dstname = os.path.join(dst, name)
             try:
                 if symlinks and os.path.islink(srcname):
                     remove_if_overwriting(dstname)
                     linkto = os.readlink(srcname)
-                    os.symlink(linkto, dstname)
+                    # Windows records the type on the link itself. Its
+                    # target may be absent even in the source environment.
+                    attrs = getattr(os.lstat(srcname), 'st_file_attributes',
+                                    None)
+                    is_dir = (os.path.isdir(srcname) if attrs is None else
+                              bool(attrs & stat.FILE_ATTRIBUTE_DIRECTORY))
+                    os.symlink(linkto, dstname, target_is_directory=is_dir)
                 elif os.path.isdir(srcname):
                     copytree_rec(srcname, dstname)
                 else:
                     remove_if_overwriting(dstname)
                     shutil.copy2(srcname, dstname)
                 # XXX What about devices, sockets etc.?
-            except (IOError, OSError) as why:
-                errors.append((srcname, dstname, str(why)))
-            # catch the Error from the recursive copytree so that we can
-            # continue with other files
             except shutil.Error as err:
+                # shutil.Error is an OSError subclass; keep the original
+                # paths and messages from nested directories.
                 errors.extend(err.args[0])
+            except OSError as why:
+                errors.append((srcname, dstname, str(why)))
         try:
             shutil.copystat(src, dst)
         except WindowsError:
@@ -569,7 +579,7 @@ def copytree(src, dst, symlinks=False, skip=[], overwrite=False):
             errors.append((src, dst, str(why)))
         if errors:
             raise shutil.Error(errors)
-    copytree_rec(str_path(src), str_path(dst))
+    copytree_rec(str_path(src), str_path(dst), root_entries)
 
 
 def is_path_below(path, parent):

@@ -8,9 +8,12 @@ Invoking trac-admin without command starts interactive mode.
 help                   Show documentation
 initenv                Create and initialize a new environment
 attachment add         Attach a file to a resource
+attachment compress    Compress existing attachments
+attachment decompress  Convert compressed attachments to plain storage
 attachment export      Export an attachment from a resource to file or stdout
 attachment list        List attachments of a resource
 attachment move        Rename or move an attachment to another resource
+attachment recover     Reconcile interrupted attachment storage switches
 attachment remove      Remove an attachment from a resource
 changeset added        Notify trac about changesets added to a repository
 changeset modified     Notify trac about changesets modified in a repository

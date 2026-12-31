@@ -1770,7 +1770,7 @@ class AttachmentNotificationTestCase(unittest.TestCase):
         attachment = Attachment(self.env, 'ticket', ticket.id)
         attachment.description = "The attachment description"
         attachment.author = author
-        attachment.insert('foo.txt', io.BytesIO(), 1)
+        attachment.insert('foo.txt', io.BytesIO(b'x'), 1)
         return attachment
 
     def test_ticket_notify_attachment_enabled_attachment_added(self):

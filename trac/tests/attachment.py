@@ -860,7 +860,7 @@ class AttachmentTestCase(unittest.TestCase):
 
     def test_resource_exists(self):
         att = Attachment(self.env, 'wiki', 'WikiStart')
-        att.insert('file.txt', io.BytesIO(), 1)
+        att.insert('file.txt', io.BytesIO(b'x'), 1)
         self.assertTrue(resource_exists(self.env, att.resource))
 
 
@@ -1112,6 +1112,7 @@ class AttachmentXhrUploadTestCase(unittest.TestCase):
         with tempfile.NamedTemporaryFile('w+b', dir=self.env.path) as file_:
             file_.write(b'attached data')
             file_.flush()
+            file_.seek(0)
             upload = Mock(filename=file_.name, file=file_)
             req = self._make_request({'action': 'new', 'attachment': upload})
             status, body = self._process(req)
@@ -1225,12 +1226,12 @@ class AttachmentXhrUploadTestCase(unittest.TestCase):
 
     def test_replace_keeps_original_if_write_or_switch_fails(self):
         original = self._original_replacement_fixture()
-        def write_fails(source, target):
+        def write_fails(source, expected, target):
             target.write(b'partial')
             raise OSError('synthetic write error')
         for xhr in (True, False):
             for point, failure in (
-                    ('trac.attachment.shutil.copyfileobj', write_fails),
+                    ('trac.attachment_storage.copy_sized', write_fails),
                     ('trac.attachment.os.fsync', OSError('disk full')),
                     ('trac.attachment.os.replace', OSError('file busy'))):
                 with self.subTest(xhr=xhr, point=point):
@@ -1484,6 +1485,7 @@ class AttachmentXhrUploadTestCase(unittest.TestCase):
                                                  dir=self.env.path) as file_:
                 file_.write(b'data')
                 file_.flush()
+                file_.seek(0)
                 upload = Mock(filename=file_.name, file=file_)
                 req = self._make_request(
                     {'action': 'new', 'attachment': upload}, xhr=xhr,
@@ -1511,7 +1513,7 @@ class LegacyAttachmentPolicyTestCase(unittest.TestCase):
         parent_resource = Resource('parent_realm', 'parent_id')
         att = Attachment(self.env, 'parent_realm', 'parent_id')
         att.author = author
-        att.insert('file.txt', io.BytesIO(), 1)
+        att.insert('file.txt', io.BytesIO(b'x'), 1)
         return Resource('attachment', 'file.txt', parent=parent_resource)
 
     def test_authenticated_can_delete_own_attachments(self):

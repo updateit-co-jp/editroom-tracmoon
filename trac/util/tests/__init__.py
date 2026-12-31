@@ -17,9 +17,12 @@ import importlib
 import os.path
 import random
 import re
+import stat
 import sys
 import textwrap
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import trac
 from trac import util
@@ -434,6 +437,83 @@ class FileTestCase(unittest.TestCase):
         self.assertTrue(os.path.isfile(self.filename))
         self.assertEqual(0, os.path.getsize(self.filename))
 
+class CopyTreeTestCase(unittest.TestCase):
+
+    def setUp(self):
+        self.dir = mkdtemp()
+
+    def tearDown(self):
+        rmtree(self.dir)
+
+    def test_type_of_links_to_directories(self):
+        """Windows needs the type of a link whose target isn't copied yet."""
+        src = os.path.join(self.dir, 'src')
+        os.makedirs(os.path.join(src, 'z-folder'))
+        util.create_file(os.path.join(src, 'z-file'), 'content')
+        try:
+            os.symlink('z-folder', os.path.join(src, 'a-folder'),
+                       target_is_directory=True)
+            os.symlink('z-file', os.path.join(src, 'a-file'))
+        except OSError:
+            if os.name != 'nt':
+                raise
+            self.skipTest('symlink creation unavailable')
+        types = {}
+        symlink = os.symlink
+
+        def create_link(target, path, target_is_directory=False):
+            types[os.path.basename(os.fsdecode(path))] = target_is_directory
+            symlink(target, path, target_is_directory)
+
+        dst = os.path.join(self.dir, 'dst')
+        with patch('os.symlink', create_link):
+            util.copytree(src, dst, symlinks=True)
+        self.assertEqual({'a-folder': True, 'a-file': False}, types)
+        self.assertTrue(os.path.isdir(os.path.join(dst, 'a-folder')))
+        self.assertTrue(os.path.isfile(os.path.join(dst, 'a-file')))
+
+    def test_type_of_links_to_missing_directories(self):
+        src, dst = (os.path.join(self.dir, n) for n in ('src', 'dst'))
+        os.mkdir(src)
+        try:
+            os.symlink('later', os.path.join(src, 'folder'),
+                       target_is_directory=True)
+            os.symlink('later.txt', os.path.join(src, 'file'))
+        except OSError as e:
+            if getattr(e, 'winerror', None) != 1314:
+                raise
+            self.skipTest('symlink creation privilege unavailable')
+
+        types = {}
+        symlink, lstat = os.symlink, os.lstat
+
+        def create_link(target, path, target_is_directory=False):
+            types[os.path.basename(os.fsdecode(path))] = target_is_directory
+            return symlink(target, path, target_is_directory)
+
+        def link_stat(path, *args, **kwargs):
+            result = lstat(path, *args, **kwargs)
+            # POSIX symlinks have no type; model the Windows file attribute.
+            if not hasattr(result, 'st_file_attributes') and \
+                    stat.S_ISLNK(result.st_mode):
+                directory = os.path.basename(os.fsdecode(path)) == 'folder'
+                attrs = stat.FILE_ATTRIBUTE_DIRECTORY if directory else 0
+                return SimpleNamespace(st_mode=result.st_mode,
+                                       st_file_attributes=attrs)
+            return result
+
+        with patch('os.symlink', create_link), patch('os.lstat', link_stat):
+            util.copytree(src, dst, symlinks=True)
+        self.assertEqual({'folder': True, 'file': False}, types)
+        # Restoring the previously absent targets makes both links usable.
+        os.mkdir(os.path.join(dst, 'later'))
+        util.create_file(os.path.join(dst, 'later', 'example'), 'restored')
+        util.create_file(os.path.join(dst, 'later.txt'), 'file')
+        self.assertEqual('restored', util.read_file(
+            os.path.join(dst, 'folder', 'example')))
+        self.assertEqual('file', util.read_file(os.path.join(dst, 'file')))
+
+
 class UtilitiesTestCase(unittest.TestCase):
 
     def test_as_int(self):
@@ -464,6 +544,7 @@ def test_suite():
     suite.addTest(makeSuite(SetuptoolsUtilsTestCase))
     suite.addTest(makeSuite(LazyTestCase))
     suite.addTest(makeSuite(FileTestCase))
+    suite.addTest(makeSuite(CopyTreeTestCase))
     suite.addTest(makeSuite(UtilitiesTestCase))
     suite.addTest(concurrency.test_suite())
     suite.addTest(datefmt.test_suite())

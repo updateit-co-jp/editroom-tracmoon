@@ -865,6 +865,36 @@ class RequestSendFileTestCase(unittest.TestCase):
         self.assertEqual(self.data, b''.join(req._response))
         self.assertEqual(b'', req.response_sent)
 
+    def test_send_file_prefers_etag_over_date(self):
+        # A new ETag and an old one may have dates in the very same second.
+        req = self._create_req()
+        with self.assertRaises(RequestDone):
+            req.send_file(self.filename)
+        date = req.headers_sent['Last-Modified']
+        req._response.close()
+        self.req = req = _make_req(_make_environ(
+            HTTP_IF_NONE_MATCH='W/"earlier"',
+            HTTP_IF_MODIFIED_SINCE=date))
+        with self.assertRaises(RequestDone):
+            req.send_file(self.filename)
+        self.assertEqual('200 Ok', req.status_sent[0])
+        self.assertEqual(self.data, b''.join(req._response))
+
+    def test_send_file_uses_pinned_descriptor_after_path_is_replaced(self):
+        if os.name == 'nt':
+            self.skipTest('Replacing an open file is not supported on Windows')
+        changed = self.filename + '.new'
+        create_file(changed, b'new contents', 'wb')
+        req = self._create_req(use_xsendfile=True)
+        with open(self.filename, 'rb') as source:
+            source.read(2)  # May buffer more than two bytes.
+            os.replace(changed, self.filename)
+            with self.assertRaises(RequestDone):
+                req.send_file(self.filename, 'text/plain', source=source)
+        self.assertNotIn('X-Sendfile', req.headers_sent)
+        self.assertEqual(str(len(self.data)), req.headers_sent['Content-Length'])
+        self.assertEqual(self.data, b''.join(req._response))
+
     def test_send_file_with_xsendfile(self):
         req = self._create_req(use_xsendfile=True)
         with self.assertRaises(RequestDone):

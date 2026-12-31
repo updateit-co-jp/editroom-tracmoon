@@ -14,7 +14,7 @@
 
 import unittest
 
-from . import attachment, config, core, env, loader, notification, \
+from . import attachment, attachment_storage, config, core, env, loader, notification, \
                        perm, resource, wikisyntax, functional
 
 
@@ -30,6 +30,7 @@ def basicSuite():
     suite = unittest.TestSuite()
     suite.addTest(lifecycle.test_suite())
     suite.addTest(attachment.test_suite())
+    suite.addTest(attachment_storage.test_suite())
     suite.addTest(config.test_suite())
     suite.addTest(core.test_suite())
     suite.addTest(env.test_suite())

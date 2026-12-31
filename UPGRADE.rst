@@ -52,7 +52,17 @@ Although a database backup will be implicitly created by default when
 upgrading the environment, it is always a good idea to perform a full
 backup of the environment using the
 `hotcopy <https://trac.edgewall.org/wiki/TracBackup>`__ command before
-beginning. You may also wish to create a full backup of your server.
+beginning. Choose a new destination outside the source environment, including
+when its parent is reached through a link. An older hotcopy can otherwise
+recursively copy its own output. You may also wish to create a full backup
+of your server.
+
+On MySQL/InnoDB, the default dump can wait for the database lock held by
+``hotcopy`` itself. With all writers and DDL stopped, use
+``trac-admin ENV hotcopy DEST --no-database`` for the files and take a
+separate ``mysqldump --single-transaction --skip-lock-tables`` during the
+same pause. Restore both into an isolated copy and verify attachments before
+proceeding. Neither the files-only copy nor an incomplete dump is a backup.
 
 .. _updatethetraccode:
 
@@ -228,12 +238,128 @@ changes:
 Test login, notification delivery and upload sizes in the migration
 rehearsal before restoring production access.
 
-.. _to1.8:
-
-Upgrading to Trac 1.8 from Python 3.12 or earlier
+Attachment storage (new in this source revision)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Trac 1.8 requires Python 3.13 or later (3.14 or later recommended). If
+The release that introduces attachment compression requires Python 3.14 or
+later with the standard-library ``compression.zstd`` module. New attachments
+are eligible for lossless zstd storage by default. Existing attachments remain
+readable; neither upgrading nor changing ``[attachment]`` options rewrites
+them. To opt out for subsequent writes, set ``compression_enabled = false``.
+Plugins or integrations that open ``Attachment.path`` directly must be
+checked: for compressed attachments the path identifies the physical zstd
+representation, not the original bytes. Use ``Attachment.open()`` for
+content and ``Attachment.size`` for logical size. Plugins must not change the
+``attachment`` table with SQL or move or remove the files themselves: a
+compressed attachment would become unavailable, or its compressed data would
+be served. Use ``Attachment.move()``, ``reparent_all()`` and ``delete()``.
+The ``size`` passed to ``Attachment.insert()`` must be the number of bytes
+which can be read from the stream. A different or omitted size is refused,
+whether or not the attachment is compressed. Disable compression before
+enabling incompatible plugins, and explicitly reverse existing compressed
+attachments if needed. Run conversion and recovery as the Trac service's
+operating-system user because the storage directory is private to that user.
+Before updating Python or the database, stop all writers, take a consistent
+backup of the database and files and test restoring it separately. For an
+older Trac binary, restore the matching pre-upgrade database and files
+together; disabling new compression does not make the older binary compatible.
+On MySQL, if the v46 to v47 schema upgrade is interrupted, keep writers
+stopped and retry the upgrade. The retry requires temporary table privileges
+to compare the empty attachment storage table to the expected schema.
+Unexpected rows or definitions stop the upgrade: investigate or restore the
+paired backup, rather than removing the table or changing the version by hand.
+
+On Linux, generation switches also copy POSIX access ACLs and user extended
+attributes, and compare the attributes visible to the service account before
+publishing. If another visible attribute differs, the conversion is refused.
+A new upload is stored uncompressed instead of being refused. A replaced
+attachment gets the owner and system attributes of a new file if the service
+is not allowed to keep them. For plain-to-plain replacement, a rollback must
+retain the old access rights. If hard links and a permission-preserving copy
+are unavailable, Trac uses atomic file exchange where supported; otherwise
+the replacement is refused without changing the original. For an uncertain
+exchange, inspect the retained recovery directory: ``original`` contains the
+old bytes, and the original inode (identified by ``exchange_original`` in
+``metadata.json``) is at ``new`` after the exchange or is still at the live
+path before it. Do not overwrite a successfully committed replacement.
+This does not verify attributes hidden from the service account or native
+macOS and Windows ACLs. If your installation relies on those, disable new
+compression and defer migration until permissions have been verified through
+compression and decompression on a disposable copy on the same filesystem.
+
+Use ``trac-admin ENV attachment compress --dry-run`` to inspect migration
+candidates and ``--apply`` to convert them, or use ``attachment decompress``
+with the same options to revert storage format. Both accept ``--limit N``.
+Capacity is checked on the volume receiving the new file: the generation
+store for compression, the legacy attachment directory for decompression.
+If a storage transition is interrupted, inspect it with
+``attachment recover --dry-run``, followed by ``--apply`` only when all
+environment writers are stopped. This only reconciles verified recovery records;
+unreferenced files and ambiguous states are kept for inspection.
+Uploads and replacements prepare candidate files before the database update.
+Hotcopy excludes these candidates, but includes recovery records and the
+staged files they name. New compressed uploads reserve the filename in the
+database without publishing a legacy plaintext copy. An online transition
+to or from compressed storage journals its destination before publishing
+the new payload; a crash before journaling leaves only private candidates.
+A replacement rejected because its revision is
+out of date is never published.
+Hotcopy waits a few seconds for current writes to finish. It includes
+journals which persist, with a warning. ``attachment recover`` can also be
+used in a restored copy, where it compares the contents of the files.
+Journal paths support both Windows and POSIX separators. Do not edit the
+paths or delete the journals when restoring a backup.
+
+Hotcopy preserves symbolic links as links. If an attachment path would
+refer outside the restored environment (including an absolute link back to
+the source), hotcopy still copies the database and everything else, but
+lists these links and exits with a non-zero status, because the copy does
+not contain the attachments they refer to. If Trac cannot inspect the
+recovery records or copy part of the attachment tree, it reports the error,
+still attempts the requested database backup, and exits non-zero. Do not use
+this partial copy as a complete backup. On Windows, hotcopy copies the
+files below a directory junction, so the copy contains them. A junction which
+leads back to the environment or to the copy is omitted and listed, and
+hotcopy returns non-zero. A junction alias of the SQLite directory does not
+add another copy of the live database or its journal files.
+For a database-inclusive SQLite hotcopy, hotcopy reads the effective DB
+setting from the copied configuration, including inherited files, without
+opening the restored environment. If it cannot confirm an environment-relative
+SQLite path to the snapshot, it keeps the snapshot, names it and exits non-zero.
+Before opening the copy, point its **local** ``[trac] database`` at the
+snapshot using an environment-relative path, preserving URI options.
+Do not edit through a link to the source or change a shared inherited
+configuration. Isolate the copy's configuration first and verify the
+restored database and attachment contents independently.
+If the usual PostgreSQL/MySQL dump filename is a link or would point outside
+the copy, hotcopy writes the SQL dump to a new private directory under the
+destination, prints that path, and exits non-zero. Use the reported file,
+not the old linked location, when restoring the database. PostgreSQL and
+MySQL dump files are readable and writable only by the owner on POSIX.
+
+When restoring a PostgreSQL 17 dump of the default ``public`` schema, the
+dump may contain ``CREATE SCHEMA public;``, although the newly created database
+already has that schema. This stops a restore with ``ON_ERROR_STOP=1``.
+Keep the original dump. On an isolated, empty restore target, verify that
+the existing schema is the expected empty ``public`` schema. If this is the
+conflict, change only that top-level statement in a working copy to
+``CREATE SCHEMA IF NOT EXISTS public;`` and repeat the restore into a fresh
+target with error checking enabled. Do not ignore other SQL errors.
+For a complete backup, stop all writers and take a coordinated backup of the database, the environment
+and the actual attachment tree, including hidden files and recovery
+journals. Restore them to separate storage and repoint links to the restored
+files before opening the copy or running recovery. Non-cyclic relative links
+resolving entirely within the copy and a symlink naming the environment itself
+are supported. Do not change links while making the backup.
+See the `upgrade guide <https://updateit-co-jp.github.io/editroom-tracmoon/upgrade.html>`__
+for the administrative migration and recovery procedure.
+
+.. _to1.8:
+
+Upgrading to Trac 1.8 from Python 3.13 or earlier
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+This version requires Python 3.14 or later with zstd support. If
 the server runs an older Python, the virtual environment must be
 replaced. The existing Trac environment itself does not need to be
 recreated.
@@ -247,8 +373,9 @@ Stop the web server, then back up the environment directory and the
 database before continuing.
 
 .. _a2.createanewvirtualenvironmentwithpython3.13orlater:
+.. _a2.createanewvirtualenvironmentwithpython3.14orlater:
 
-2. Create a new virtual environment with Python 3.13 or later
+2. Create a new virtual environment with Python 3.14 or later
 '''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
 
 With uv:
@@ -262,7 +389,7 @@ With uv:
          uv venv --python 3.14 /path/to/new-venv
          uv pip install --python /path/to/new-venv/bin/python /path/to/trac-1.8.0-py3-none-any.whl
 
-With pip, use a Python 3.13 or later interpreter:
+With pip, use a Python 3.14 or later interpreter:
 
 .. container:: wiki-code
 

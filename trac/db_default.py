@@ -18,7 +18,7 @@
 from trac.db.schema import Table, Column, Index
 
 # Database version identifier. Used for automatic upgrades.
-db_version = 46
+db_version = 47
 
 def __mkreports(reports):
     """Utility function used to create report data in same syntax as the
@@ -72,6 +72,16 @@ schema = [
         Column('time', type='int64'),
         Column('description'),
         Column('author')],
+    # Explicit metadata for an immutable zstd generation. Absence of a row
+    # means the legacy uncompressed path; never infer from file magic.
+    Table('attachment_storage', key=('type', 'id', 'filename'))[
+        Column('type'),
+        Column('id'),
+        Column('filename'),
+        Column('generation', key_size=32),
+        Column('sha256'),
+        Column('stored_size', type='int64'),
+        Index(['generation'], unique=True)],
 
     # Wiki system
     Table('wiki', key=('name', 'version'))[
