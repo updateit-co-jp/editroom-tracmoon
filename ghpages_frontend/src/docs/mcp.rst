@@ -169,7 +169,7 @@ Apache が認証した利用者名は mod_wsgi が ``REMOTE_USER`` として渡�
    env_http_headers = { Authorization = "TRAC_MCP_AUTHORIZATION" }
 
 ``TRAC_MCP_AUTHORIZATION`` には、認証入口が受け取るヘッダーの値を、承認済みの秘密情報管理手段で渡します。
-Basic 認証では ``Basic `` に続けて ``利用者名:パスワード`` を Base64 化した値を渡します。
+Basic 認証では ``Basic`` と半角スペース 1 つに続けて ``利用者名:パスワード`` を Base64 化した値を渡します。
 共有設定、Git、履歴、チャットに値を書かないでください。この機能自体は OAuth のログインやトークン発行を提供しません。
 
 1. Codex の ``/mcp`` に ``trac_search``、``trac_get_ticket``、

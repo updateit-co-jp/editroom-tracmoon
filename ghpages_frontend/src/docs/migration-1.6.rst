@@ -136,7 +136,7 @@ Subversion を使わない場合は、後ろの 2 つのグループを省けま
 - ``[trac] database`` と、``[inherit] file`` など継承先の設定を確認します。接続先や SQLite ファイルの位置を控えます。
 - 公開 URL、パス接頭辞（例 ``/trac``）、認証方式、ユーザー名、レルム、SMTP、連携ジョブを記録します。
   Apache や LDAP、SSO が認証を担当している場合は、ログイン名が Trac に渡る経路も確認します。
-  Apache で認証しているなら、``AuthName``（レルム）と ``AuthUserFile`` の場所を控えます。
+  Apache で認証しているなら、``AuthName``\ （レルム）と ``AuthUserFile`` の場所を控えます。
   レルムを新環境でも同じ値にしないと、ブラウザが保存した認証情報が使われなくなります。
 - 管理画面で有効なプラグインとバージョンを控え、``plugins/``、共有プラグイン、テンプレート、ロゴ、
   カスタム CSS、Git・Subversion リポジトリの保管場所を確認します。旧実行環境のパッケージ一覧や設定も保存します。
@@ -154,8 +154,8 @@ Subversion を使わない場合は、後ろの 2 つのグループを省けま
        else if (h ~ /^\{SHA\}/) t="sha1"; else if (length(h)==13) t="des-crypt"; else t="other"; c[t]++} \
        END {for (t in c) print t, c[t]}' /path/to/htpasswd
 
-  ``des-crypt``、``bcrypt``、``sha256/512``（``other`` に数えられます）がある場合は、手順 2 で ``passlib`` を導入します。
-  ``sha1``（``{SHA}``）は、手順 5 で再登録します。
+  ``des-crypt``、``bcrypt``、``sha256/512``\ （``other`` に数えられます）がある場合は、手順 2 で ``passlib`` を導入します。
+  ``sha1``\ （``{SHA}``）は、手順 5 で再登録します。
 - 正常に開けるチケット、古い Wiki リビジョン、添付ファイル、レポート、リポジトリの代表例を控えます。
   管理者、一般ユーザー、匿名ユーザーそれぞれで見える範囲を移行後に比較します。
 
@@ -666,7 +666,7 @@ Trac を停止した状態で、次のように ``t.description`` に置き換�
    systemctl daemon-reload
 
 - ``SupplementaryGroups=svn`` は、Subversion のリポジトリを読むためのグループです。環境に合わせてください。
-- **レルム（``--basic-auth`` の最後の値）は、旧環境の ``AuthName`` と同じ値にします。**
+- **レルム**\ （``--basic-auth`` の最後の値）は、旧環境の ``AuthName`` と\ **同じ値**\ にします。
 - ``--no-python-downloads`` で、起動時にインターネットへ取りに行かず、``UV_PYTHON_INSTALL_DIR`` の Python を使います。
 - 上の例は本番のパスです。**リハーサル中は、ユニット本体を変えずに、drop-in（上書き設定）でリハーサル用のデータを指します。**
   本番に切り替えるときは、drop-in を削除するだけで本番のパスに戻ります。
@@ -731,7 +731,7 @@ HTTPS で公開する場合は、`HTTPS 公開ガイド <https.html>`__ の仮�
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 ``tracd --basic-auth`` では移行先にコピーした htpasswd を指定します。``$apr1$`` は引き続き検証できます。
-**認証を Apache から ``tracd`` に移すため、DES crypt、SHA-256、SHA-512 の形式は ``passlib`` で検証します。**
+認証を Apache から ``tracd`` に移すため、\ **DES crypt、SHA-256、SHA-512 の形式**\ は ``passlib`` で検証します。
 手順 2.3 で ``passlib`` を導入してあることを確認し、これらの形式のユーザー全員でログインを試してください
 （試験では、``passlib`` を導入した状態で ``tracd`` が起動しログインできることまでを確認し、
 DES crypt 形式のユーザーのログインは確認していません）。

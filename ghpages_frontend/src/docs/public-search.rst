@@ -56,9 +56,9 @@
    anonymous_search_mode = public
    anonymous_search_filters = wiki
 
-``anonymous_search_filters`` に指定できるのは、組み込みの ``wiki``（``WIKI_VIEW``）、
-``ticket``（``TICKET_VIEW``）、``milestone``（``MILESTONE_VIEW``）、
-``changeset``（``CHANGESET_VIEW``）です。複数はカンマで区切ります。プラグインの検索元は使いません。
+``anonymous_search_filters`` に指定できるのは、組み込みの ``wiki``\ （``WIKI_VIEW``）、
+``ticket``\ （``TICKET_VIEW``）、``milestone``\ （``MILESTONE_VIEW``）、
+``changeset``\ （``CHANGESET_VIEW``）です。複数はカンマで区切ります。プラグインの検索元は使いません。
 未知の名前は設定エラーになり、空欄なら未ログイン時は検索しません。
 Wiki とマイルストーンは、閲覧が許可された添付ファイルも検索対象になり得ます。
 
