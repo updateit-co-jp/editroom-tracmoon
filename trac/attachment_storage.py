@@ -149,6 +149,8 @@ def sync_dir(path):
 
 
 def is_redirected(directory):
+    # On Windows, the path of the environment is in lower case, while
+    # realpath() returns the case used on the disk.
     return os.path.normcase(os.path.realpath(directory)) != \
            os.path.normcase(os.path.abspath(directory))
 
@@ -601,8 +603,7 @@ def remove_owned(path, expected):
     """Remove only the exact file we observed, never an unrelated replacement."""
     if expected is None:
         return
-    if os.path.normcase(os.path.realpath(os.path.dirname(path))) != \
-            os.path.normcase(os.path.abspath(os.path.dirname(path))):
+    if is_redirected(os.path.dirname(path)):
         raise TracError(_("Attachment recovery path is redirected"))
     try:
         observed = os.lstat(path)
@@ -961,8 +962,7 @@ def reconcile(env, journal, apply=False):
         if native not in native_paths(relative):
             raise TracError(_("Invalid attachment recovery path"))
         # Reject symlinked parent directories, not just the final component.
-        if os.path.realpath(os.path.dirname(expected)) != \
-                os.path.abspath(os.path.dirname(expected)):
+        if is_redirected(os.path.dirname(expected)):
             raise TracError(_("Attachment recovery path is redirected"))
         return expected
 
@@ -985,8 +985,7 @@ def reconcile(env, journal, apply=False):
                 break
         else:
             raise TracError(_("Invalid staged attachment recovery path"))
-        if os.path.normcase(os.path.realpath(directory)) != \
-                os.path.normcase(os.path.abspath(directory)):
+        if is_redirected(directory):
             raise TracError(_("Staged attachment recovery path redirected"))
     # The raw file of an insertion has the content of the new generation.
     old_digest = data['new_digest'] if data['inserted'] else data['old_digest']

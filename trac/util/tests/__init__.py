@@ -20,6 +20,7 @@ import re
 import sys
 import textwrap
 import unittest
+from unittest.mock import patch
 
 import trac
 from trac import util
@@ -434,6 +435,42 @@ class FileTestCase(unittest.TestCase):
         self.assertTrue(os.path.isfile(self.filename))
         self.assertEqual(0, os.path.getsize(self.filename))
 
+class CopyTreeTestCase(unittest.TestCase):
+
+    def setUp(self):
+        self.dir = mkdtemp()
+
+    def tearDown(self):
+        rmtree(self.dir)
+
+    def test_type_of_links_to_directories(self):
+        """Windows needs the type of a link whose target isn't copied yet."""
+        src = os.path.join(self.dir, 'src')
+        os.makedirs(os.path.join(src, 'z-folder'))
+        util.create_file(os.path.join(src, 'z-file'), 'content')
+        try:
+            os.symlink('z-folder', os.path.join(src, 'a-folder'),
+                       target_is_directory=True)
+            os.symlink('z-file', os.path.join(src, 'a-file'))
+        except OSError:
+            if os.name != 'nt':
+                raise
+            self.skipTest('symlink creation unavailable')
+        types = {}
+        symlink = os.symlink
+
+        def create_link(target, path, target_is_directory=False):
+            types[os.path.basename(os.fsdecode(path))] = target_is_directory
+            symlink(target, path, target_is_directory)
+
+        dst = os.path.join(self.dir, 'dst')
+        with patch('os.symlink', create_link):
+            util.copytree(src, dst, symlinks=True)
+        self.assertEqual({'a-folder': True, 'a-file': False}, types)
+        self.assertTrue(os.path.isdir(os.path.join(dst, 'a-folder')))
+        self.assertTrue(os.path.isfile(os.path.join(dst, 'a-file')))
+
+
 class UtilitiesTestCase(unittest.TestCase):
 
     def test_as_int(self):
@@ -464,6 +501,7 @@ def test_suite():
     suite.addTest(makeSuite(SetuptoolsUtilsTestCase))
     suite.addTest(makeSuite(LazyTestCase))
     suite.addTest(makeSuite(FileTestCase))
+    suite.addTest(makeSuite(CopyTreeTestCase))
     suite.addTest(makeSuite(UtilitiesTestCase))
     suite.addTest(concurrency.test_suite())
     suite.addTest(datefmt.test_suite())

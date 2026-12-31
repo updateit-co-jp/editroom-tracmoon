@@ -551,7 +551,10 @@ def copytree(src, dst, symlinks=False, skip=[], overwrite=False, skip_if=None,
                 if symlinks and os.path.islink(srcname):
                     remove_if_overwriting(dstname)
                     linkto = os.readlink(srcname)
-                    os.symlink(linkto, dstname)
+                    # Windows can't detect the type of the link if its
+                    # target is yet to be copied.
+                    os.symlink(linkto, dstname,
+                               target_is_directory=os.path.isdir(srcname))
                 elif os.path.isdir(srcname):
                     copytree_rec(srcname, dstname)
                 else:

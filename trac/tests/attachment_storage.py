@@ -989,7 +989,8 @@ class AttachmentStorageTestCase(unittest.TestCase):
         # recoverable inside a caller's transaction.
         self._insert()
         with self.env.db_transaction as db:
-            db("INSERT INTO system VALUES (%s,%s)", ('caller-marker', 'keep'))
+            db("INSERT INTO " + db.quote('system') + " VALUES (%s,%s)",
+               ('caller-marker', 'keep'))
             other = Attachment(self.env, 'wiki', 'Source')
             with self.assertRaisesRegex(TracError, 'unique name'):
                 other.insert('data.txt', io.BytesIO(PAYLOAD), len(PAYLOAD),
@@ -998,8 +999,10 @@ class AttachmentStorageTestCase(unittest.TestCase):
             self.assertEqual('data.2.txt', second.filename)
         self._assert_payload(self._fetch())
         self._assert_payload(self._fetch('data.2.txt'), PAYLOAD * 2)
-        self.assertEqual([('keep',)], self.env.db_query(
-            "SELECT value FROM system WHERE name=%s", ('caller-marker',)))
+        with self.env.db_query as db:
+            self.assertEqual([('keep',)], db(
+                "SELECT value FROM " + db.quote('system') + " WHERE name=%s",
+                ('caller-marker',)))
         self.assertFalse(pending_journals(self.env))
 
     def _converted_listing(self, compressed):
@@ -1918,6 +1921,20 @@ migration.convert(Environment(sys.argv[1]), False, ('--apply',))
         self._command('recover', '--apply')
         self.assertEqual([], self._storage_files())
 
+    def test_recover_on_case_insensitive_file_system(self):
+        # On Windows, normcase() folds the path of the environment and
+        # realpath() returns the names as stored on the disk.
+        a = self._insert()
+        with patch.object(StorageTransition, 'finish'):
+            a.delete()
+        realpath = os.path.realpath
+        with patch('os.path.realpath',
+                   lambda path, **kwargs: realpath(path, **kwargs).upper()), \
+                patch('os.path.normcase', lambda path: path.lower()):
+            self._command('recover', '--apply')
+        self.assertEqual([], pending_journals(self.env))
+        self.assertEqual([], self._storage_files())
+
     def test_missing_payload_is_reported_as_not_found(self):
         a = self._insert()
         os.unlink(a.path)
@@ -2141,14 +2158,16 @@ migration.convert(Environment(sys.argv[1]), False, ('--apply',))
         try:
             env.db_transaction("INSERT INTO system VALUES (%s,%s)",
                                ('hotcopy-marker', 'committed'))
-            self.assertTrue(Path(str(path) + '-wal').exists())
+            # SQLite doesn't resolve the link for the WAL file on Windows.
+            self.assertTrue(any(os.path.exists(str(p) + '-wal')
+                                for p in (path, live)))
             (volume / 'readme').write_bytes(b'keep')
             with self._junction(src / 'alias', volume), \
                     redirect_stdout(io.StringIO()):
                 rc = AdminCommandManager(env).execute_command(
                     'hotcopy', str(dest), '--no-database')
             self.assertEqual(0, rc)
-            self.assertFalse(os.path.lexists(dest / 'db' / 'trac.db'))
+            self.assertEqual([], list((dest / 'db').glob('trac.db*')))
             self.assertEqual(['readme'], sorted(
                 f.name for f in (dest / 'alias').iterdir()))
         finally:
