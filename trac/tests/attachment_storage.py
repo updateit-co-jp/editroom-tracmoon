@@ -1739,6 +1739,49 @@ os._exit(23)
         finally:
             reopened.shutdown()
 
+    def test_redirected_migration_output_preserves_unencodable_names(self):
+        self._disable()
+        names = ('01-監査📝.txt', '02-記録.txt')
+        for name in names:
+            self._insert(name)
+        self._enable()
+
+        def run(command, mode, encoding):
+            with io.TextIOWrapper(io.BytesIO(), encoding=encoding) as out:
+                with redirect_stdout(out):
+                    AdminCommandManager(self.env).execute_command(
+                        'attachment', command, mode)
+                # The report must already be flushed for redirected output.
+                return out.buffer.getvalue().decode(encoding)
+
+        for command, mode, expected in (
+                ('compress', '--dry-run', 'CANDIDATE'),
+                ('compress', '--apply', 'CONVERTED'),
+                ('compress', '--apply', 'SKIP'),
+                ('decompress', '--apply', 'CONVERTED')):
+            report = run(command, mode, 'cp932')
+            self.assertIn(expected + ' ', report)
+            self.assertIn(r'01-監査\U0001f4dd.txt', report)
+            self.assertIn(names[1], report)
+            self.assertIn('scanned=2/2', report)
+            self.assertIn('errors=0', report)
+            for name in names:
+                self._assert_payload(self._fetch(name))
+        self.assertIn(names[0], run('compress', '--dry-run', 'utf-8'))
+
+    def test_redirected_recovery_output_preserves_unencodable_names(self):
+        attachment = self._insert('notes.txt')
+        directory = storage_dir(self.env)
+        name = UPLOAD_PREFIX + '監査📝'
+        os.mkdir(os.path.join(directory, name))
+        with io.TextIOWrapper(io.BytesIO(), encoding='cp932') as out:
+            with redirect_stdout(out):
+                recover(self.env, ('--dry-run',))
+            report = out.buffer.getvalue().decode('cp932')
+        self.assertIn(r'監査\U0001f4dd', report)
+        self.assertTrue(os.path.isdir(os.path.join(directory, name)))
+        self._assert_payload(attachment)
+
     def test_redirected_migration_output_survives_a_killed_process(self):
         path = os.path.join(self.env.path, 'killed')
         env = Environment(path, create=True)

@@ -7,6 +7,7 @@
 from contextlib import contextmanager, nullcontext
 import os
 import shutil
+import sys
 from tempfile import mkstemp
 
 from trac.admin import AdminCommandError
@@ -17,7 +18,16 @@ from trac.attachment_storage import (
     remove_owned, row_state, set_record, skip_reason, stat_identity,
     storage_dir, storage_path_exists)
 from trac.core import TracError
-from trac.util.text import printfout
+from trac.util.text import printfout, stream_encoding
+
+
+def _progress(message):
+    # A maintenance log can use a legacy encoding (e.g. redirected stdout
+    # on Windows). An unrepresentable name must not interrupt a batch after
+    # its first conversion has already committed. Escape only in the report;
+    # keys and payloads are never rewritten.
+    encoding = stream_encoding(sys.stdout)
+    printfout(message.encode(encoding, 'backslashreplace').decode(encoding))
 
 
 def _arguments(args, allow_limit=True):
@@ -162,7 +172,7 @@ def convert(env, reverse, args):
     policy = AttachmentCompression(env).policy()
     apply, limit = _arguments(args)
     direction = 'decompress' if reverse else 'compress'
-    printfout("%s: %s; compression=%s level=%d; "
+    _progress("%s: %s; compression=%s level=%d; "
               "all writers must be stopped for --apply" %
               ('APPLY' if apply else 'DRY RUN', direction, policy[0], policy[1]))
     total = eligible = changed = skipped = errors = logical = physical = 0
@@ -202,7 +212,7 @@ def convert(env, reverse, args):
                              skip_reason(policy, a.filename, a.size)
                 if reason:
                     skipped += 1
-                    printfout("SKIP %r: %s" % (key, reason))
+                    _progress("SKIP %r: %s" % (key, reason))
                     continue
                 estimate = a.size
                 if not apply and not reverse:
@@ -210,14 +220,14 @@ def convert(env, reverse, args):
                         a.path, a.storage_key, a.size, policy[1])
                     if estimate >= a.size:
                         skipped += 1
-                        printfout("SKIP %r: no size reduction" % (key,))
+                        _progress("SKIP %r: no size reduction" % (key,))
                         continue
                 eligible += 1
                 required = _temporary_bytes(a.size, reverse)
                 peak = max(peak, required)
                 if not apply:
                     estimated_savings += old_id[2] - estimate
-                    printfout("CANDIDATE %r logical=%d stored=%d "
+                    _progress("CANDIDATE %r logical=%d stored=%d "
                               "estimated_stored=%d temporary<=%d bytes (estimate)" %
                               (key, a.size, old_id[2], estimate, required))
                 else:
@@ -236,14 +246,14 @@ def convert(env, reverse, args):
                             env, a.path, a.storage_key, a.size, policy)
                         if record is None:
                             skipped += 1
-                            printfout("SKIP %r: %s" % (key, reason))
+                            _progress("SKIP %r: %s" % (key, reason))
                             continue
                         new_path = record.path(env)
                         new_id = stat_identity(new_path)
                     _switch(a, record, new_path, new_id, old_id, stage)
                     changed += 1
                     savings += old_id[2] - new_id[2]
-                    printfout("CONVERTED %r logical=%d before=%d after=%d "
+                    _progress("CONVERTED %r logical=%d before=%d after=%d "
                               "sha256=%s" %
                               (key, a.size, old_id[2], new_id[2],
                                record.sha256 if record else a._stored.sha256))
@@ -251,13 +261,13 @@ def convert(env, reverse, args):
                     break
             except (OSError, EOFError, TracError) as exc:
                 errors += 1
-                printfout("ERROR %r: %s" % (key, exc))
+                _progress("ERROR %r: %s" % (key, exc))
                 # An attachment rejected by the read-only checks is unchanged
                 # and must not keep the others from being converted. Don't
                 # proceed past a failed conversion, however.
                 if converting:
                     break
-        printfout("scanned=%d/%d eligible=%d converted=%d skipped=%d "
+        _progress("scanned=%d/%d eligible=%d converted=%d skipped=%d "
                   "errors=%d logical_bytes=%d stored_bytes=%d "
                   "temporary_peak_estimate=%d estimated_payload_savings=%s "
                   "measured_payload_savings=%s" %
@@ -278,11 +288,11 @@ def recover(env, args):
         for journal in pending_journals(env):
             try:
                 key, outcome = reconcile(env, journal, apply)
-                printfout("%s %r: %s" %
+                _progress("%s %r: %s" %
                           ('RECOVERED' if apply else 'RECOVERABLE', key, outcome))
             except (OSError, ValueError, KeyError, TracError) as exc:
                 errors += 1
-                printfout("RETAINED %r: %s" % (journal, exc))
+                _progress("RETAINED %r: %s" % (journal, exc))
         directory = storage_dir(env)
         if os.path.isdir(directory):
             referenced = {row[0] + '.zst' for row in
@@ -294,10 +304,10 @@ def recover(env, args):
                        and name not in referenced]
             for name in sorted(os.listdir(directory)):
                 if name.startswith(UPLOAD_PREFIX):
-                    printfout("Unpublished upload staging directory "
+                    _progress("Unpublished upload staging directory "
                               "(retained): %r" % name)
             if orphans:
-                printfout("Unreferenced storage files (retained, inspect after "
+                _progress("Unreferenced storage files (retained, inspect after "
                           "reconciling all manifests): %r" % sorted(orphans))
         # A fail-stop before journaling a reverse conversion can leave a
         # private raw stage alongside a still-valid compressed generation.
@@ -307,7 +317,7 @@ def recover(env, args):
             for name in list(dirs):
                 if name.startswith('.replace-') or \
                         name.startswith('.attachment-change-'):
-                    printfout("Retained recovery directory (inspect): %r" %
+                    _progress("Retained recovery directory (inspect): %r" %
                               os.path.relpath(os.path.join(parent, name),
                                               env.attachments_dir))
                     dirs.remove(name)
@@ -316,11 +326,11 @@ def recover(env, args):
                     dirs.remove(name)
             for name in files:
                 if name.startswith(UPLOAD_PREFIX):
-                    printfout("Unpublished upload staging file (retained): %r" %
+                    _progress("Unpublished upload staging file (retained): %r" %
                               os.path.relpath(os.path.join(parent, name),
                                               env.attachments_dir))
                 elif name.startswith('.zstd-reverse-'):
-                    printfout("Retained reverse staging file (inspect): %r" %
+                    _progress("Retained reverse staging file (inspect): %r" %
                               os.path.relpath(os.path.join(parent, name),
                                               env.attachments_dir))
     if errors:
