@@ -112,10 +112,10 @@ const site = {
   optionalGuides: rstPages.filter((page) => page.optional),
   // Update these together with each release; the top page shows them.
   release: {
-    tag: 'v1.8.0-dev-20261224',
-    date: '2026-12-24',
-    version: '1.8.0.dev20261224',
-    kind: '開発版（Pre-release）',
+    tag: 'v1.8.0.release',
+    date: '2026-12-31',
+    version: '1.8.0',
+    kind: '正式版',
   },
 };
 
