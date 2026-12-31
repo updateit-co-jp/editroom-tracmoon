@@ -1002,6 +1002,68 @@ class AttachmentStorageTestCase(unittest.TestCase):
             "SELECT value FROM system WHERE name=%s", ('caller-marker',)))
         self.assertFalse(pending_journals(self.env))
 
+    def _converted_listing(self, compressed):
+        # A maintenance client can keep Attachment objects across sequential
+        # operations in one environment; conversion preserves time and size.
+        (self._enable if compressed else self._disable)()
+        self._insert()
+        self._insert('other.txt', PAYLOAD * 2)
+        old = {a.filename: a for a in Attachment.select(self.env,
+                                                        'wiki', 'Source')}
+        self._enable()
+        self._command('decompress' if compressed else 'compress', '--apply')
+        self.assertEqual(old['data.txt'].date, self._fetch().date)
+        self.assertNotEqual(old['data.txt']._stored, self._fetch()._stored)
+        return old['data.txt']
+
+    def _check_converted_edit(self, source_compressed, operation):
+        stale = self._converted_listing(source_compressed)
+        current = self._fetch()
+        before = current._storage_state()
+        def edit(a):
+            if operation == 'move':
+                a.move('wiki', 'Destination')
+            elif operation == 'delete':
+                a.delete()
+            else:
+                self._fetch()._replace(a, io.BytesIO(b'new'), 3)
+        with self.assertRaises(TracError):
+            edit(stale)
+        self.assertEqual(before, self._fetch()._storage_state())
+        self._assert_payload(self._fetch())
+        self.assertEqual([], list(Attachment.select(self.env, 'wiki',
+                                                    'Destination')))
+        self.assertEqual([], pending_journals(self.env))
+        edit(current)  # retry with the current representation
+        if operation == 'move':
+            self._assert_payload(self._fetch(parent='Destination'))
+        elif operation == 'delete':
+            self.assertFalse(os.path.exists(current.path))
+            with self.assertRaises(ResourceNotFound):
+                self._fetch()
+        else:
+            self._assert_payload(self._fetch(), b'new')
+        self._assert_payload(self._fetch('other.txt'), PAYLOAD * 2)
+        self.assertEqual([], pending_journals(self.env))
+
+    def test_move_with_listing_before_compression(self):
+        self._check_converted_edit(False, 'move')
+
+    def test_delete_with_listing_before_compression(self):
+        self._check_converted_edit(False, 'delete')
+
+    def test_replace_with_listing_before_compression(self):
+        self._check_converted_edit(False, 'replace')
+
+    def test_move_with_listing_before_decompression(self):
+        self._check_converted_edit(True, 'move')
+
+    def test_delete_with_listing_before_decompression(self):
+        self._check_converted_edit(True, 'delete')
+
+    def test_replace_with_listing_before_decompression(self):
+        self._check_converted_edit(True, 'replace')
+
     def test_insert_then_move_in_same_transaction(self):
         with self.env.db_transaction:
             a = self._insert()

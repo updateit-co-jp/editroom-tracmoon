@@ -35,7 +35,7 @@ from trac.admin import AdminCommandError, IAdminCommandProvider, PrefixList, \
 from trac.attachment_storage import (
     AttachmentAccessError, AttachmentCompression, Stored, StorageTransition,
     candidate_fits, copy_sized, exchange_files, identity,
-    opened_payload, prepared_upload, preserve_access, row_state,
+    opened_payload, prepared_upload, preserve_access,
     set_record, stat_identity, storage_path_exists, sync_dir)
 from trac.config import BoolOption, IntOption
 from trac.core import *
@@ -1086,6 +1086,24 @@ class Attachment(object):
     def title(self):
         return '%s:%s: %s' % (self.parent_realm, self.parent_id, self.filename)
 
+    def _revision_condition(self):
+        """Match the listed revision, including its physical representation.
+
+        Offline conversion preserves the public timestamp. A client can
+        retain this object across a conversion, so checking only the time
+        could move or delete the wrong file. Check in the mutating statement
+        itself, before changing either table or any file.
+        """
+        key = 'type=%s AND id=%s AND filename=%s'
+        where = key + ' AND COALESCE(time, 0)=%s'
+        args = (*self.storage_key, to_utimestamp(self.date), *self.storage_key)
+        stored = 'SELECT 1 FROM attachment_storage WHERE ' + key
+        if self._stored is None:
+            return where + ' AND NOT EXISTS (' + stored + ')', args
+        stored += ' AND generation=%s AND sha256=%s AND stored_size=%s'
+        return (where + ' AND EXISTS (' + stored + ')',
+                args + self._stored.values())
+
     def delete(self):
         """Delete the attachment, both the record in the database and
         the file itself.
@@ -1094,12 +1112,8 @@ class Attachment(object):
 
         with self.env.db_transaction as db:
             with closing(db.cursor()) as cursor:
-                cursor.execute("""
-                    DELETE FROM attachment
-                    WHERE type=%s AND id=%s AND filename=%s
-                      AND COALESCE(time, 0)=%s
-                    """, (self.parent_realm, self.parent_id, self.filename,
-                          to_utimestamp(self.date)))
+                where, args = self._revision_condition()
+                cursor.execute("DELETE FROM attachment WHERE " + where, args)
                 if cursor.rowcount != 1:
                     raise TracError(_("The attachment changed. Reload and "
                                       "try again."))
@@ -1331,15 +1345,13 @@ class Attachment(object):
                     raise TracError(_("Cannot replace attachment inside "
                                       "another database transaction."))
                 with closing(db.cursor()) as cursor:
+                    where, args = original._revision_condition()
                     cursor.execute("""
                         UPDATE attachment
                         SET description=%s, size=%s, time=%s, author=%s
-                        WHERE type=%s AND id=%s AND filename=%s
-                          AND COALESCE(time, 0)=%s
-                        """, (self.description, self.size,
-                              to_utimestamp(self.date), self.author,
-                              self.parent_realm, self.parent_id, self.filename,
-                              to_utimestamp(original.date)))
+                        WHERE """ + where, (self.description, self.size,
+                                            to_utimestamp(self.date),
+                                            self.author, *args))
                     if cursor.rowcount != 1:
                         raise TracError(_("The attachment changed while "
                                           "uploading. Reload and try again."))
@@ -1467,20 +1479,16 @@ class Attachment(object):
                     raise TracError(_("Cannot replace attachment inside "
                                       "another database transaction."))
                 with closing(db.cursor()) as cursor:
+                    where, args = original._revision_condition()
                     cursor.execute("""
                         UPDATE attachment
                         SET description=%s, size=%s, time=%s, author=%s
-                        WHERE type=%s AND id=%s AND filename=%s
-                          AND COALESCE(time, 0)=%s
-                        """, (self.description, self.size,
-                              to_utimestamp(self.date), self.author,
-                              *self.storage_key, to_utimestamp(original.date)))
+                        WHERE """ + where, (self.description, self.size,
+                                            to_utimestamp(self.date),
+                                            self.author, *args))
                     if cursor.rowcount != 1:
                         raise TracError(_("The attachment changed while uploading. "
                                           "Reload and try again."))
-                current = row_state(self.env, self.storage_key)
-                if current[2:] != original._storage_state()[2:]:
-                    raise TracError(_("The attachment storage changed"))
                 if stat_identity(original.path) != prepared[0] or \
                         stat_identity(staged) != prepared[1]:
                     raise TracError(_("Attachment changed during replacement"))
@@ -1875,13 +1883,10 @@ class Attachment(object):
 
         with self.env.db_transaction as db:
             with closing(db.cursor()) as cursor:
-                cursor.execute("""UPDATE attachment
-                                  SET type=%s, id=%s, filename=%s
-                                  WHERE type=%s AND id=%s AND filename=%s
-                                    AND COALESCE(time, 0)=%s
-                               """, (new_realm, new_id, new_filename,
-                                     self.parent_realm, self.parent_id,
-                                     self.filename, to_utimestamp(self.date)))
+                where, args = self._revision_condition()
+                cursor.execute("""
+                    UPDATE attachment SET type=%s, id=%s, filename=%s
+                    WHERE """ + where, (new_realm, new_id, new_filename, *args))
                 if cursor.rowcount != 1:
                     raise TracError(_("The attachment changed. Reload and "
                                       "try again."))
