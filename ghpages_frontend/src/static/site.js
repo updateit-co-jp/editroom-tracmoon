@@ -99,6 +99,8 @@
     group.classList.add('is-managed');
   }
 
+  var english = document.documentElement.lang === 'en';
+
   function copyText(text) {
     if (navigator.clipboard && window.isSecureContext) {
       return navigator.clipboard.writeText(text);
@@ -131,8 +133,8 @@
         return;
       }
       copyText(target.textContent).then(
-        function () { button.textContent = 'コピーしました'; },
-        function () { button.textContent = 'コピーできませんでした'; }
+        function () { button.textContent = english ? 'Copied' : 'コピーしました'; },
+        function () { button.textContent = english ? 'Copy failed' : 'コピーできませんでした'; }
       ).then(function () {
         window.setTimeout(function () { button.textContent = label; }, 1800);
       });
