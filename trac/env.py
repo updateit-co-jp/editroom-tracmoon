@@ -1150,13 +1150,25 @@ class EnvironmentAdmin(Component):
 
         # copytree preserves symlinks. Never write the snapshot through a
         # copied link or through a relative path outside of the backup.
-        if relative is None or not is_path_below(db_path, self.env.path) or \
-                os.path.relpath(db_path, self.env.path) != relative:
-            raise AdminCommandError(_(
-                "Hotcopy requires a regular SQLite database inside the "
-                "environment. Back up the database separately and use "
-                "--no-database."))
-        return skip, relative
+        if relative is not None and is_path_below(db_path, self.env.path):
+            configured = os.path.relpath(db_path, self.env.path)
+            if configured == relative:
+                return skip, relative
+            if os.path.normcase(configured) == os.path.normcase(relative):
+                # Windows realpath returns the spelling on disk. Accept an
+                # ordinary path, but not a link to a case-only variant in a
+                # directory with case sensitivity enabled.
+                entry = Path(self.env.path)
+                for part in Path(configured).parts:
+                    entry /= part
+                    if entry.is_symlink() or entry.is_junction():
+                        break
+                else:
+                    return skip, relative
+        raise AdminCommandError(_(
+            "Hotcopy requires a regular SQLite database inside the "
+            "environment. Back up the database separately and use "
+            "--no-database."))
 
     @staticmethod
     def _hotcopy_unresolved_links(env_path):

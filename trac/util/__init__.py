@@ -28,6 +28,7 @@ import posixpath
 import random
 import re
 import shutil
+import stat
 import sys
 import string
 import struct
@@ -551,10 +552,13 @@ def copytree(src, dst, symlinks=False, skip=[], overwrite=False, skip_if=None,
                 if symlinks and os.path.islink(srcname):
                     remove_if_overwriting(dstname)
                     linkto = os.readlink(srcname)
-                    # Windows can't detect the type of the link if its
-                    # target is yet to be copied.
-                    os.symlink(linkto, dstname,
-                               target_is_directory=os.path.isdir(srcname))
+                    # Windows records the type on the link itself. Its
+                    # target may be absent even in the source environment.
+                    attrs = getattr(os.lstat(srcname), 'st_file_attributes',
+                                    None)
+                    is_dir = (os.path.isdir(srcname) if attrs is None else
+                              bool(attrs & stat.FILE_ATTRIBUTE_DIRECTORY))
+                    os.symlink(linkto, dstname, target_is_directory=is_dir)
                 elif os.path.isdir(srcname):
                     copytree_rec(srcname, dstname)
                 else:

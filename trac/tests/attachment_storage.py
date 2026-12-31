@@ -39,7 +39,7 @@ from trac.config import Configuration, ConfigurationError
 from trac.core import TracError
 from trac.db.api import DatabaseManager
 from trac.db.pool import PooledConnection
-from trac.env import Environment
+from trac.env import Environment, EnvironmentAdmin
 from trac.perm import PermissionError, PermissionSystem
 from trac.resource import ResourceNotFound
 from trac.test import EnvironmentStub, MockRequest, makeSuite, mkdtemp
@@ -2008,6 +2008,70 @@ migration.convert(Environment(sys.argv[1]), False, ('--apply',))
                                                     'WikiStart', name))
             finally:
                 restored.shutdown()
+        finally:
+            env.shutdown()
+
+    def test_hotcopy_accepts_case_only_sqlite_spelling(self):
+        root = Path(self.env.path)
+        src, dst = root / 'live', root / 'copy'
+        env = Environment(str(src), create=True)
+        try:
+            env.config.set('trac', 'database', 'sqlite:DB/Trac.DB')
+            env.config.save()
+            canonical = src / 'db' / 'trac.db'
+            configured = src / 'DB' / 'Trac.DB'
+            if os.name == 'nt' and configured.exists():
+                # Exercise the user-facing command on a case-insensitive FS.
+                with redirect_stdout(io.StringIO()):
+                    rc = AdminCommandManager(env).execute_command(
+                        'hotcopy', str(dst))
+                self.assertEqual(0, rc)
+                restored = Environment(str(dst))
+                try:
+                    page = WikiPage(restored, 'CopyOnly')
+                    page.text = 'local'
+                    page.save('tester', 'restore')
+                    self.assertFalse(WikiPage(env, 'CopyOnly').exists)
+                finally:
+                    restored.shutdown()
+            else:
+                # Only emulate the filesystem's spelling for the preflight.
+                realpath = os.path.realpath
+
+                def disk_spelling(path, *args, **kwargs):
+                    if os.fspath(path) == str(configured):
+                        return str(canonical)
+                    return realpath(path, *args, **kwargs)
+
+                def fold(path):
+                    return os.fspath(path).lower()
+
+                with patch('os.path.realpath', disk_spelling), \
+                        patch('os.path.normcase', fold):
+                    admin = EnvironmentAdmin(env)
+                    skip, relative = admin._sqlite_hotcopy_paths(False)
+                self.assertEqual(os.path.join('db', 'trac.db'), relative)
+                self.assertIn(str(canonical) + '-wal', skip)
+        finally:
+            env.shutdown()
+
+    def test_hotcopy_rejects_case_only_sqlite_symlink(self):
+        src = Path(self.env.path) / 'live'
+        env = Environment(str(src), create=True)
+        try:
+            alias = src / 'db' / 'Trac.DB'
+            if alias.exists():
+                self.skipTest('case-sensitive directory required')
+            try:
+                alias.symlink_to('trac.db')
+            except OSError as e:
+                if getattr(e, 'winerror', None) != 1314:
+                    raise
+                self.skipTest('symlink creation privilege unavailable')
+            env.config.set('trac', 'database', 'sqlite:db/Trac.DB')
+            with patch('os.path.normcase', lambda p: os.fspath(p).lower()):
+                with self.assertRaisesRegex(AdminCommandError, '--no-database'):
+                    EnvironmentAdmin(env)._sqlite_hotcopy_paths(False)
         finally:
             env.shutdown()
 
