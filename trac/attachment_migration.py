@@ -253,6 +253,10 @@ def convert(env, reverse, args):
                         record, reason = compress_candidate(
                             env, a.path, a.storage_key, a.size, policy)
                         if record is None:
+                            # The real conversion found no suitable
+                            # representation. Like the dry run, report it
+                            # as skipped, not as an eligible candidate too.
+                            eligible -= 1
                             skipped += 1
                             _progress("SKIP %r: %s" % (key, reason))
                             continue

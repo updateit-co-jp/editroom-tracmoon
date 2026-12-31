@@ -1137,6 +1137,30 @@ class AttachmentStorageTestCase(unittest.TestCase):
             self.assertEqual(PAYLOAD, Path(a2.path).read_bytes())
         self.assertEqual([], pending_journals(self.env))
 
+    def test_migration_summary_counts_actual_compression_candidates(self):
+        random_bytes = random.Random(2026).randbytes(160 * 1024)
+        self._disable()
+        self._insert('compressible.txt')
+        self._insert('incompressible.bin', random_bytes)
+        self._insert('archive.zip')
+        self._enable()
+
+        dry = self._command('compress', '--dry-run')
+        self.assertIn('scanned=3/3 eligible=1 converted=0 skipped=2 errors=0',
+                      dry)
+        applied = self._command('compress', '--apply')
+        self.assertIn('scanned=3/3 eligible=1 converted=1 skipped=2 errors=0',
+                      applied)
+        self.assertIsNotNone(self._fetch('compressible.txt')._stored)
+        self.assertIsNone(self._fetch('incompressible.bin')._stored)
+        self._assert_payload(self._fetch('incompressible.bin'), random_bytes)
+        self.assertIsNone(self._fetch('archive.zip')._stored)
+        self._assert_payload(self._fetch('archive.zip'))
+
+        repeated = self._command('compress', '--apply')
+        self.assertIn('scanned=3/3 eligible=0 converted=0 skipped=3 errors=0',
+                      repeated)
+
     def test_migration_rejects_existing_db_size_mismatch(self):
         self._disable()
         a = self._insert()
@@ -2987,6 +3011,34 @@ migration.convert(Environment(sys.argv[1]), False, ('--apply',))
                     with self.assertRaisesRegex(AdminCommandError, message):
                         command()
         self.assertEqual(a._stored, self._fetch()._stored)
+
+    @unittest.skipIf(os.name == 'nt', 'directories are not synced on Windows')
+    def test_migration_without_directory_fsync(self):
+        self._disable()
+        attachment = self._insert()
+        original = attachment.legacy_path
+        self._enable()
+        fsync = os.fsync
+
+        def unsupported(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP))
+            fsync(fd)
+
+        with patch('os.fsync', unsupported):
+            self._command('compress', '--apply')
+            compressed = self._fetch()
+            self.assertIsNotNone(compressed._stored)
+            self.assertFalse(os.path.exists(original))
+            self._assert_payload(compressed)
+            self._command('decompress', '--apply')
+            restored = self._fetch()
+            self.assertIsNone(restored._stored)
+            self._assert_payload(restored)
+
+        self.assertEqual(PAYLOAD, Path(original).read_bytes())
+        self.assertEqual([], pending_journals(self.env))
+        self.assertFalse(os.path.exists(compressed.path))
 
     def test_open_after_concurrent_replacement(self):
         # A list of attachments, e.g. of a ZIP download, still refers to the
