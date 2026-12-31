@@ -418,9 +418,26 @@ def estimate_compressed_size(source_path, key, size, level):
         if blocks is not None and hasattr(os, 'fstatvfs'):
             # Converting rejects a generation which occupies as many blocks.
             unit = os.fstatvfs(source.fileno()).f_frsize
-            if unit and blocks * 512 == -(-size // unit) * unit and \
-                    -(-counter.count // unit) * unit >= blocks * 512:
-                return size
+            if unit:
+                data_blocks = -(-size // unit)
+                same_data_units = -(-counter.count // unit) >= data_blocks
+                allocated = blocks * 512
+                if same_data_units and allocated == data_blocks * unit:
+                    return size
+                if (same_data_units and allocated > data_blocks * unit and
+                        sys.platform.startswith('linux')):
+                    # Extra blocks can store attributes which travel with
+                    # the file, not data the encoder can reclaim. Names
+                    # suffice for this estimate; only apply reads values.
+                    try:
+                        names = os.listxattr(source.fileno())
+                    except OSError as e:
+                        if e.errno not in (errno.ENOTSUP, errno.EACCES,
+                                           errno.EPERM):
+                            raise
+                    else:
+                        if any(_transferable(name) for name in names):
+                            return size
     return (counter.count if counter.count + _metadata_overhead(key) < size
             else size)
 
@@ -459,6 +476,11 @@ def _write_generation(env, source_path, key, size, level, directory=None):
         with open(stage, 'r+b') as fileobj:
             preserve_stat(source_path, stage, original)
             os.fsync(fileobj.fileno())
+            # ACLs and user attributes may allocate additional blocks. Only
+            # accept real savings on the finished, durable candidate.
+            if (getattr(original, 'st_blocks', None) is not None and
+                    os.fstat(fileobj.fileno()).st_blocks >= original.st_blocks):
+                return None
         # UUID namespace and exclusive staging; never overwrite old payload.
         if os.path.lexists(target):
             raise TracError(_("Attachment storage generation already exists"))

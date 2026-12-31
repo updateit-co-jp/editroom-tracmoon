@@ -704,6 +704,33 @@ class AttachmentStorageTestCase(unittest.TestCase):
             self.assertLess(estimate_compressed_size(path, key, len(small), 1),
                             len(small))
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux xattrs')
+    def test_xattr_allocation_is_counted_before_accepting_generation(self):
+        self._disable()
+        data = random.Random(0).randbytes(1450) + b'a' * 2250
+        a = self._insert('写真.png', data)
+        unit = os.statvfs(a.path).f_frsize
+        before = os.stat(a.path)
+        if unit != 4096 or before.st_blocks * 512 != unit:
+            self.skipTest('requires one 4096-byte data block')
+        attr = b'Q' * 3300
+        try:
+            os.setxattr(a.path, 'user.example', attr)
+        except OSError as e:
+            if e.errno in (errno.ENOTSUP, errno.E2BIG, errno.ENOSPC):
+                self.skipTest('filesystem cannot store this xattr')
+            raise
+        if os.stat(a.path).st_blocks == before.st_blocks:
+            self.skipTest('requires an external xattr block')
+        self._enable()
+        for mode in ('--dry-run', '--apply'):
+            with self.subTest(mode=mode):
+                self.assertIn('no size reduction', self._command('compress', mode))
+                self.assertIsNone(self._fetch(a.filename)._stored)
+        self._assert_payload(self._fetch(a.filename), data)
+        self.assertEqual(attr, os.getxattr(self._fetch(a.filename).path,
+                                          'user.example'))
+
     def test_incompressible_falls_back_without_generation(self):
         content = random.Random(19).randbytes(100000)
         a = self._insert(content=content)
