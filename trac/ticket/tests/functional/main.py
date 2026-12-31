@@ -1658,8 +1658,11 @@ class TestTicketDraftImagePickerBeforeSave(TicketEditorDropTestCase):
             """, self.find(selector), filenames, paste)
 
         def staged_names():
-            return [element.get_property('value') for element in self.find_all(
-                'input[name="draft_attachment_name"]')]
+            # Staging a pasted or dropped file redraws the list. Read a
+            # single snapshot instead of retaining elements across redraws.
+            return self.driver.execute_script(
+                '''return Array.from(document.querySelectorAll(
+                     'input[name="draft_attachment_name"]'), el => el.value)''')
 
         self.assertTrue(stage(list(names)))
         self.assertTrue(stage(['image.png'], paste=True))
