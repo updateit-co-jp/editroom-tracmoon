@@ -624,6 +624,15 @@ class AttachmentStorageTestCase(unittest.TestCase):
                 a.path, a.legacy_path, pending_new=stage)
         with self.assertRaises(OSError):
             change.publish_pending(offline=True)
+        journal = Path(change.journal)
+        original_record = journal.read_bytes()
+        incomplete = json.loads(original_record)
+        incomplete['old_identity'] = None
+        journal.write_text(json.dumps(incomplete), encoding='utf-8')
+        with self.assertRaises(AdminCommandError):
+            self._command('recover', '--apply')
+        self.assertTrue(os.path.isfile(stage))
+        journal.write_bytes(original_record)
         self.assertIn('rolled back', self._command('recover', '--dry-run'))
         self.assertTrue(os.path.isfile(stage))
         self.assertTrue(os.path.isfile(change.journal))

@@ -1037,6 +1037,7 @@ def reconcile(env, journal, apply=False):
                 if (e.errno != errno.ENAMETOOLONG or path != new or
                         path != legacy or outcome != 'rolled back' or
                         before is None or before[2] is None or
+                        data['old_identity'] is None or
                         not hasattr(os, 'pathconf')):
                     raise
                 limit = os.pathconf(os.path.dirname(path), 'PC_NAME_MAX')
