@@ -198,18 +198,33 @@ def copy_sized(stream, expected, output):
         output.write(data)
 
 
-def copy_hash(stream, expected, output=None):
+def _hash_chunks(chunks, output=None):
     digest = hashlib.sha256()
-    for data in _sized_chunks(stream, expected):
+    for data in chunks:
         digest.update(data)
         if output is not None:
             output.write(data)
     return digest.hexdigest()
 
 
+def copy_hash(stream, expected, output=None):
+    return _hash_chunks(_sized_chunks(stream, expected), output)
+
+
 def plain_hash(path, size):
     with checked_open(path) as stream:
         return copy_hash(stream, size)
+
+
+def _decoded_chunks(zstd, source, size):
+    # Only translates errors of reading. A full disk while the caller writes
+    # the content elsewhere must not look like a damaged attachment.
+    options = {zstd.DecompressionParameter.window_log_max: WINDOW_LOG}
+    try:
+        with zstd.open(source, 'rb', options=options) as reader:
+            yield from _sized_chunks(reader, size)
+    except (OSError, EOFError, zstd.ZstdError) as exc:
+        raise TracError(_("Could not decompress attachment")) from exc
 
 
 def decode(env, record, size, output=None, *, with_mtime=False,
@@ -221,12 +236,7 @@ def decode(env, record, size, output=None, *, with_mtime=False,
         if source_stat.st_size != record.stored_size:
             raise TracError(_("Compressed attachment size does not match "
                               "its storage metadata"))
-        options = {zstd.DecompressionParameter.window_log_max: WINDOW_LOG}
-        try:
-            with zstd.open(source, 'rb', options=options) as reader:
-                digest = copy_hash(reader, size, output)
-        except (OSError, EOFError, zstd.ZstdError) as exc:
-            raise TracError(_("Could not decompress attachment")) from exc
+        digest = _hash_chunks(_decoded_chunks(zstd, source, size), output)
     if digest != record.sha256:
         raise TracError(_("Attachment content checksum mismatch"))
     return (digest, source_stat.st_mtime) if with_mtime else digest

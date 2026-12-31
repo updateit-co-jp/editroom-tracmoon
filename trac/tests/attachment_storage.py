@@ -557,6 +557,28 @@ class AttachmentStorageTestCase(unittest.TestCase):
             create.assert_called_once_with(prefix='read-',
                                            dir=storage_dir(self.env))
 
+    def test_full_disk_is_not_reported_as_damaged_attachment(self):
+        a = self._insert()
+
+        class FullDisk(io.BytesIO):
+            def write(self, data):
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+        output = FullDisk()
+        with patch('trac.attachment_storage.TemporaryFile',
+                   return_value=output):
+            with self.assertRaises(OSError) as caught:
+                a.open()
+        self.assertEqual(errno.ENOSPC, caught.exception.errno)
+        self.assertTrue(output.closed)
+        self._assert_payload(self._fetch())
+        # An attachment which is really damaged is still reported as such.
+        with open(a.path, 'r+b') as f:
+            f.seek(20)
+            f.write(b'\0' * 20)
+        with self.assertRaisesRegex(TracError, 'Could not decompress'):
+            self._fetch().open()
+
     def _long_storage_names(self):
         if not hasattr(os, 'pathconf'):
             self.skipTest('needs the filesystem component limit')
