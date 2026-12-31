@@ -67,7 +67,7 @@ Apache2 は ``sudo apache2ctl configtest`` の成功後に再読み込みしま�
 この例の ``project-a`` の ``base_url`` は ``https://trac.example.com/trac/project-a``、
 接続先は ``https://trac.example.com/trac/project-a/mcp`` です。
 
-``--mcp-trust-loopback-proxy`` が対象とする構成は、Apache2 などの TLS 終端プロキシが **tracd と同じホスト**にあり、
+``--mcp-trust-loopback-proxy`` が対象とする構成は、Apache2 などの TLS 終端プロキシが **tracd と同じホスト**\ にあり、
 ループバック経由で接続する場合です。tracd の ``--hostname`` は ``127.0.0.1``、``::1``、``localhost`` のいずれかに限ります。
 信頼するのは、接続元（``REMOTE_ADDR``）がループバックのときの ``X-Forwarded-Proto: https`` だけで、
 ``X-Forwarded-For`` などは参照しません。別のホストにあるプロキシや、複数段のプロキシからの転送には対応しません。
