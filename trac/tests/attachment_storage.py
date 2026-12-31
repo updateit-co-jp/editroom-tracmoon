@@ -2972,6 +2972,22 @@ migration.convert(Environment(sys.argv[1]), False, ('--apply',))
         self.assertEqual([], list(Attachment.select(self.env, 'wiki',
                                                     'Source')))
 
+    @unittest.skipIf(os.name == 'nt', 'needs flock')
+    def test_reason_of_failed_maintenance_lock(self):
+        a = self._insert()
+        for code, message in ((errno.EAGAIN, 'migration is running'),
+                              (errno.ENOLCK, 'Cannot lock .*: ' +
+                                             os.strerror(errno.ENOLCK))):
+            with self.subTest(code=code), \
+                    patch('fcntl.flock',
+                          side_effect=OSError(code, os.strerror(code))), \
+                    redirect_stdout(io.StringIO()):
+                for command in (lambda: convert(self.env, True, ('--apply',)),
+                                lambda: recover(self.env, ('--apply',))):
+                    with self.assertRaisesRegex(AdminCommandError, message):
+                        command()
+        self.assertEqual(a._stored, self._fetch()._stored)
+
     def test_open_after_concurrent_replacement(self):
         # A list of attachments, e.g. of a ZIP download, still refers to the
         # representations which another process has replaced since.

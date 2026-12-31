@@ -5,6 +5,7 @@
 
 """Explicit, offline attachment storage conversion and reconciliation."""
 from contextlib import contextmanager, nullcontext
+import errno
 import os
 import shutil
 import sys
@@ -56,6 +57,15 @@ def _arguments(args, allow_limit=True):
     return mode == '--apply', limit
 
 
+def _lock_error(exc):
+    # Don't send the administrator looking for another process if the file
+    # system can't lock files, e.g. NFS without its lock service.
+    if exc.errno in (errno.EAGAIN, errno.EACCES, errno.EDEADLK):
+        return AdminCommandError("Another attachment migration is running")
+    return AdminCommandError("Cannot lock the attachment storage directory: "
+                             "%s" % (exc.strerror or exc))
+
+
 @contextmanager
 def _maintenance_lock(env):
     """Exclude concurrent conversion commands, with OS-released crash lock.
@@ -73,15 +83,13 @@ def _maintenance_lock(env):
             try:
                 msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError as exc:
-                raise AdminCommandError("Another attachment migration is running") \
-                    from exc
+                raise _lock_error(exc) from exc
         else:
             import fcntl
             try:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError as exc:
-                raise AdminCommandError("Another attachment migration is running") \
-                    from exc
+                raise _lock_error(exc) from exc
         yield
 
 
